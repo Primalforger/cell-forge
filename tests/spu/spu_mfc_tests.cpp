@@ -1,0 +1,542 @@
+#include <cstring>
+
+#include <gtest/gtest.h>
+
+#include "memory_space.h"
+#include "mfc.h"
+#include "test_helpers.h"
+
+using namespace cellforge::spu;
+using namespace cellforge::spu::testutil;
+using cellforge::memory::MemorySpace;
+
+namespace {
+
+void write_ram(MemorySpace& mem, u32 ea, const u8* p, u32 n)
+{
+	std::memcpy(mem.ptr(ea), p, n);
+}
+
+void read_ram(MemorySpace& mem, u32 ea, u8* p, u32 n)
+{
+	std::memcpy(p, mem.cptr(ea), n);
+}
+
+void write_be32(MemorySpace& mem, u32 ea, u32 v)
+{
+	u8* p = mem.ptr(ea);
+	p[0] = static_cast<u8>(v >> 24);
+	p[1] = static_cast<u8>(v >> 16);
+	p[2] = static_cast<u8>(v >> 8);
+	p[3] = static_cast<u8>(v);
+}
+
+void stage_list_element(MemorySpace& mem, u32 ea, u8 stall, u32 size_bytes, u32 ea_value)
+{
+	u8* p = mem.ptr(ea);
+	p[0] = stall;
+	p[1] = 0xFF; // pad
+	p[2] = static_cast<u8>(size_bytes >> 8);
+	p[3] = static_cast<u8>(size_bytes);
+	write_be32(mem, ea + 4, ea_value);
+}
+
+bool ls_bytes_equal(const LocalStore& ls, u32 off, const u8* p, u32 n)
+{
+	for (u32 i = 0; i < n; i++)
+	{
+		if (ls.data[(off + i) & 0x3ffff] != p[i])
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// Bulk DMA: PUT / GET and their S variants
+// ---------------------------------------------------------------------------
+
+TEST(SpuMfc, PutTransfersLsaToRam)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	u8 pat[16];
+	for (u32 i = 0; i < 16; i++)
+	{
+		pat[i] = static_cast<u8>(0xA0 + i);
+	}
+	st.ls.copy_in(0x1000, pat, 16);
+
+	spu_write_channel(st, spuch::MFC_LSA, 0x1000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00100000);
+	spu_write_channel(st, spuch::MFC_SIZE, 16);
+	spu_write_channel(st, spuch::MFC_TAGID, 3);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUT);
+
+	EXPECT_FALSE(st.mfc_param_valid);
+	EXPECT_NE(st.mfc_tag_completed & (1u << 3), 0u);
+	EXPECT_FALSE(st.illegal);
+
+	u8 got[16]{};
+	read_ram(mem, 0x00100000, got, 16);
+	EXPECT_EQ(std::memcmp(got, pat, 16), 0);
+}
+
+TEST(SpuMfc, GetTransfersRamToLsa)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	u8 pat[32];
+	for (u32 i = 0; i < 32; i++)
+	{
+		pat[i] = static_cast<u8>(i);
+	}
+	write_ram(mem, 0x00200040, pat, 32);
+
+	spu_write_channel(st, spuch::MFC_LSA, 0x0100);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00200040);
+	spu_write_channel(st, spuch::MFC_SIZE, 32);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::GET);
+
+	EXPECT_FALSE(st.illegal);
+	EXPECT_TRUE(ls_bytes_equal(st.ls, 0x0100, pat, 32));
+}
+
+TEST(SpuMfc, PutSByteGranular)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	const u8 pat[9] = {'C', 'E', 'L', 'L', 'F', 'O', 'R', 'G', 'E'};
+	st.ls.copy_in(0x2000, pat, 9);
+
+	spu_write_channel(st, spuch::MFC_LSA, 0x2000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00008000);
+	spu_write_channel(st, spuch::MFC_SIZE, 9);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTS);
+
+	EXPECT_FALSE(st.illegal);
+	u8 got[9]{};
+	read_ram(mem, 0x00008000, got, 9);
+	EXPECT_EQ(std::memcmp(got, pat, 9), 0);
+}
+
+TEST(SpuMfc, GetF)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	const u8 pat[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+	write_ram(mem, 0x00090000, pat, 16);
+
+	spu_write_channel(st, spuch::MFC_LSA, 0x3000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00090000);
+	spu_write_channel(st, spuch::MFC_SIZE, 16);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::GETF);
+
+	EXPECT_FALSE(st.illegal);
+	EXPECT_TRUE(ls_bytes_equal(st.ls, 0x3000, pat, 16));
+}
+
+TEST(SpuMfc, OutOfRangeEaFaults)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	spu_write_channel(st, spuch::MFC_LSA, 0x1000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x0FFFFFFF);
+	spu_write_channel(st, spuch::MFC_SIZE, 0x200);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUT);
+
+	EXPECT_TRUE(st.illegal);
+	EXPECT_TRUE(st.halted);
+}
+
+// ---------------------------------------------------------------------------
+// Command-queue / parameter channels
+// ---------------------------------------------------------------------------
+
+TEST(SpuMfc, CommandQueueIsAlwaysVacant)
+{
+	SpuState st;
+	EXPECT_EQ(spu_channel_count(st, spuch::MFC_CMD), 16u);
+	EXPECT_EQ(spu_channel_count(st, spuch::MFC_LSA), 1u);
+	EXPECT_EQ(spu_channel_count(st, spuch::MFC_SIZE), 1u);
+	EXPECT_EQ(spu_channel_count(st, spuch::MFC_TAGID), 1u);
+}
+
+TEST(SpuMfc, SizeRegisterClamped)
+{
+	SpuState st;
+	spu_write_channel(st, spuch::MFC_SIZE, 0x10000);
+	EXPECT_EQ(st.mfc_param.size, 0xFFFFu);
+	spu_write_channel(st, spuch::MFC_TAGID, 0x7F);
+	EXPECT_EQ(st.mfc_param.tag, 0x1Fu);
+}
+
+// ---------------------------------------------------------------------------
+// DMA lists (PUTL / GETL)
+// ---------------------------------------------------------------------------
+
+TEST(SpuMfc, PutListMultipleElements)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	// Data lives in the LS; the list (in RAM at 0x5000) points the DMA back
+	// into EA. PUT lists copy LS -> EA.
+	u8 src0[16], src1[32];
+	for (u32 i = 0; i < 16; i++)
+	{
+		src0[i] = static_cast<u8>(0x10 + i);
+	}
+	for (u32 i = 0; i < 32; i++)
+	{
+		src1[i] = static_cast<u8>(0x40 + i);
+	}
+	st.ls.copy_in(0x3000, src0, 16);
+	st.ls.copy_in(0x3010, src1, 32);
+
+	stage_list_element(mem, 0x5000, 0, 16, 0x00100000);
+	stage_list_element(mem, 0x5008, 0, 32, 0x00100020);
+
+	spu_write_channel(st, spuch::MFC_LSA, 0x3000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
+	spu_write_channel(st, spuch::MFC_SIZE, 16); // bytes of list
+	spu_write_channel(st, spuch::MFC_TAGID, 1);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTL);
+
+	EXPECT_FALSE(st.illegal);
+	EXPECT_FALSE(st.mfc_list_stalled);
+	EXPECT_NE(st.mfc_tag_completed & (1u << 1), 0u);
+
+	u8 got0[16]{}, got1[32]{};
+	read_ram(mem, 0x00100000, got0, 16);
+	read_ram(mem, 0x00100020, got1, 32);
+	EXPECT_EQ(std::memcmp(got0, src0, 16), 0);
+	EXPECT_EQ(std::memcmp(got1, src1, 32), 0);
+}
+
+TEST(SpuMfc, GetList)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	// List lives in RAM; data is written by a direct PUT into the same buffer.
+	const u8 data[24] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24};
+	write_ram(mem, 0x00001000, data, 16);
+	write_ram(mem, 0x00001020, data + 16, 8);
+
+	stage_list_element(mem, 0x9000, 0, 16, 0x00001000);
+	stage_list_element(mem, 0x9008, 0, 8, 0x00001020);
+
+	spu_write_channel(st, spuch::MFC_LSA, 0x0200);
+	spu_write_channel(st, spuch::MFC_EAL, 0x9000);
+	spu_write_channel(st, spuch::MFC_SIZE, 16);
+	spu_write_channel(st, spuch::MFC_TAGID, 5);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::GETL);
+
+	EXPECT_FALSE(st.illegal);
+	EXPECT_TRUE(ls_bytes_equal(st.ls, 0x0200, data, 16));
+	EXPECT_TRUE(ls_bytes_equal(st.ls, 0x0210, data + 16, 8));
+}
+
+TEST(SpuMfc, PutListStallAndNotify)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	u8 src0[16], src1[32];
+	for (u32 i = 0; i < 16; i++)
+	{
+		src0[i] = static_cast<u8>(0xA0 + i);
+	}
+	for (u32 i = 0; i < 32; i++)
+	{
+		src1[i] = static_cast<u8>(0xE0 + i);
+	}
+	st.ls.copy_in(0x3000, src0, 16);
+	st.ls.copy_in(0x3010, src1, 32);
+
+	// First element carries stall-and-notify; the second is a plain element.
+	stage_list_element(mem, 0x5000, 0x80, 16, 0x00100000); // stall-and-notify
+	stage_list_element(mem, 0x5008, 0, 32, 0x00100020);
+
+	spu_write_channel(st, spuch::MFC_LSA, 0x3000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
+	spu_write_channel(st, spuch::MFC_SIZE, 16);
+	spu_write_channel(st, spuch::MFC_TAGID, 2);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTL);
+
+	// Paused after the first element; its transfer has already been issued.
+	EXPECT_TRUE(st.mfc_list_stalled);
+	EXPECT_EQ(st.mfc_stall_ea, 0x5008u); // resume point = following element
+	EXPECT_NE(st.event_status & spevent::DMA_CMD_STALL_NOTIFY, 0u);
+	u8 got0[16]{};
+	read_ram(mem, 0x00100000, got0, 16);
+	EXPECT_EQ(std::memcmp(got0, src0, 16), 0);
+
+	// The pending command has not been marked complete.
+	EXPECT_EQ(st.mfc_tag_completed & (1u << 2), 0u);
+
+	// Report resume point; reading the status does not cancel the stall.
+	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_LIST_STALL), 0x5008u);
+	EXPECT_TRUE(st.mfc_list_stalled);
+
+	// Acknowledge by tag -> the list resumes and finishes.
+	spu_write_channel(st, spuch::MFC_WR_LIST_STALL_ACK, 2);
+	EXPECT_FALSE(st.mfc_list_stalled);
+	EXPECT_NE(st.mfc_tag_completed & (1u << 2), 0u);
+
+	u8 got1[32]{};
+	read_ram(mem, 0x00100020, got1, 32);
+	EXPECT_EQ(std::memcmp(got1, src1, 32), 0);
+}
+
+// ---------------------------------------------------------------------------
+// Tags / event status
+// ---------------------------------------------------------------------------
+
+TEST(SpuMfc, TagUpdateAnyFillsTagStat)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	u8 pat[16];
+	for (u32 i = 0; i < 16; i++)
+	{
+		pat[i] = static_cast<u8>(0x30 + i);
+	}
+	st.ls.copy_in(0x1000, pat, 16);
+
+	spu_write_channel(st, spuch::MFC_LSA, 0x1000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00004000);
+	spu_write_channel(st, spuch::MFC_SIZE, 16);
+	spu_write_channel(st, spuch::MFC_TAGID, 6);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUT);
+
+	spu_write_channel(st, spuch::MFC_WR_TAG_MASK, 1u << 6);
+	spu_write_channel(st, spuch::MFC_WR_TAG_UPDATE, mfctag::UPDATE_ANY);
+
+	EXPECT_TRUE(st.mfc_tag_stat_valid);
+	EXPECT_EQ(st.mfc_tag_stat, 1u << 6);
+	EXPECT_NE(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+	EXPECT_EQ(spu_channel_count(st, spuch::MFC_RD_TAG_STAT), 1u);
+
+	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_TAG_STAT), 1u << 6);
+	EXPECT_EQ(spu_channel_count(st, spuch::MFC_RD_TAG_STAT), 0u);
+}
+
+TEST(SpuMfc, TagUpdateAllWaitsForWholeMask)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	// The mask covers tags 0 and 1; the update mode is established before any
+	// command runs so the first completion cannot fire an UPDATE_ANY.
+	spu_write_channel(st, spuch::MFC_WR_TAG_MASK, 0x3);
+	spu_write_channel(st, spuch::MFC_WR_TAG_UPDATE, mfctag::UPDATE_ALL);
+
+	// Command with tag 0 only completes; mask is unsatisfied.
+	spu_write_channel(st, spuch::MFC_LSA, 0x1000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00004000);
+	spu_write_channel(st, spuch::MFC_SIZE, 16);
+	spu_write_channel(st, spuch::MFC_TAGID, 0);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUT);
+	EXPECT_FALSE(st.mfc_tag_stat_valid);
+
+	// Second command completes the mask -> tag status updates.
+	spu_write_channel(st, spuch::MFC_TAGID, 1);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUT);
+	EXPECT_TRUE(st.mfc_tag_stat_valid);
+	EXPECT_EQ(st.mfc_tag_stat, 0x3u);
+}
+
+TEST(SpuMfc, EventMaskAndAck)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	spu_write_channel(st, spuch::EVENT_MASK_W, spevent::SIGNAL_1);
+	st.event_status = spevent::SIGNAL_1 | spevent::SIGNAL_2;
+	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), spevent::SIGNAL_1);
+	// Acknowledge the signal-2 event that isn't even exposed by the mask.
+	spu_write_channel(st, spuch::EVENT_ACK, spevent::SIGNAL_2);
+	EXPECT_EQ(st.event_status, spevent::SIGNAL_1);
+	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_MASK_R), spevent::SIGNAL_1);
+}
+
+// ---------------------------------------------------------------------------
+// Signal notifications
+// ---------------------------------------------------------------------------
+
+TEST(SpuMfc, SndSigDeliversEalToSignalRegister)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::SNDSIG);
+	// EAL bit 16 selects signal register 1 vs 2.
+	EXPECT_TRUE(st.sig_notify_1_ready);
+	EXPECT_EQ(st.sig_notify_1, 0u);
+	EXPECT_NE(st.event_status & spevent::SIGNAL_1, 0u);
+
+	spu_write_channel(st, spuch::EVENT_ACK, spevent::SIGNAL_1);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00010000);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::SNDSIG);
+	EXPECT_TRUE(st.sig_notify_2_ready);
+	EXPECT_EQ(st.sig_notify_2, 0x00010000u);
+	EXPECT_NE(st.event_status & spevent::SIGNAL_2, 0u);
+}
+
+// ---------------------------------------------------------------------------
+// Atomics (LLR)
+// ---------------------------------------------------------------------------
+
+TEST(SpuMfc, GetLlarThenPutLlc)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	u8 orig[16];
+	for (u32 i = 0; i < 16; i++)
+	{
+		orig[i] = static_cast<u8>(i + 1);
+	}
+	write_ram(mem, 0x00008000, orig, 16);
+
+	spu_write_channel(st, spuch::MFC_LSA, 0x3000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00008000);
+	spu_write_channel(st, spuch::MFC_SIZE, 16);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::GETLLAR);
+
+	EXPECT_TRUE(mem.reservation_valid());
+	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_ATOMIC_STAT), mfcatomic::GETLLAR_SUCCESS);
+	EXPECT_TRUE(ls_bytes_equal(st.ls, 0x3000, orig, 16));
+
+	// Mutate the LS copy, then write it back with PUTLLC.
+	const u8 newv[16] = {9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9};
+	st.ls.copy_in(0x3000, newv, 16);
+
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTLLC);
+	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_ATOMIC_STAT), mfcatomic::PUTLLC_SUCCESS);
+	EXPECT_FALSE(mem.reservation_valid());
+	u8 got[16]{};
+	read_ram(mem, 0x00008000, got, 16);
+	EXPECT_EQ(std::memcmp(got, newv, 16), 0);
+}
+
+TEST(SpuMfc, PutLlcFailsWhenMemoryTouched)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	const u8 orig[16] = {0xFF, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+	write_ram(mem, 0x00008000, orig, 16);
+
+	spu_write_channel(st, spuch::MFC_LSA, 0x3000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00008000);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::GETLLAR);
+	EXPECT_TRUE(mem.reservation_valid());
+
+	const u8 changed[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+	write_ram(mem, 0x00008000, changed, 16);
+	EXPECT_FALSE(mem.reservation_matches());
+
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTLLC);
+	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_ATOMIC_STAT), mfcatomic::PUTLLC_FAILURE);
+	EXPECT_NE(st.event_status & spevent::LLR_LOST, 0u);
+	u8 got[16]{};
+	read_ram(mem, 0x00008000, got, 16);
+	EXPECT_EQ(got[0], 0); // write suppressed
+}
+
+// ---------------------------------------------------------------------------
+// Interpreter integration: real instructions issue DMA
+// ---------------------------------------------------------------------------
+
+TEST(SpuMfc, InterpreterIssuesPutRoundTrip)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	u8 pat[16];
+	for (u32 i = 0; i < 16; i++)
+	{
+		pat[i] = static_cast<u8>(0x11 + i);
+	}
+	st.ls.copy_in(0x1000, pat, 16);
+
+	st.r[10] = VRegBuilder().w3(0x1000);
+	st.r[11] = VRegBuilder().w3(0x00030000);
+	st.r[12] = VRegBuilder().w3(0x0010);
+	st.r[13] = VRegBuilder().w3(mfccmd::PUT);
+
+	st.ls.write_word(0, enc3(SpuOpcode::WRCH, 10, spuch::MFC_LSA, 0));
+	st.ls.write_word(4, enc3(SpuOpcode::WRCH, 11, spuch::MFC_EAL, 0));
+	st.ls.write_word(8, enc3(SpuOpcode::WRCH, 12, spuch::MFC_SIZE, 0));
+	st.ls.write_word(12, enc3(SpuOpcode::WRCH, 13, spuch::MFC_CMD, 0));
+	st.pc = 0;
+	spu_run(st, 4);
+
+	EXPECT_FALSE(st.illegal);
+	EXPECT_EQ(st.pc, 16u);
+	u8 got[16]{};
+	read_ram(mem, 0x00030000, got, 16);
+	EXPECT_EQ(std::memcmp(got, pat, 16), 0);
+}
+
+// ---------------------------------------------------------------------------
+// Barrier commands are order-preserving no-ops in the synchronous model
+// ---------------------------------------------------------------------------
+
+TEST(SpuMfc, BarrierIsNoOp)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::BARRIER_CMD);
+	EXPECT_FALSE(st.illegal);
+	EXPECT_FALSE(st.mfc_param_valid);
+}
+
+TEST(SpuMfc, InvalidCommandFaults)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	spu_write_channel(st, spuch::MFC_CMD, 0x0F);
+	EXPECT_TRUE(st.illegal);
+}
+
+TEST(SpuMfc, DmaWithoutMemoryFaults)
+{
+	SpuState st; // memory not attached
+	spu_write_channel(st, spuch::MFC_LSA, 0x1000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00004000);
+	spu_write_channel(st, spuch::MFC_SIZE, 16);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUT);
+	EXPECT_TRUE(st.illegal);
+}

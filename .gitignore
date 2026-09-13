@@ -1,0 +1,19 @@
+# Build
+build/
+*.user
+.vs/
+
+# CMake user presets
+CMakeUserPresets.json
+
+# IDE
+.idea/
+.vscode/
+
+# OS
+Thumbs.db
+Desktop.ini
+
+# Stray compiler/emulator artifacts
+*.obj
+cellforge.log

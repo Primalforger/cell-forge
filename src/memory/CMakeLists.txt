@@ -1,0 +1,5 @@
+add_library(cellforge_memory INTERFACE)
+target_sources(cellforge_memory INTERFACE memory_space.h)
+
+target_include_directories(cellforge_memory INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(cellforge_memory INTERFACE cxx_std_20)

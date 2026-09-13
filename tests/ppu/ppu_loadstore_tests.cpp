@@ -1,0 +1,436 @@
+#include <cstdint>
+#include <cstring>
+
+#include <gtest/gtest.h>
+
+#include "test_helpers.h"
+
+using namespace cellforge::ppu;
+using namespace cellforge::ppu::testutil;
+
+namespace {
+
+constexpr u64 U64 = 0xFFFFFFFFFFFFFFFFull;
+
+inline u32 be32(const PpuState& s, u32 ea)
+{
+	const u8* p = s.mem.cptr(ea);
+	return (u32{p[0]} << 24) | (u32{p[1]} << 16) | (u32{p[2]} << 8) | u32{p[3]};
+}
+
+inline u16 be16(const PpuState& s, u32 ea)
+{
+	const u8* p = s.mem.cptr(ea);
+	return static_cast<u16>((u16{p[0]} << 8) | u16{p[1]});
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// D-form loads/stores
+// ---------------------------------------------------------------------------
+
+TEST(PpuLoadStore, DFormInteger)
+{
+	MemorySpace mem;
+	PpuState s{mem};
+
+	// EA 4..7 = [55 66 AA 00], EA 8 = [AA]
+	u8* m = s.mem.ptr(4);
+	m[0] = 0x55; m[1] = 0x66; m[2] = 0xAA; m[3] = 0x00;
+	m[4] = 0xAA;
+
+	// lbz r3, 8(0) -> zero extend byte
+	auto r = run_inst(s, d_form(0x22, 3, 0, 8));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.gpr[3], 0xAA);
+
+	// lhz r3, 4(0) -> zero extend halfword
+	r = run_inst(s, d_form(0x28, 3, 0, 4));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.gpr[3], 0x5566);
+
+	// lwz r3, 4(0) -> zero extend word
+	r = run_inst(s, d_form(0x20, 3, 0, 4));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.gpr[3], 0x5566AA00u | 0); // [4]=55 [5]=66 [6]=AA [7]=00
+
+	// lha r3, 4(0) -> sign-extend halfword (0x5566 positive)
+	r = run_inst(s, d_form(0x2a, 3, 0, 4));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.gpr[3], 0x5566);
+
+	// lha with negative value
+	m = s.mem.ptr(12);
+	m[0] = 0xFF; m[1] = 0x80;
+	r = run_inst(s, d_form(0x2a, 3, 0, 12));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.gpr[3], 0xFFFFFFFFFFFFFF80ull);
+
+	// stw r3, 20(0) : r3 = 0xDEADBEEF
+	s.gpr[3] = 0xDEADBEEF;
+	r = run_inst(s, d_form(0x24, 3, 0, 20));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(be32(s, 20), 0xDEADBEEFu);
+
+	// sth r3, 24(0) : stores low half
+	r = run_inst(s, d_form(0x2c, 3, 0, 24));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(be16(s, 24), 0xBEEF);
+
+	// stb r3, 26(0) : stores low byte
+	r = run_inst(s, d_form(0x26, 3, 0, 26));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(*s.mem.cptr(26), 0xEF);
+}
+
+TEST(PpuLoadStore, UpdateForms)
+{
+	MemorySpace mem;
+	PpuState s{mem};
+
+	u8* m = s.mem.ptr(0x40);
+	m[0]=0x01; m[1]=0x02; m[2]=0x03; m[3]=0x04;
+
+	// lwzu r3, 0x40(4) : load and update r4 (r4 may be r3 guard only)
+	s.gpr[4] = 0;
+	auto r = run_inst(s, d_form(0x21, 3, 4, 0x40));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.gpr[3], 0x01020304u);
+	EXPECT_EQ(s.gpr[4], 0x40);
+
+	// stwu r4, 0x80(5) : store and update r5
+	s.gpr[4] = 0x11112222u;
+	m = s.mem.ptr(0x80);
+	r = run_inst(s, d_form(0x25, 4, 5, 0x80));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(be32(s, 0x80), 0x11112222u);
+	EXPECT_EQ(s.gpr[5], 0x80);
+}
+
+// ---------------------------------------------------------------------------
+// X-form loads/stores
+// ---------------------------------------------------------------------------
+
+TEST(PpuLoadStore, XFormInteger)
+{
+	MemorySpace mem;
+	PpuState s{mem};
+
+	u8* m = s.mem.ptr(0x100);
+	m[0]=0x10; m[1]=0x20; m[2]=0x30; m[3]=0x40;
+	m[4]=0x50; m[5]=0x60; m[6]=0x70; m[7]=0x80;
+	m[8]=0x50; m[9]=0x60; m[10]=0x70; m[11]=0x80;
+	// 0x104 word = 0x50607080 (positive when viewed as s32)
+
+	// lwz r3, 0(4) [r4=0x100]
+	s.gpr[4] = 0x100;
+	auto r = run_inst(s, x_form(0x017, 3, 0, 4));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.gpr[3], 0x10203040u);
+
+	// lwax r3, 0(4) instead reacts to low EA in rb
+	s.gpr[4] = 0x104;
+	r = run_inst(s, x_form(0x155, 3, 0, 4));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.gpr[3], 0x50607080u); // sign-extended 0x50607080 (positive)
+
+	// ldx r3, 0(4) with base+rb
+	s.gpr[4] = 0x104;
+	r = run_inst(s, x_form(0x015, 3, 0, 4));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.gpr[3], 0x5060708050607080ull); // mem 0x104..0x10B
+
+	// ldzx / load with two operands rA + rB
+	s.gpr[4] = 0x100;
+	s.gpr[5] = 4;
+	r = run_inst(s, x_form(0x017, 3, 4, 5));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.gpr[3], 0x50607080u);
+
+	// stwx r4, r5, r6
+	s.gpr[4] = 0x11223344u;
+	s.gpr[5] = 0x200;
+	s.gpr[6] = 0x10;
+	r = run_inst(s, x_form(0x097, 4, 5, 6));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(be32(s, 0x210), 0x11223344u);
+
+	// stdx r4, r5, r6
+	s.gpr[4] = 0xCAFEBABEdeadbeefull;
+	s.gpr[5] = 0x300;
+	s.gpr[6] = 0x8;
+	r = run_inst(s, x_form(0x095, 4, 5, 6));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(be32(s, 0x308), 0xCAFEBABEu);
+	EXPECT_EQ(be32(s, 0x30C), 0xDEADBEEFu);
+}
+
+// ---------------------------------------------------------------------------
+// DS-form loads/stores
+// ---------------------------------------------------------------------------
+
+TEST(PpuLoadStore, DSForm)
+{
+	MemorySpace mem;
+	PpuState s{mem};
+
+	u8* m = s.mem.ptr(0x20);
+	m[0]=0x00; m[1]=0x00; m[2]=0x00; m[3]=0x0A;
+	m[4]=0x0B; m[5]=0x0C; m[6]=0x0D; m[7]=0x0E;
+
+	// ld r3, 0x20(0)
+	auto r = run_inst(s, ds_form(0x3a, 3, 0, 0x20, 0));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.gpr[3], 0x0000000A0B0C0D0Eull);
+
+	// ldu r3, 0x20(4) : update r4
+	s.gpr[4] = 0;
+	r = run_inst(s, ds_form(0x3a, 3, 4, 0x20, 1));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.gpr[3], 0x0000000A0B0C0D0Eull);
+	EXPECT_EQ(s.gpr[4], 0x20);
+
+	// lwa r3, 0x24(0) : sign-extend s32 0x0B0C0D0E
+	r = run_inst(s, ds_form(0x3a, 3, 0, 0x24, 2));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.gpr[3], 0x0B0C0D0Eull);
+
+	// std r4, 0x40(0)
+	s.gpr[4] = 0x1122334455667788ull;
+	r = run_inst(s, ds_form(0x3e, 4, 0, 0x40, 0));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(be32(s, 0x40), 0x11223344u);
+	EXPECT_EQ(be32(s, 0x44), 0x55667788u);
+
+	// stdu r4, 0x40(5) : update r5
+	s.gpr[5] = 0;
+	r = run_inst(s, ds_form(0x3e, 4, 5, 0x40, 1));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(be32(s, 0x40), 0x11223344u);
+	EXPECT_EQ(s.gpr[5], 0x40);
+}
+
+// ---------------------------------------------------------------------------
+// FP fixed-point forms already covered; byte-reverse here
+// ---------------------------------------------------------------------------
+
+TEST(PpuLoadStore, ByteReverse)
+{
+	MemorySpace mem;
+	PpuState s{mem};
+
+	u8* m = s.mem.ptr(0x60);
+	m[0]=0x01; m[1]=0x02; m[2]=0x03; m[3]=0x04;
+	m[4]=0xAA; m[5]=0xBB;
+	m[8]=0x11; m[9]=0x22; m[10]=0x33; m[11]=0x44; m[12]=0x55; m[13]=0x66; m[14]=0x77; m[15]=0x88;
+
+	// lwbrx r3, 0, r4 (little-endian word 0x04030201)
+	s.gpr[4] = 0x60;
+	auto r = run_inst(s, x_form(0x216, 3, 0, 4));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.gpr[3], 0x04030201u);
+
+	// lhbrx r3, 0, r4 (LE halfword 0xBBAA)
+	s.gpr[4] = 0x64;
+	r = run_inst(s, x_form(0x316, 3, 0, 4));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.gpr[3], 0xBBAAu);
+
+	// lwbrx guarded by rA==0 semantics: also test with rA base
+	s.gpr[4] = 0x60;
+	s.gpr[5] = 0;
+	r = run_inst(s, x_form(0x216, 3, 4, 5));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.gpr[3], 0x04030201u);
+
+	// sthbrx r4, 0, r5 (stores LE halfword)
+	s.gpr[4] = 0x12345678u;
+	s.gpr[5] = 0x68;
+	r = run_inst(s, x_form(0x396, 4, 0, 5));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(*s.mem.cptr(0x68), 0x78);
+	EXPECT_EQ(*s.mem.cptr(0x69), 0x56);
+
+	// stdbrx r4, 0, r5 (stores LE doubleword)
+	s.gpr[4] = 0x1122334455667788ull;
+	s.gpr[5] = 0x70;
+	r = run_inst(s, x_form(0x294, 4, 0, 5));
+	EXPECT_TRUE(executed_ok(r));
+	for (u32 i = 0; i < 8; i++)
+	{
+		EXPECT_EQ(s.mem.cptr(0x70)[i], static_cast<u8>(0x1122334455667788ull >> (8 * i)));
+	}
+}
+
+// ---------------------------------------------------------------------------
+// String-move instructions
+// ---------------------------------------------------------------------------
+
+TEST(PpuLoadStore, StringMove)
+{
+	MemorySpace mem;
+	PpuState s{mem};
+
+	u8* m = s.mem.ptr(0x80);
+	for (u32 i = 0; i < 10; i++)
+	{
+		m[i] = static_cast<u8>(0x10 + i);
+	}
+
+	// lswx r0, r4, r5 with XER count 10, base 0x80
+	s.gpr[4] = 0x80;
+	s.gpr[5] = 0;
+	s.xer_set_cnt(10);
+	auto r = run_inst(s, x_form(0x215, 0, 4, 5));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.gpr[0], 0x10111213u);
+	EXPECT_EQ(s.gpr[1], 0x14151617u);
+	EXPECT_EQ(s.gpr[2], 0x18190000u); // 2 bytes, left-justified
+
+	// stswx r6, r7, r8 (count 6 from XER, base 0x90)
+	s.gpr[6] = 0xA1B2C3D4u;
+	s.gpr[7] = 0x90;
+	s.gpr[8] = 0;
+	s.xer_set_cnt(6);
+	r = run_inst(s, x_form(0x295, 6, 7, 8));
+	EXPECT_TRUE(executed_ok(r));
+	for (u32 i = 0; i < 6; i++)
+	{
+		EXPECT_EQ(s.mem.cptr(0x90)[i], static_cast<u8>((0xA1B2C3D4ull) >> (24 - 8 * i)));
+	}
+
+	// lswi r0, r4, 20 (immediate length in rb field)
+	s.gpr[4] = 0xA0;
+	s.gpr[0] = s.gpr[1] = s.gpr[2] = s.gpr[3] = 0;
+	u8* ms = s.mem.ptr(0xA0);
+	for (u32 i = 0; i < 20; i++)
+	{
+		ms[i] = static_cast<u8>(i);
+	}
+	r = run_inst(s, x_form(0x255, 0, 4, 20));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.gpr[0], 0x00010203u);
+	EXPECT_EQ(s.gpr[1], 0x04050607u);
+	EXPECT_EQ(s.gpr[2], 0x08090A0Bu);
+	EXPECT_EQ(s.gpr[3], 0x0C0D0E0Fu);
+	EXPECT_EQ(s.gpr[4], 0x10111213u); // count 20 -> 5 full words, wraps to r4
+
+	// stswi r6, r7, 8 : stores gpr[6], then gpr[7]
+	s.gpr[6] = 0xF1E2D3C4u;
+	s.gpr[7] = 0xC0;
+	r = run_inst(s, x_form(0x2d5, 6, 7, 8));
+	EXPECT_TRUE(executed_ok(r));
+	for (u32 i = 0; i < 8; i++)
+	{
+		const u64 src = i < 4 ? static_cast<u64>(0xF1E2D3C4u) : static_cast<u64>(0x000000C0u);
+		EXPECT_EQ(s.mem.cptr(0xC0)[i], static_cast<u8>(src >> (24 - 8 * (i % 4))));
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Reservation (LLR) instructions
+// ---------------------------------------------------------------------------
+
+TEST(PpuLoadStore, Reservation)
+{
+	MemorySpace mem;
+	PpuState s{mem};
+
+	u8* m = s.mem.ptr(0x200);
+	m[0]=0xDE; m[1]=0xAD; m[2]=0xBE; m[3]=0xEF;
+
+	// lwarx r3, r4, r5 (r4=0x200)
+	s.gpr[4] = 0x200;
+	s.gpr[5] = 0;
+	auto r = run_inst(s, x_form(0x014, 3, 4, 5));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.gpr[3], 0xDEADBEEFu);
+	EXPECT_TRUE(s.mem.reservation_valid());
+	EXPECT_EQ(s.mem.reservation_ea(), 0x200);
+
+	// stwcx. r6, r4, r5 : reservation intact -> CR0.EQ
+	s.gpr[6] = 0x01020304u;
+	s.gpr[4] = 0x200;
+	s.gpr[5] = 0;
+	r = run_inst(s, x_form(0x096, 6, 4, 5, false, true));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(be32(s, 0x200), 0x01020304u);
+	EXPECT_EQ(s.cr_field(0), 0b0010); // EQ set
+
+	// stwcx. after modifying memory -> reservation lost, no store, EQ clear
+	s.gpr[4] = 0x200;
+	s.gpr[5] = 0;
+	auto r2 = run_inst(s, x_form(0x014, 3, 4, 5)); // lwarx re-reserves
+	EXPECT_TRUE(executed_ok(r2));
+	*s.mem.ptr(0x200) = 0x00; // clobber a byte
+	s.gpr[6] = 0xAAAAAAAAu;
+	s.gpr[4] = 0x200;
+	s.gpr[5] = 0;
+	r = run_inst(s, x_form(0x096, 6, 4, 5, false, true));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.cr_field(0), 0); // EQ clear -> store did not commit
+	EXPECT_EQ(*s.mem.cptr(0x200), 0x00);
+
+	// stwcx. with no reservation -> also refused
+	s.gpr[6] = 0xBBBBBBBBu;
+	s.gpr[4] = 0x200;
+	s.gpr[5] = 0;
+	r = run_inst(s, x_form(0x096, 6, 4, 5, false, true));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.cr_field(0), 0);
+	// memory is 00 02 03 04 (clobbered byte + earlier store tail)
+	EXPECT_EQ(be32(s, 0x200), 0x00020304u);
+}
+
+// ---------------------------------------------------------------------------
+// Signed halfword/byte paths and out-of-range faults
+// ---------------------------------------------------------------------------
+
+TEST(PpuLoadStore, Dcbz)
+{
+	MemorySpace mem;
+	PpuState s{mem};
+
+	u8* m = s.mem.ptr(0x800);
+	for (u32 i = 0; i < 256; i++)
+	{
+		m[i] = 0xFF;
+	}
+
+	// dcbz r4, r5 with EA 0x810 -> zeroes the [0x800, 0x880) line only
+	s.gpr[4] = 0x800;
+	s.gpr[5] = 0x10;
+	auto r = run_inst(s, x_form(0x3f6, 0, 4, 5));
+	EXPECT_TRUE(executed_ok(r));
+	for (u32 i = 0; i < 128; i++)
+	{
+		EXPECT_EQ(s.mem.cptr(0x800)[i], 0);
+	}
+	for (u32 i = 128; i < 256; i++)
+	{
+		EXPECT_EQ(s.mem.cptr(0x800)[i], 0xFF);
+	}
+
+	// a line that starts past the end of RAM faults instead of writing past the image
+	s.gpr[4] = 0x10000000; // line start at end of RAM
+	s.gpr[5] = 0;
+	r = run_inst(s, x_form(0x3f6, 0, 4, 5));
+	EXPECT_TRUE(r.illegal);
+}
+
+TEST(PpuLoadStore, FaultOnOutOfRange)
+{
+	MemorySpace mem;
+	PpuState s{mem};
+
+	s.gpr[4] = 0x0FFFFFFC; // 4 bytes short of the end
+	auto r = run_inst(s, d_form(0x20, 3, 4, 8)); // lwz r3, 8(4)
+	EXPECT_TRUE(r.illegal);
+	EXPECT_TRUE(r.halted);
+	EXPECT_EQ(r.illegal_pc, 0);
+
+	s.gpr[4] = 0x0FFFFFF0;
+	r = run_inst(s, d_form(0x20, 3, 4, 16)); // still within (0x0FFFFFF0+16 = 0x10000000) -> fault
+	EXPECT_TRUE(r.illegal);
+}

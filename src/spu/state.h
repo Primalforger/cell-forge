@@ -1,0 +1,274 @@
+#pragma once
+
+#include "local_store.h"
+#include "spu_types.h"
+
+#include <array>
+
+namespace cellforge::memory {
+class MemorySpace;
+}
+
+namespace cellforge::spu {
+
+// Floating-point exception flag bits (SPU FPSCR), same values as RPCS3.
+namespace fpflag {
+inline constexpr u32 SDIFF = 1 << 0;
+inline constexpr u32 SUNF = 1 << 1;
+inline constexpr u32 SOVF = 1 << 2;
+inline constexpr u32 DINX = 1 << 11;
+inline constexpr u32 DINV = 1 << 10;
+inline constexpr u32 DNAN = 1 << 9;
+inline constexpr u32 DUNF = 1 << 12;
+inline constexpr u32 DOVF = 1 << 13;
+inline constexpr u32 DDENORM = 1 << 8;
+} // namespace fpflag
+
+// SPU event mask/status bits (MFC, same values as RPCS3 MFC.h).
+namespace spevent {
+inline constexpr u32 DMA_TAG_STATUS_UPDATE = 0x00000001;
+inline constexpr u32 DMA_CMD_STALL_NOTIFY = 0x00000002;
+inline constexpr u32 DMA_QUEUE_VACANCY = 0x00000008;
+inline constexpr u32 SPU_MAILBOX_WRITTEN = 0x00000010;
+inline constexpr u32 DECREMENTER = 0x00000020;
+inline constexpr u32 PU_INT_MAILBOX_AVAIL = 0x00000040;
+inline constexpr u32 PU_MAILBOX_AVAIL = 0x00000080;
+inline constexpr u32 SIGNAL_2 = 0x00000100;
+inline constexpr u32 SIGNAL_1 = 0x00000200;
+inline constexpr u32 LLR_LOST = 0x00000400;
+inline constexpr u32 PRIV_ATTN = 0x00000800;
+inline constexpr u32 MULTISOURCE_SYNC = 0x00001000;
+} // namespace spevent
+
+// A DMA transfer/list command (mirrors RPCS3 `spu_mfc_cmd`).
+struct MfcCommand
+{
+	u8 cmd = 0;
+	u8 tag = 0;
+	u16 size = 0;
+	u32 lsa = 0;
+	u32 eal = 0;
+	u32 eah = 0;
+};
+
+// MFC tag-update request values written to channel 23.
+namespace mfctag {
+inline constexpr u32 UPDATE_IMMEDIATE = 0;
+inline constexpr u32 UPDATE_ANY = 1;
+inline constexpr u32 UPDATE_ALL = 2;
+} // namespace mfctag
+
+// Atomic-status channel values (RPCS3 mfc_atomic_status).
+namespace mfcatomic {
+inline constexpr u32 PUTLLC_SUCCESS = 0;
+inline constexpr u32 PUTLLC_FAILURE = 1;
+inline constexpr u32 PUTLLUC_SUCCESS = 2;
+inline constexpr u32 GETLLAR_SUCCESS = 4;
+} // namespace mfcatomic
+
+// SPU channel numbers (same values as RPCS3 spu_thread channel enum).
+namespace spuch {
+inline constexpr u32 EVENT_STAT = 0;   // R  event status, masked
+inline constexpr u32 EVENT_MASK_W = 1; // W  event mask
+inline constexpr u32 EVENT_ACK = 2;    // W  acknowledge events
+inline constexpr u32 SIG_NOTIFY_1 = 3; // R  signal notification register 1
+inline constexpr u32 SIG_NOTIFY_2 = 4; // R  signal notification register 2
+inline constexpr u32 DEC_W = 7;        // W  decrementer
+inline constexpr u32 DEC_R = 8;        // R  decrementer
+inline constexpr u32 EVENT_MASK_R = 11;// R  event mask
+inline constexpr u32 MACH_STAT = 13;   // R  SPU run status
+inline constexpr u32 SRR0_W = 14;      // W  machine state save/restore register
+inline constexpr u32 SRR0_R = 15;      // R  machine state save/restore register
+inline constexpr u32 MFC_LSA = 16;     // W  local storage address
+inline constexpr u32 MFC_EAH = 17;     // W  DMA effective address (high)
+inline constexpr u32 MFC_EAL = 18;     // W  DMA effective address (low)
+inline constexpr u32 MFC_SIZE = 19;    // W  DMA transfer size
+inline constexpr u32 MFC_TAGID = 20;   // W  DMA tag
+inline constexpr u32 MFC_CMD = 21;     // W  issue DMA command
+inline constexpr u32 MFC_WR_TAG_MASK = 22; // W
+inline constexpr u32 MFC_WR_TAG_UPDATE = 23; // W
+inline constexpr u32 MFC_RD_TAG_STAT = 24; // R
+inline constexpr u32 MFC_RD_LIST_STALL = 25; // R  DMA list stall-and-notify status
+inline constexpr u32 MFC_WR_LIST_STALL_ACK = 26; // W
+inline constexpr u32 MFC_RD_ATOMIC_STAT = 27; // R
+inline constexpr u32 OUT_MAILBOX = 28; // W  outbound mailbox
+inline constexpr u32 IN_MAILBOX = 29;  // R  inbound mailbox
+inline constexpr u32 OUT_INTR_MAILBOX = 30; // W  outbound interrupt mailbox
+} // namespace spuch
+
+// Holds the complete execution state of one SPU.
+//
+// Reference-implementation notes:
+//  - `fpscr_flags[4]` holds the FPSCR status bits for single (per word) and
+//    double (per slice 0/1) exceptions; the "latch" side of the FPSCR and the
+//    exception-enable (RR) bits are not modeled yet (documented simplification,
+//    roadmap rule: mark unimplemented hardware behaviour).
+//  - Channels are now modeled with real semantics (mailboxes, events, tags,
+//    signal notification, decrementer, MFC command parameters); DMA executes
+//    synchronously and the MFC command queue is modeled as always-vacant
+//    (commands complete before the issuing WRCH retires).
+//  - `memory` must be attached (via `attach_memory`) before any MFC command is
+//    issued; unattached commands fault the SPU.
+struct SpuState
+{
+	LocalStore ls;
+	std::array<VReg, 128> r{};
+	u32 pc = 0;
+
+	bool halted = false;
+	bool illegal = false;
+	u32 illegal_pc = 0;
+	u32 signal_code = 0;
+
+	bool interrupt_enabled = false;
+	u32 srr0 = 0;
+
+	// Backing main memory for DMA (set by the host / loader).
+	memory::MemorySpace* memory = nullptr;
+
+	// ---- SPU channels -----------------------------------------------------
+
+	u32 event_status = 0; // latched events (cleared via WRCH EVENT_ACK)
+	u32 event_mask = 0xFFFFFFFFu;
+
+	u32 sig_notify_1 = 0;
+	bool sig_notify_1_ready = false;
+	u32 sig_notify_2 = 0;
+	bool sig_notify_2_ready = false;
+
+	u32 decrementer = 0;
+
+	// MFC command parameter registers (WRCH #16..#21).
+	MfcCommand mfc_param{};
+	bool mfc_param_valid = false;
+
+	u32 mfc_tag_mask = 0;
+	u32 mfc_tag_update = mfctag::UPDATE_IMMEDIATE;
+	u32 mfc_tag_completed = 0; // tags whose commands have finished
+	u32 mfc_tag_stat = 0;      // value presented to MFC_RD_TAG_STAT
+	bool mfc_tag_stat_valid = false;
+
+	u32 mfc_atomic_stat = mfcatomic::PUTLLC_SUCCESS;
+	bool mfc_atomic_stat_valid = false;
+
+	// DMA list stall-and-notify state.
+	bool mfc_list_stalled = false;
+	u32 mfc_stall_ea = 0; // EA of the stalled list element (8-byte aligned)
+	u32 mfc_stall_lsa = 0;
+	u32 mfc_stall_bytes_left = 0;
+	MfcCommand mfc_stall_cmd{};
+
+	// Mailboxes (SPU side).
+	std::array<u32, 4> in_mbox{};
+	u32 in_mbox_count = 0;
+	std::array<u32, 4> out_mbox{};
+	u32 out_mbox_count = 0;
+	std::array<u32, 4> out_intr_mbox{};
+	u32 out_intr_mbox_count = 0;
+
+	void attach_memory(memory::MemorySpace* mem)
+	{
+		memory = mem;
+	}
+
+	// Host (PPU-side) mailbox access. The SPU reads the inbound mailbox and
+	// writes the outbound ones; these helpers push/pop from the opposite side.
+	bool push_in_mailbox(u32 value)
+	{
+		if (in_mbox_count == in_mbox.size())
+		{
+			return false;
+		}
+		in_mbox[in_mbox_count++] = value;
+		return true;
+	}
+
+	bool pop_out_mailbox(u32& value)
+	{
+		if (out_mbox_count == 0)
+		{
+			return false;
+		}
+		value = out_mbox[0];
+		for (u32 i = 1; i < out_mbox_count; i++)
+		{
+			out_mbox[i - 1] = out_mbox[i];
+		}
+		out_mbox_count--;
+		return true;
+	}
+
+	bool pop_out_intr_mailbox(u32& value)
+	{
+		if (out_intr_mbox_count == 0)
+		{
+			return false;
+		}
+		value = out_intr_mbox[0];
+		for (u32 i = 1; i < out_intr_mbox_count; i++)
+		{
+			out_intr_mbox[i - 1] = out_intr_mbox[i];
+		}
+		out_intr_mbox_count--;
+		return true;
+	}
+
+	void set_signal_notify(bool second, u32 value)
+	{
+		if (second)
+		{
+			sig_notify_2 = value;
+			sig_notify_2_ready = true;
+		}
+		else
+		{
+			sig_notify_1 = value;
+			sig_notify_1_ready = true;
+		}
+	}
+
+	void clear()
+	{
+		ls.clear();
+		for (auto& reg : r)
+		{
+			reg.clear();
+		}
+		pc = 0;
+		halted = false;
+		illegal = false;
+		illegal_pc = 0;
+		signal_code = 0;
+		interrupt_enabled = false;
+		srr0 = 0;
+		event_status = 0;
+		event_mask = 0xFFFFFFFFu;
+		sig_notify_1 = 0;
+		sig_notify_1_ready = false;
+		sig_notify_2 = 0;
+		sig_notify_2_ready = false;
+		decrementer = 0;
+		mfc_param = {};
+		mfc_param_valid = false;
+		mfc_tag_mask = 0;
+		mfc_tag_update = mfctag::UPDATE_IMMEDIATE;
+		mfc_tag_completed = 0;
+		mfc_tag_stat = 0;
+		mfc_tag_stat_valid = false;
+		mfc_atomic_stat = mfcatomic::PUTLLC_SUCCESS;
+		mfc_atomic_stat_valid = false;
+		mfc_list_stalled = false;
+		mfc_stall_ea = 0;
+		mfc_stall_lsa = 0;
+		mfc_stall_bytes_left = 0;
+		mfc_stall_cmd = {};
+		in_mbox.fill(0);
+		in_mbox_count = 0;
+		out_mbox.fill(0);
+		out_mbox_count = 0;
+		out_intr_mbox.fill(0);
+		out_intr_mbox_count = 0;
+	}
+};
+
+} // namespace cellforge::spu

@@ -1,0 +1,553 @@
+#include "mfc.h"
+
+#include "memory_space.h"
+
+#include <cstring>
+#include <limits>
+
+namespace cellforge::spu {
+
+namespace {
+
+constexpr u32 kLsSize = 0x40000;
+
+// Classifies an MFC command byte. Barrier/fence/start bits do not change
+// behaviour in the synchronous reference model (ordering is trivially obeyed).
+enum class MfcKind
+{
+	Put,
+	Get,
+	PutList,
+	GetList,
+	SndSig,
+	AtomicGetLlar,
+	AtomicPutLlc,
+	AtomicPutLluc,
+	AtomicPutQlluc,
+	Barrier,
+	Invalid,
+};
+
+MfcKind classify(u8 cmd)
+{
+	switch (cmd & ~(mfccmd::BARRIER_MASK | mfccmd::FENCE_MASK | mfccmd::START_MASK))
+	{
+	case mfccmd::SNDSIG:
+		return MfcKind::SndSig;
+	case mfccmd::PUT:
+	case mfccmd::PUTR:
+		return MfcKind::Put;
+	case mfccmd::GET:
+		return MfcKind::Get;
+	case mfccmd::PUTL:
+	case mfccmd::PUTRL:
+		return MfcKind::PutList;
+	case mfccmd::GETL:
+		return MfcKind::GetList;
+	case mfccmd::BARRIER_CMD:
+	case mfccmd::EIEIO_CMD:
+	case mfccmd::SYNC_CMD:
+		return MfcKind::Barrier;
+	default:
+		break;
+	}
+
+	switch (cmd)
+	{
+	case mfccmd::GETLLAR:
+		return MfcKind::AtomicGetLlar;
+	case mfccmd::PUTLLC:
+		return MfcKind::AtomicPutLlc;
+	case mfccmd::PUTLLUC:
+		return MfcKind::AtomicPutLluc;
+	case mfccmd::PUTQLLUC:
+		return MfcKind::AtomicPutQlluc;
+	default:
+		break;
+	}
+
+	return MfcKind::Invalid;
+}
+
+// Raises an event (family of latched bits read via SPU_RdEventStat, cleared
+// via SPU_WrEventAck).
+void set_event(SpuState& s, u32 bit)
+{
+	s.event_status |= bit;
+}
+
+void fault(SpuState& s)
+{
+	s.illegal = true;
+	s.illegal_pc = s.pc;
+	s.halted = true;
+}
+
+} // namespace
+
+bool spu_read_list_element(SpuState& s, u32 ea, DmaListElement& out)
+{
+	const memory::MemorySpace* mem = s.memory;
+	if (!mem || !mem->valid(ea, 8))
+	{
+		return false;
+	}
+
+	const u8* p = mem->cptr(ea);
+	out.stall_notify = p[0] & 0x80;
+	out.transfer_size = (static_cast<u32>(p[2]) << 8 | p[3]) & 0x7fff;
+	out.ea = (static_cast<u32>(p[4]) << 24) | (static_cast<u32>(p[5]) << 16) | (static_cast<u32>(p[6]) << 8) | p[7];
+	return true;
+}
+
+bool spu_dma_transfer(SpuState& s, bool is_get, u32 lsa, u32 eal, u32 size)
+{
+	memory::MemorySpace* mem = s.memory;
+	if (!mem)
+	{
+		fault(s);
+		return false;
+	}
+
+	const u32 ls_base = lsa & 0x3ffff;
+	const u32 ls_end = ls_base + size;
+	if (ls_end > kLsSize || !mem->valid(eal, size))
+	{
+		fault(s);
+		return false;
+	}
+
+	u8* ls = s.ls.data.data() + ls_base;
+	u8* ram = mem->ptr(eal);
+	if (is_get)
+	{
+		std::memcpy(ls, ram, size);
+	}
+	else
+	{
+		std::memcpy(ram, ls, size);
+	}
+	return true;
+}
+
+void spu_process_list(SpuState& s, const MfcCommand& cmd, bool is_get, u32 list_ea, u32 cur_lsa, u32 bytes_left)
+{
+	u32 ea = list_ea & ~7u;
+	u32 lsa_cursor = cur_lsa;
+
+	while (bytes_left >= 8)
+	{
+		DmaListElement el;
+		if (!spu_read_list_element(s, ea, el))
+		{
+			fault(s);
+			return;
+		}
+
+		if (el.transfer_size != 0)
+		{
+			const u32 dst_lsa = lsa_cursor | (el.ea & 0xf);
+			if (!spu_dma_transfer(s, is_get, dst_lsa, el.ea, el.transfer_size))
+			{
+				return;
+			}
+			lsa_cursor += (el.transfer_size + 15) & ~15u;
+			lsa_cursor &= 0x3fff0;
+		}
+
+		bytes_left -= 8;
+
+		if (bytes_left == 0)
+		{
+			// List exhausted: the final element cannot hold a pending stall.
+			break;
+		}
+
+		ea += 8;
+
+		if (el.stall_notify)
+		{
+			// Stall-and-notify: the current element's transfer has been issued;
+			// processing pauses before the next element. The resume point is the
+			// following element (mirrors RPCS3's item_ptr advance).
+			s.mfc_list_stalled = true;
+			s.mfc_stall_ea = ea;
+			s.mfc_stall_lsa = lsa_cursor;
+			s.mfc_stall_bytes_left = bytes_left;
+			s.mfc_stall_cmd = cmd;
+			set_event(s, spevent::DMA_CMD_STALL_NOTIFY);
+			return;
+		}
+	}
+}
+
+// Marks a finished command: clears the pending parameter state and folds the
+// command's tag into the tag-update logic (RPCS3 checks tag updates whenever a
+// command completes).
+void complete_command(SpuState& s, const MfcCommand& cmd)
+{
+	s.mfc_param_valid = false;
+
+	if (cmd.tag < 32)
+	{
+		s.mfc_tag_completed |= (1u << cmd.tag);
+	}
+
+	if (s.mfc_tag_update == mfctag::UPDATE_ANY && s.mfc_tag_completed != 0)
+	{
+		s.mfc_tag_stat = s.mfc_tag_completed;
+		s.mfc_tag_completed = 0;
+		s.mfc_tag_stat_valid = true;
+		s.mfc_tag_update = mfctag::UPDATE_IMMEDIATE;
+		set_event(s, spevent::DMA_TAG_STATUS_UPDATE);
+	}
+	else if (s.mfc_tag_update == mfctag::UPDATE_ALL && s.mfc_tag_completed == s.mfc_tag_mask)
+	{
+		s.mfc_tag_stat = s.mfc_tag_completed;
+		s.mfc_tag_completed = 0;
+		s.mfc_tag_stat_valid = true;
+		s.mfc_tag_update = mfctag::UPDATE_IMMEDIATE;
+		set_event(s, spevent::DMA_TAG_STATUS_UPDATE);
+	}
+}
+
+void spu_execute_mfc(SpuState& s, const MfcCommand& cmd)
+{
+	switch (classify(cmd.cmd))
+	{
+	case MfcKind::Put:
+	case MfcKind::Get:
+	{
+		const bool is_get = classify(cmd.cmd) == MfcKind::Get;
+		if (cmd.size != 0 && !spu_dma_transfer(s, is_get, cmd.lsa, cmd.eal, cmd.size))
+		{
+			return;
+		}
+		break;
+	}
+	case MfcKind::PutList:
+	case MfcKind::GetList:
+	{
+		const bool is_get = classify(cmd.cmd) == MfcKind::GetList;
+		const u32 lsa_base = cmd.lsa & 0x3fff0;
+		spu_process_list(s, cmd, is_get, cmd.eal, lsa_base, cmd.size);
+		if (s.mfc_list_stalled)
+		{
+			return; // transfer paused at a stall-and-notify element
+		}
+		break;
+	}
+	case MfcKind::SndSig:
+	{
+		// Reference model: SNDSIG delivers the EAL value to the signal-notify
+		// register selected by bit 16 of EAL (0 -> register 1, 1 -> register 2).
+		const bool second = (cmd.eal >> 16) & 1;
+		u32& reg = second ? s.sig_notify_2 : s.sig_notify_1;
+		bool& ready = second ? s.sig_notify_2_ready : s.sig_notify_1_ready;
+		reg = cmd.eal;
+		ready = true;
+		set_event(s, second ? spevent::SIGNAL_2 : spevent::SIGNAL_1);
+		break;
+	}
+	case MfcKind::AtomicGetLlar:
+	{
+		if (!s.memory || !s.memory->valid(cmd.eal, 16))
+		{
+			fault(s);
+			return;
+		}
+		if (!spu_dma_transfer(s, true, cmd.lsa, cmd.eal, 16))
+		{
+			return;
+		}
+		s.memory->reserve(cmd.eal);
+		s.mfc_atomic_stat = mfcatomic::GETLLAR_SUCCESS;
+		s.mfc_atomic_stat_valid = true;
+		break;
+	}
+	case MfcKind::AtomicPutLlc:
+	{
+		const bool ok = s.memory && s.memory->reservation_valid() &&
+			s.memory->reservation_ea() == (cmd.eal & ~0x7full) &&
+			s.memory->reservation_matches();
+		if (ok)
+		{
+			if (!spu_dma_transfer(s, false, cmd.lsa, cmd.eal, 16))
+			{
+				return;
+			}
+			s.memory->reservation_clear();
+			s.mfc_atomic_stat = mfcatomic::PUTLLC_SUCCESS;
+		}
+		else
+		{
+			if (s.memory)
+			{
+				s.memory->reservation_clear();
+			}
+			s.mfc_atomic_stat = mfcatomic::PUTLLC_FAILURE;
+			set_event(s, spevent::LLR_LOST);
+		}
+		s.mfc_atomic_stat_valid = true;
+		break;
+	}
+	case MfcKind::AtomicPutLluc:
+	case MfcKind::AtomicPutQlluc:
+	{
+		if (!spu_dma_transfer(s, false, cmd.lsa, cmd.eal, 16))
+		{
+			return;
+		}
+		s.memory->reservation_clear();
+		s.mfc_atomic_stat = mfcatomic::PUTLLUC_SUCCESS;
+		s.mfc_atomic_stat_valid = true;
+		break;
+	}
+	case MfcKind::Barrier:
+	{
+		// Synchronous execution trivially satisfies ordering.
+		break;
+	}
+	case MfcKind::Invalid:
+	default:
+	{
+		fault(s);
+		return;
+	}
+	}
+
+	complete_command(s, cmd);
+}
+
+u32 spu_read_channel(SpuState& s, u32 ch)
+{
+	switch (ch)
+	{
+	case spuch::EVENT_STAT:
+		return s.event_status & s.event_mask;
+	case spuch::EVENT_MASK_R:
+		return s.event_mask;
+	case spuch::SIG_NOTIFY_1:
+	{
+		const u32 v = s.sig_notify_1_ready ? s.sig_notify_1 : 0;
+		s.sig_notify_1_ready = false;
+		return v;
+	}
+	case spuch::SIG_NOTIFY_2:
+	{
+		const u32 v = s.sig_notify_2_ready ? s.sig_notify_2 : 0;
+		s.sig_notify_2_ready = false;
+		return v;
+	}
+	case spuch::DEC_R:
+		return s.decrementer;
+	case spuch::MACH_STAT:
+		return s.interrupt_enabled ? 1u : 0u;
+	case spuch::SRR0_R:
+		return s.srr0;
+	case spuch::MFC_RD_TAG_STAT:
+	{
+		const u32 v = s.mfc_tag_stat_valid ? s.mfc_tag_stat : 0;
+		s.mfc_tag_stat_valid = false;
+		return v;
+	}
+	case spuch::MFC_RD_LIST_STALL:
+		// Reading the stall status reports the resume point; the stall itself is
+		// cleared by MFC_WrListStallAck (channel 26).
+		return s.mfc_list_stalled ? s.mfc_stall_ea : 0;
+	case spuch::MFC_RD_ATOMIC_STAT:
+	{
+		const u32 v = s.mfc_atomic_stat_valid ? s.mfc_atomic_stat : mfcatomic::PUTLLC_SUCCESS;
+		s.mfc_atomic_stat_valid = false;
+		return v;
+	}
+	case spuch::IN_MAILBOX:
+	{
+		if (s.in_mbox_count == 0)
+		{
+			return 0;
+		}
+		const u32 v = s.in_mbox[0];
+		for (u32 i = 1; i < s.in_mbox_count; i++)
+		{
+			s.in_mbox[i - 1] = s.in_mbox[i];
+		}
+		s.in_mbox_count--;
+		return v;
+	}
+	default:
+		return 0;
+	}
+}
+
+void spu_write_channel(SpuState& s, u32 ch, u32 value)
+{
+	switch (ch)
+	{
+	case spuch::EVENT_MASK_W:
+		s.event_mask = value;
+		break;
+	case spuch::EVENT_ACK:
+		s.event_status &= ~value;
+		break;
+	case spuch::DEC_W:
+		s.decrementer = value;
+		break;
+	case spuch::SRR0_W:
+		s.srr0 = value & 0x3fffc;
+		break;
+	case spuch::MFC_LSA:
+		s.mfc_param.lsa = value;
+		s.mfc_param_valid = true;
+		break;
+	case spuch::MFC_EAH:
+		s.mfc_param.eah = value;
+		s.mfc_param_valid = true;
+		break;
+	case spuch::MFC_EAL:
+		s.mfc_param.eal = value;
+		s.mfc_param_valid = true;
+		break;
+	case spuch::MFC_SIZE:
+		s.mfc_param.size = static_cast<u16>(value < 0x10000 ? value : 0xffff);
+		s.mfc_param_valid = true;
+		break;
+	case spuch::MFC_TAGID:
+		s.mfc_param.tag = value & 0x1f;
+		s.mfc_param_valid = true;
+		break;
+	case spuch::MFC_CMD:
+	{
+		MfcCommand cmd = s.mfc_param;
+		cmd.cmd = static_cast<u8>(value & 0xff);
+		s.mfc_param_valid = false;
+		spu_execute_mfc(s, cmd);
+		break;
+	}
+	case spuch::MFC_WR_TAG_MASK:
+		s.mfc_tag_mask = value;
+		break;
+	case spuch::MFC_WR_TAG_UPDATE:
+	{
+		if (s.mfc_tag_completed == 0)
+		{
+			s.mfc_tag_update = value;
+			break;
+		}
+		if (value == mfctag::UPDATE_ANY)
+		{
+			s.mfc_tag_stat = s.mfc_tag_completed;
+			s.mfc_tag_completed = 0;
+			s.mfc_tag_stat_valid = true;
+			s.mfc_tag_update = mfctag::UPDATE_IMMEDIATE;
+			set_event(s, spevent::DMA_TAG_STATUS_UPDATE);
+		}
+		else if (value == mfctag::UPDATE_ALL && s.mfc_tag_completed == s.mfc_tag_mask)
+		{
+			s.mfc_tag_stat = s.mfc_tag_completed;
+			s.mfc_tag_completed = 0;
+			s.mfc_tag_stat_valid = true;
+			s.mfc_tag_update = mfctag::UPDATE_IMMEDIATE;
+			set_event(s, spevent::DMA_TAG_STATUS_UPDATE);
+		}
+		else
+		{
+			s.mfc_tag_update = value;
+		}
+		break;
+	}
+	case spuch::MFC_WR_LIST_STALL_ACK:
+	{
+		if (s.mfc_list_stalled && s.mfc_stall_cmd.tag == (value & 0x1f))
+		{
+			const MfcCommand cmd = s.mfc_stall_cmd;
+			s.mfc_list_stalled = false;
+			const bool is_get = classify(cmd.cmd) == MfcKind::GetList;
+			spu_process_list(s, cmd, is_get, s.mfc_stall_ea, s.mfc_stall_lsa, s.mfc_stall_bytes_left);
+			if (!s.mfc_list_stalled)
+			{
+				complete_command(s, cmd);
+			}
+		}
+		break;
+	}
+	case spuch::OUT_MAILBOX:
+	{
+		if (s.out_mbox_count == 0)
+		{
+			s.out_mbox[0] = value;
+			s.out_mbox_count = 1;
+			set_event(s, spevent::SPU_MAILBOX_WRITTEN);
+		}
+		break;
+	}
+	case spuch::OUT_INTR_MAILBOX:
+	{
+		if (s.out_intr_mbox_count == 0)
+		{
+			s.out_intr_mbox[0] = value;
+			s.out_intr_mbox_count = 1;
+			set_event(s, spevent::PU_INT_MAILBOX_AVAIL);
+		}
+		break;
+	}
+	default:
+		// Reserved / read-only channels: writes are ignored.
+		break;
+	}
+}
+
+u32 spu_channel_count(SpuState& s, u32 ch)
+{
+	switch (ch)
+	{
+	case spuch::EVENT_STAT:
+	{
+		u32 n = 0;
+		for (u32 bits = s.event_status & s.event_mask; bits != 0; bits &= bits - 1)
+		{
+			n++;
+		}
+		return n;
+	}
+	case spuch::EVENT_MASK_W:
+	case spuch::EVENT_ACK:
+	case spuch::DEC_W:
+	case spuch::DEC_R:
+	case spuch::EVENT_MASK_R:
+	case spuch::MACH_STAT:
+	case spuch::SRR0_W:
+	case spuch::SRR0_R:
+	case spuch::MFC_LSA:
+	case spuch::MFC_EAH:
+	case spuch::MFC_EAL:
+	case spuch::MFC_SIZE:
+	case spuch::MFC_TAGID:
+	case spuch::MFC_WR_TAG_MASK:
+	case spuch::MFC_WR_TAG_UPDATE:
+	case spuch::MFC_WR_LIST_STALL_ACK:
+		return 1;
+	case spuch::SIG_NOTIFY_1:
+		return s.sig_notify_1_ready ? 1u : 0u;
+	case spuch::SIG_NOTIFY_2:
+		return s.sig_notify_2_ready ? 1u : 0u;
+	case spuch::MFC_RD_TAG_STAT:
+		return s.mfc_tag_stat_valid ? 1u : 0u;
+	case spuch::MFC_RD_LIST_STALL:
+		return s.mfc_list_stalled ? 1u : 0u;
+	case spuch::MFC_RD_ATOMIC_STAT:
+		return s.mfc_atomic_stat_valid ? 1u : 0u;
+	case spuch::MFC_CMD:
+		return 16; // always-vacant synchronous command queue
+	case spuch::OUT_MAILBOX:
+		return (s.out_mbox_count == 0) ? 1u : 0u;
+	case spuch::OUT_INTR_MAILBOX:
+		return (s.out_intr_mbox_count == 0) ? 1u : 0u;
+	case spuch::IN_MAILBOX:
+		return s.in_mbox_count;
+	default:
+		return 0;
+	}
+}
+
+} // namespace cellforge::spu

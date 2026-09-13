@@ -1,0 +1,16 @@
+add_library(cellforge_core
+    emulator.cpp
+)
+
+target_include_directories(cellforge_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(cellforge_core PUBLIC spdlog::spdlog fmt::fmt)
+target_compile_features(cellforge_core PUBLIC cxx_std_20)
+
+target_compile_definitions(cellforge_core PUBLIC
+    CELLFORGE_VERSION="${PROJECT_VERSION}")
+
+add_executable(cellforge
+    main.cpp
+)
+
+target_link_libraries(cellforge PRIVATE cellforge_core)

@@ -1,0 +1,30 @@
+add_executable(cellforge_tests
+    test_emulator.cpp
+    spu/spu_decoder_tests.cpp
+    spu/spu_arithmetic_tests.cpp
+    spu/spu_branch_tests.cpp
+    spu/spu_loadstore_tests.cpp
+    spu/spu_float_tests.cpp
+    spu/spu_loader_tests.cpp
+    spu/spu_mfc_tests.cpp
+    ppu/ppu_decoder_tests.cpp
+    ppu/ppu_arithmetic_tests.cpp
+    ppu/ppu_branch_tests.cpp
+    ppu/ppu_loadstore_tests.cpp
+    ppu/ppu_control_tests.cpp
+    ppu/ppu_fp_tests.cpp
+)
+
+target_compile_definitions(cellforge_tests PRIVATE
+    CELLFORGE_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/spu/data"
+)
+
+target_link_libraries(cellforge_tests PRIVATE
+    cellforge_core
+    cellforge_spu
+    cellforge_ppu
+    GTest::gtest_main
+)
+
+include(GoogleTest)
+gtest_discover_tests(cellforge_tests)
