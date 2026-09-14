@@ -13,6 +13,7 @@ add_executable(cellforge_tests
     ppu/ppu_loadstore_tests.cpp
     ppu/ppu_control_tests.cpp
     ppu/ppu_fp_tests.cpp
+    ppu/ppu_jit_tests.cpp
 )
 
 target_compile_definitions(cellforge_tests PRIVATE

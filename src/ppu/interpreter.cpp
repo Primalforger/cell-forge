@@ -2857,6 +2857,42 @@ bool dispatch(PpuState& s, const PpuInstruction& op)
 
 namespace cellforge::ppu {
 
+bool ppu_step(PpuState& state)
+{
+	if (state.halted)
+	{
+		return false;
+	}
+	if (state.nia & 3)
+	{
+		state.illegal = true;
+		state.illegal_pc = static_cast<u32>(state.nia);
+		state.halted = true;
+		return false;
+	}
+	const u32 ea = static_cast<u32>(state.nia);
+	if (!state.mem.valid(ea, 4))
+	{
+		state.illegal = true;
+		state.illegal_pc = ea;
+		state.halted = true;
+		return false;
+	}
+	const u8* p = state.mem.cptr(ea);
+	const u32 word = (u32{p[0]} << 24) | (u32{p[1]} << 16) | (u32{p[2]} << 8) | u32{p[3]};
+	const PpuInstruction inst = ppu_decode(word);
+
+	// A step is consumed even when the handler faults the thread (SC, traps):
+	// the caller is responsible for counting. Only fetch-side faults and an
+	// already-halted thread return false (i.e. no instruction was fetched).
+	if (!dispatch(state, inst))
+	{
+		return true;
+	}
+	state.nia += 4;
+	return true;
+}
+
 PpuRunResult ppu_run(PpuState& state, u64 max_steps)
 {
 	PpuRunResult result;
@@ -2872,33 +2908,11 @@ PpuRunResult ppu_run(PpuState& state, u64 max_steps)
 			result.step_limit = true;
 			break;
 		}
-		if (state.nia & 3)
-		{
-			state.illegal = true;
-			state.illegal_pc = static_cast<u32>(state.nia);
-			state.halted = true;
-			result.halted = true;
-			break;
-		}
-		const u32 ea = static_cast<u32>(state.nia);
-		if (!state.mem.valid(ea, 4))
-		{
-			state.illegal = true;
-			state.illegal_pc = ea;
-			state.halted = true;
-			result.halted = true;
-			break;
-		}
-		const u8* p = state.mem.cptr(ea);
-		const u32 word = (u32{p[0]} << 24) | (u32{p[1]} << 16) | (u32{p[2]} << 8) | u32{p[3]};
-		const PpuInstruction inst = ppu_decode(word);
-		result.steps++;
-
-		if (!dispatch(state, inst))
+		if (!ppu_step(state))
 		{
 			continue;
 		}
-		state.nia += 4;
+		result.steps++;
 	}
 	result.illegal = state.illegal;
 	result.illegal_pc = static_cast<u32>(state.illegal_pc);

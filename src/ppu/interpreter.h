@@ -21,6 +21,13 @@ struct PpuRunResult
 	}
 };
 
+// Executes exactly one instruction starting at `state.nia` (fetch, decode,
+// dispatch, fall-through advance). Returns true if a step was consumed;
+// returns false if the thread was already halted or the fetch faulted (the
+// fault flags/`halted` are set in `state` in that case). Used by `ppu_run`
+// and as the interpreter single-step fallback for the PPU JIT.
+bool ppu_step(PpuState& state);
+
 // Executes instructions starting at `state.nia`. Instructions are fetched
 // big-endian from main memory at the 32-bit EA. Stops when the thread halts
 // (SC system call, TDI/TWI/TD/TW trap), hits an unknown/unimplemented

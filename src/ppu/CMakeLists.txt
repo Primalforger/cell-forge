@@ -1,6 +1,7 @@
 add_library(cellforge_ppu
     decoder.cpp
     interpreter.cpp
+    jit/jit.cpp
 )
 
 target_include_directories(cellforge_ppu PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
