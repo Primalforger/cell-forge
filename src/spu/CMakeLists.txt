@@ -1,5 +1,6 @@
 add_library(cellforge_spu
     interpreter.cpp
+    jit/jit.cpp
     loader.cpp
     mfc.cpp
 )

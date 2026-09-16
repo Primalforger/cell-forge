@@ -2415,6 +2415,42 @@ bool dispatch(SpuState& s, const SpuInstruction& op)
 
 namespace cellforge::spu {
 
+bool spu_step(SpuState& state)
+{
+	if (state.halted)
+	{
+		return false;
+	}
+	if (state.pc & 3)
+	{
+		state.illegal = true;
+		state.illegal_pc = state.pc;
+		state.halted = true;
+		return false;
+	}
+	if (state.pc >= spu_ls_size)
+	{
+		state.illegal = true;
+		state.illegal_pc = state.pc;
+		state.halted = true;
+		return false;
+	}
+
+	const u32 word = state.ls.read_word(state.pc);
+	const SpuInstruction inst = spu_decode(word);
+
+	// A step is consumed even when the handler halts the thread (STOP, H*) or
+	// rewrites `pc` (branches): the caller is responsible for counting. Only
+	// fetch-side faults and an already-halted thread return false (i.e. no
+	// instruction was fetched).
+	if (!dispatch(state, inst))
+	{
+		return true;
+	}
+	state.pc += 4;
+	return true;
+}
+
 SpuRunResult spu_run(SpuState& state, u64 max_steps)
 {
 	SpuRunResult result;
@@ -2431,24 +2467,11 @@ SpuRunResult spu_run(SpuState& state, u64 max_steps)
 			result.step_limit = true;
 			break;
 		}
-		if (state.pc & 3)
+		if (!spu_step(state))
 		{
-			state.illegal = true;
-			state.illegal_pc = state.pc;
-			state.halted = true;
-			break;
-		}
-
-		const u32 word = state.ls.read_word(state.pc);
-		const SpuInstruction inst = spu_decode(word);
-		result.steps++;
-
-		if (!dispatch(state, inst))
-		{
-			// Control flow changed (state.pc set) or halting; re-evaluate.
 			continue;
 		}
-		state.pc += 4;
+		result.steps++;
 	}
 	result.illegal = state.illegal;
 	result.illegal_pc = state.illegal_pc;

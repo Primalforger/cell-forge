@@ -22,6 +22,13 @@ struct SpuRunResult
 	}
 };
 
+// Executes exactly one instruction starting at `state.pc` (fetch, decode,
+// dispatch, fall-through advance). Returns true if a step was consumed;
+// returns false if the thread was already halted or the fetch faulted (the
+// fault flags/`halted` are set in `state` in that case). Used by `spu_run`
+// and as the interpreter single-step fallback for the SPU JIT.
+bool spu_step(SpuState& state);
+
 // Executes instructions starting at `state.pc` (instructions are fetched
 // big-endian from the local store). Stops when the SPU halts (STOP/STOPD/H*),
 // hits an unknown or unimplemented instruction, or exceeds `max_steps`.

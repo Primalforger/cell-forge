@@ -357,6 +357,22 @@ public:
 		d(imm);
 	}
 
+	void add32_imm(int dst, u32 imm)
+	{
+		rex(false, false, false, dst >= 8);
+		b(0x81);
+		modrm(3, 0, u8(dst));
+		d(imm);
+	}
+
+	void sub32_imm(int dst, u32 imm)
+	{
+		rex(false, false, false, dst >= 8);
+		b(0x81);
+		modrm(3, 5, u8(dst));
+		d(imm);
+	}
+
 	// ---- compares / test ----------------------------------------------------
 
 	void cmp32_imm(int dst, u32 imm)
@@ -392,14 +408,14 @@ public:
 
 	void test64(int r)
 	{
-		rex(true, false, false, r >= 8);
+		rex(true, r >= 8, false, r >= 8);
 		b(0x85);
 		modrm(3, u8(r), u8(r));
 	}
 
 	void test32(int r)
 	{
-		rex(false, false, false, r >= 8);
+		rex(false, r >= 8, false, r >= 8);
 		b(0x85);
 		modrm(3, u8(r), u8(r));
 	}
@@ -479,6 +495,81 @@ public:
 		modrm(3, u8(dst), u8(src_byte));
 	}
 
+	// ---- 8-bit memory access -----------------------------------------------
+
+	void load8(int reg, u32 disp)
+	{
+		mem_modrm(0x8A, u8(reg), disp, false);
+	}
+
+	// movzx r32, byte ptr [r15+disp32]  (zero-extends the byte; no SIB).
+	void load8zx(int reg, u32 disp)
+	{
+		rex(false, reg >= 8, false, true);
+		b(0x0F);
+		b(0xB6);
+		modrm(2, u8(reg), 7);
+		d(disp);
+	}
+
+	void store8(int reg, u32 disp)
+	{
+		mem_modrm(0x88, u8(reg), disp, false);
+	}
+
+	// ---- byte swap (32-bit) --------------------------------------------------
+
+	// bswap r32: 0F C8+r, REX.B for r8..r15.
+	void bswap32(int reg)
+	{
+		rex(false, false, false, reg >= 8);
+		b(0x0F);
+		b(u8(0xC8 | (reg & 7)));
+	}
+
+	// ---- [r12 + index] memory operands --------------------------------------
+	// mod=00 + SIB (base R12 via REX.B, index `idx`, scale 1, no disp). This is
+	// the disp-less form, so it avoids the broken SIB+mod=00+disp32 encoding.
+
+	void mem_modrm_indexed(u8 opcode, u8 reg_field, int idx, bool w)
+	{
+		rex(w, reg_field >= 8, idx >= 8, true);
+		b(opcode);
+		modrm(0, reg_field, 4);      // mod=00, rm=100 -> SIB follows
+		b(u8(((idx & 7) << 3) | 4));            // scale=0 (x1), index, base=R12
+	}
+
+	// Like mem_modrm_indexed, but with a signed disp8 (mod=01) folded in, so the
+	// effective address is [r12 + index + disp8].
+	void mem_modrm_indexed_disp8(u8 opcode, u8 reg_field, int idx, bool w, s8 disp)
+	{
+		rex(w, reg_field >= 8, idx >= 8, true);
+		b(opcode);
+		modrm(1, reg_field, 4);      // mod=01, rm=100 -> SIB + disp8 follows
+		b(u8(((idx & 7) << 3) | 4)); // scale=0 (x1), index, base=R12
+		b(u8(disp));
+	}
+
+	void load32_indexed(int reg, int idx)
+	{
+		mem_modrm_indexed(0x8B, u8(reg), idx, false);
+	}
+
+	void store32_indexed(int reg, int idx)
+	{
+		mem_modrm_indexed(0x89, u8(reg), idx, false);
+	}
+
+	void load32_indexed_disp8(int reg, int idx, s8 disp)
+	{
+		mem_modrm_indexed_disp8(0x8B, u8(reg), idx, false, disp);
+	}
+
+	void store32_indexed_disp8(int reg, int idx, s8 disp)
+	{
+		mem_modrm_indexed_disp8(0x89, u8(reg), idx, false, disp);
+	}
+
 	// ---- jumps (rel32, patched later) --------------------------------------
 
 	struct Patch
@@ -497,6 +588,14 @@ public:
 	{
 		b(0x0F);
 		b(0x85);
+		d(0);
+		return Patch{code.size() - 4};
+	}
+
+	Patch jz_rel32()
+	{
+		b(0x0F);
+		b(0x84);
 		d(0);
 		return Patch{code.size() - 4};
 	}
