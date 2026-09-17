@@ -1,8 +1,9 @@
 """Generate the small PPU homebrew test fixture tests/ppu/data/homebrew.elf.
 
-A minimal big-endian ELF64/EM_PPC64 image. The program computes 6*7 in
-registers and then exits via `sc` with syscall id 1 in r11; after the syscall
-the PPE thread halts. Used by the PPU loader tests and the emulator boot test.
+A minimal big-endian ELF64/EM_PPC64 image. The program computes 6*7 = 42 in
+registers and exits via `sys_process_exit` (LV2 syscall 3) with 42 as the
+process status; the kernel-driven boot path terminates the process there.
+Used by the PPU loader tests and the emulator boot test.
 """
 
 import struct
@@ -17,9 +18,9 @@ PF_RX = 0x5
 # Program (big-endian PPC64 at vaddr 0x100):
 #   0x100: li r3, 6         (addi r3, r0, 6)
 #   0x104: li r4, 7         (addi r4, r0, 7)
-#   0x108: mullw r5, r4, r3 (r5 = 6*7 = 42)
-#   0x10c: li r11, 1        (addi r11, r0, 1)  syscall id
-#   0x110: sc                                   halts the thread
+#   0x108: mullw r3, r4, r3 (r3 = 6*7 = 42)  exit status
+#   0x10c: li r11, 3        (addi r11, r0, 3) sys_process_exit id
+#   0x110: sc                                   kernel terminates the process
 def D_FORM(prim, rt, ra, imm16):
     return (prim << 26) | ((rt & 0x1F) << 21) | ((ra & 0x1F) << 16) | (imm16 & 0xFFFF)
 
@@ -36,8 +37,8 @@ CODE = "".join(
     "%08X" % w for w in (
         D_FORM(ADDI, 3, 0, 6),   # li r3, 6
         D_FORM(ADDI, 4, 0, 7),   # li r4, 7
-        X_FORM(MULLW_XO, 5, 4, 3),  # mullw r5, r4, r3
-        D_FORM(ADDI, 11, 0, 1),  # li r11, 1
+        X_FORM(MULLW_XO, 3, 4, 3),  # mullw r3, r4, r3 -> 42
+        D_FORM(ADDI, 11, 0, 3),  # li r11, 3 (sys_process_exit)
         SC,                      # sc
     )
 )
