@@ -116,9 +116,9 @@ TEST(SyscallTable, UnimplementedStubsRegistered)
 	EXPECT_EQ(e->name, "sys_process_wait_for_child");
 	EXPECT_FALSE(e->implemented);
 
-	e = syscall_lookup(41);
+	e = syscall_lookup(48);
 	ASSERT_TRUE(e != nullptr);
-	EXPECT_EQ(e->name, "sys_ppu_thread_create");
+	EXPECT_EQ(e->name, "sys_ppu_thread_get_priority");
 	EXPECT_FALSE(e->implemented);
 
 	e = syscall_lookup(348);
@@ -136,6 +136,21 @@ void setup_syscall(PpuState& st, std::uint32_t id)
 	st.gpr[11] = id;
 	st.syscall = id;
 	st.halted = true;
+}
+
+TEST(SyscallTable, ThreadSyscallsRegisteredAndImplemented)
+{
+	for (const u32 id : {41u, 42u, 43u, 44u, 45u})
+	{
+		const SyscallEntry* e = syscall_lookup(id);
+		ASSERT_TRUE(e != nullptr) << "missing entry for id " << id;
+		EXPECT_TRUE(e->implemented) << "id " << id << " not implemented";
+	}
+	EXPECT_EQ(syscall_lookup(41)->name, "sys_ppu_thread_create");
+	EXPECT_EQ(syscall_lookup(42)->name, "sys_ppu_thread_exit");
+	EXPECT_EQ(syscall_lookup(43)->name, "sys_ppu_thread_yield");
+	EXPECT_EQ(syscall_lookup(44)->name, "sys_ppu_thread_join");
+	EXPECT_EQ(syscall_lookup(45)->name, "sys_ppu_thread_detach");
 }
 
 TEST(Dispatch, GetpidReturnsConfiguredPid)
@@ -165,7 +180,7 @@ TEST(Dispatch, ProcessExitRecordsStatus)
 
 	const DispatchOutcome out = k.dispatch(st);
 	EXPECT_TRUE(out.handled);
-	EXPECT_EQ(out.result, DispatchResult::ExitThread);
+	EXPECT_EQ(out.result, DispatchResult::ProcessExit);
 	EXPECT_EQ(k.exit_code(), 42);
 }
 
@@ -177,7 +192,7 @@ TEST(Dispatch, ProcessExitNegativeStatusSignExtends)
 	setup_syscall(st, kSysProcessExit);
 	st.gpr[3] = static_cast<std::uint64_t>(-1);
 
-	EXPECT_EQ(k.dispatch(st).result, DispatchResult::ExitThread);
+	EXPECT_EQ(k.dispatch(st).result, DispatchResult::ProcessExit);
 	EXPECT_EQ(k.exit_code(), -1);
 }
 
@@ -337,7 +352,7 @@ TEST(Run, UnknownSyscallHalts)
 TEST(Run, UnimplementedSyscallHalts)
 {
 	MemorySpace mem;
-	program(mem, 0x100, {li(11, 41), sc_inst()}); // sys_ppu_thread_create stub
+	program(mem, 0x100, {li(11, 48), sc_inst()}); // sys_ppu_thread_get_priority stub
 	PpuState st{mem};
 	st.nia = 0x100;
 	PpuKernel k;
@@ -345,7 +360,7 @@ TEST(Run, UnimplementedSyscallHalts)
 	const KernelRunResult r = k.run(st, 64);
 	EXPECT_TRUE(r.halted);
 	EXPECT_TRUE(r.unhandled_syscall);
-	EXPECT_EQ(r.syscall_id, 41u);
+	EXPECT_EQ(r.syscall_id, 48u);
 }
 
 TEST(Run, ResumesAfterGetpidAndExits)

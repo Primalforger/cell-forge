@@ -6,11 +6,39 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <iostream>
 
 namespace cellforge::kernel {
 
 namespace {
+
+// Copies one PpuState's register/control image into another. Both states must
+// share the same MemorySpace (the reference member is intentionally skipped).
+void copy_state(ppu::PpuState& dst, const ppu::PpuState& src)
+{
+	dst.gpr = src.gpr;
+	dst.fpr = src.fpr;
+	dst.lr = src.lr;
+	dst.ctr = src.ctr;
+	dst.cr = src.cr;
+	dst.xer = src.xer;
+	dst.fpscr = src.fpscr;
+	dst.msr = src.msr;
+	dst.srr0 = src.srr0;
+	dst.srr1 = src.srr1;
+	dst.dar = src.dar;
+	dst.dsisr = src.dsisr;
+	dst.dec = src.dec;
+	dst.vrsave = src.vrsave;
+	dst.timebase = src.timebase;
+	dst.nia = src.nia;
+	dst.syscall = src.syscall;
+	dst.halted = src.halted;
+	dst.illegal = src.illegal;
+	dst.trap = src.trap;
+	dst.illegal_pc = src.illegal_pc;
+}
 
 // Default clock: host wall-clock time (sec/nsec since the host epoch). The
 // real Cell clock uses its own epoch; the reference model documents the
@@ -67,7 +95,7 @@ DispatchResult syscall_process_exit(PpuKernel& k, ppu::PpuState& s)
 {
 	// _sys_process_exit(status): terminates the process; r3 holds the status.
 	k.set_exit_code(static_cast<s32>(static_cast<u32>(s.gpr[3])));
-	return DispatchResult::ExitThread;
+	return DispatchResult::ProcessExit;
 }
 
 DispatchResult syscall_time_get_timebase_frequency(PpuKernel&, ppu::PpuState& s)
@@ -143,11 +171,11 @@ const SyscallEntry kSyscallTable[] = {
 	{13, "sys_process_get_id", 4, false, "lists object ids of a given type"},
 	{18, "sys_process_getppid", 0, false, "returns the parent process id"},
 	{25, "sys_process_get_sdk_version", 2, false, "queries the SDK version"},
-	{41, "sys_ppu_thread_create", 8, false, "creates a thread"},
-	{42, "sys_ppu_thread_exit", 1, false, "exits the current thread"},
-	{43, "sys_ppu_thread_yield", 0, false, "yields the current thread"},
-	{44, "sys_ppu_thread_join", 3, false, "waits for a thread to exit"},
-	{45, "sys_ppu_thread_detach", 1, false, "detaches a thread"},
+	{41, "sys_ppu_thread_create", 7, true, "creates a virtual PPU thread"},
+	{42, "sys_ppu_thread_exit", 1, true, "exits the current thread"},
+	{43, "sys_ppu_thread_yield", 0, true, "yields the current thread"},
+	{44, "sys_ppu_thread_join", 2, true, "waits for a thread to exit"},
+	{45, "sys_ppu_thread_detach", 1, true, "detaches a thread"},
 	{47, "sys_ppu_thread_set_priority", 2, false, "sets thread priority"},
 	{48, "sys_ppu_thread_get_priority", 2, false, "queries thread priority"},
 	{49, "sys_ppu_thread_get_stack_information", 2, false, "queries thread stack info"},
@@ -241,29 +269,323 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 		return {};
 	}
 
-	switch (id)
+	// The thread syscalls manage the scheduler table built by `run`; a bare
+	// state (no table) can only service `create`, which needs no context.
+	if (threads_.empty() &&
+	    (id == kSysPpuThreadExit || id == kSysPpuThreadYield ||
+	     id == kSysPpuThreadJoin || id == kSysPpuThreadDetach))
 	{
-	case kSysProcessGetpid:            syscall_process_getpid(*this, state); break;
-	case kSysProcessExit:              syscall_process_exit(*this, state); break;
-	case kSysTimeGetCurrentTime:       syscall_time_get_current_time(*this, state); break;
-	case kSysTimeGetTimebaseFrequency: syscall_time_get_timebase_frequency(*this, state); break;
-	case kSysTtyRead:                  syscall_tty_read(*this, state); break;
-	case kSysTtyWrite:                 syscall_tty_write(*this, state); break;
-	default:                           return {};
+		return {};
 	}
 
-	const DispatchResult result = (id == kSysProcessExit) ? DispatchResult::ExitThread : DispatchResult::Continue;
-	return {true, result};
+	switch (id)
+	{
+	case kSysProcessGetpid:            return {true, syscall_process_getpid(*this, state)};
+	case kSysProcessExit:              return {true, syscall_process_exit(*this, state)};
+	case kSysPpuThreadCreate:          return {true, handle_ppu_thread_create(state)};
+	case kSysPpuThreadExit:            return {true, handle_ppu_thread_exit(state)};
+	case kSysPpuThreadYield:           return {true, handle_ppu_thread_yield(state)};
+	case kSysPpuThreadJoin:            return {true, handle_ppu_thread_join(state)};
+	case kSysPpuThreadDetach:          return {true, handle_ppu_thread_detach(state)};
+	case kSysTimeGetCurrentTime:       return {true, syscall_time_get_current_time(*this, state)};
+	case kSysTimeGetTimebaseFrequency: return {true, syscall_time_get_timebase_frequency(*this, state)};
+	case kSysTtyRead:                  return {true, syscall_tty_read(*this, state)};
+	case kSysTtyWrite:                 return {true, syscall_tty_write(*this, state)};
+	default:                           return {};
+	}
+}
+
+// ---- thread subsystem (slice B: virtual PPU threads + scheduler) ---------
+
+s32 PpuKernel::find_thread(u32 id) const
+{
+	for (std::size_t i = 0; i < threads_.size(); i++)
+	{
+		if (threads_[i].id == id)
+		{
+			return static_cast<s32>(i);
+		}
+	}
+	return -1;
+}
+
+u32 PpuKernel::pick_next_ready()
+{
+	// `ready_` is a FIFO; scan it for the minimum priority (lower = higher
+	// priority). Ties keep FIFO order because `best` only changes on a strict
+	// improvement.
+	u32 best = ready_.front();
+	for (const u32 idx : ready_)
+	{
+		if (threads_[idx].priority < threads_[best].priority)
+		{
+			best = idx;
+		}
+	}
+	return best;
+}
+
+void PpuKernel::rotate_current()
+{
+	// Move the running thread to the back of the (equal-priority) FIFO so a
+	// cooperative yield / quantum expiry lets peers take a turn.
+	const auto it = std::find(ready_.begin(), ready_.end(), current_);
+	if (it != ready_.end())
+	{
+		ready_.erase(it);
+		ready_.push_back(current_);
+	}
+}
+
+void PpuKernel::remove_current_from_ready()
+{
+	const auto it = std::find(ready_.begin(), ready_.end(), current_);
+	if (it != ready_.end())
+	{
+		ready_.erase(it);
+	}
+}
+
+void PpuKernel::complete_joins(u32 exited_idx)
+{
+	// Thread `exited_idx` just finished: write its exit value into every
+	// blocked joiner's guest out-pointer and make those joiners runnable.
+	PpuVirtualThread& target = threads_[exited_idx];
+	for (std::size_t j = 0; j < threads_.size(); j++)
+	{
+		PpuVirtualThread& joiner = threads_[j];
+		if (j == exited_idx || !joiner.join_active || joiner.join_target != target.id)
+		{
+			continue;
+		}
+		if (!write_be_u64(joiner.ctx, joiner.join_value_ea,
+		                  static_cast<u64>(static_cast<s64>(target.exit_value))))
+		{
+			joiner.ctx.gpr[3] = kCellEfault;
+		}
+		else
+		{
+			joiner.ctx.gpr[3] = kCellOk;
+		}
+		joiner.ctx.nia += 4;
+		joiner.ctx.syscall = 0;
+		joiner.ctx.halted = false;
+		joiner.join_active = false;
+		joiner.join_target = 0;
+		joiner.join_value_ea = 0;
+		ready_.push_back(static_cast<u32>(j));
+	}
+}
+
+DispatchResult PpuKernel::handle_ppu_thread_create(ppu::PpuState& s)
+{
+	// sys_ppu_thread_create(u64* tid, entry, arg, prio, stacksize, flags, name)
+	const u32 tid_out = static_cast<u32>(s.gpr[3]);
+	const u64 entry = s.gpr[4];
+	const u64 arg = s.gpr[5];
+	const s32 prio = static_cast<s32>(static_cast<u32>(s.gpr[6]));
+	const u32 stacksize = static_cast<u32>(s.gpr[7]);
+	const u32 flags = static_cast<u32>(s.gpr[8]);
+	const u64 name_ea = s.gpr[9];
+
+	if (prio < static_cast<s32>(kThreadPriorityMin) || prio > static_cast<s32>(kThreadPriorityMax))
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	if (stacksize < kMinStackSize || (stacksize & 0xf) != 0)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	if (!s.mem.valid(tid_out, 8))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+
+	// Name: bounded copy from guest memory (null, or up to 31 chars).
+	std::array<char, 32> name{};
+	if (name_ea != 0)
+	{
+		std::size_t n = 0;
+		while (n + 1 < name.size())
+		{
+			const u32 ea = static_cast<u32>(name_ea + n);
+			if (!s.mem.valid(ea, 1))
+			{
+				s.gpr[3] = kCellEfault;
+				return DispatchResult::Continue;
+			}
+			const char c = static_cast<char>(s.mem.raw()[ea]);
+			name[n++] = c;
+			if (c == '\0')
+			{
+				break;
+			}
+		}
+	}
+	if (name[0] == '\0')
+	{
+		std::strncpy(name.data(), "unknown", name.size() - 1);
+	}
+
+	// Stack: bump-down allocator from the top of the 16 MiB guest region.
+	const u64 base = stack_cur_ - stacksize;
+	if (base < kStackRegionStart)
+	{
+		s.gpr[3] = kCellEnomem;
+		return DispatchResult::Continue;
+	}
+
+	const u32 tid = next_tid_++;
+
+	// Out-params are written into the caller's context *before* the table is
+	// grown: `push_back` may reallocate `threads_` and invalidate `s`. The tid
+	// is a u64 out-param (sys_ppu_thread_t), written big-endian like LV2.
+	write_be_u64(s, tid_out, static_cast<u64>(tid));
+	s.gpr[3] = kCellOk;
+
+	PpuVirtualThread child{s.mem};
+	child.id = tid;
+	child.priority = static_cast<u32>(prio);
+	child.joinable = (flags & kThreadJoinable) != 0;
+	child.stack_base = base;
+	child.stack_size = stacksize;
+	child.name = name;
+	// Entry ABI: r3 = thread arg, r1 = top of stack, LR = 0 (the thread must
+	// call sys_ppu_thread_exit explicitly, like real LV2).
+	child.ctx.gpr[3] = arg;
+	child.ctx.gpr[1] = base + stacksize;
+	child.ctx.nia = entry;
+
+	const u32 idx = static_cast<u32>(threads_.size());
+	threads_.push_back(std::move(child));
+	ready_.push_back(idx);
+	stack_cur_ = base;
+
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_ppu_thread_exit(ppu::PpuState& s)
+{
+	// sys_ppu_thread_exit(value): the value is delivered to joiners (and, for
+	// the primary thread, becomes the process exit status).
+	PpuVirtualThread& t = threads_[current_];
+	t.exit_value = static_cast<s64>(s.gpr[3]);
+	t.exited = true;
+	if (t.primary)
+	{
+		exit_code_ = static_cast<s32>(static_cast<u32>(t.exit_value));
+		return DispatchResult::ProcessExit;
+	}
+	complete_joins(current_);
+	return DispatchResult::ThreadExit;
+}
+
+DispatchResult PpuKernel::handle_ppu_thread_yield(ppu::PpuState& s)
+{
+	s.gpr[3] = kCellOk;
+	return DispatchResult::ThreadYield;
+}
+
+DispatchResult PpuKernel::handle_ppu_thread_detach(ppu::PpuState& s)
+{
+	// sys_ppu_thread_detach(id): makes the thread non-joinable.
+	const s32 idx = find_thread(static_cast<u32>(s.gpr[3]));
+	if (idx < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	threads_[static_cast<std::size_t>(idx)].joinable = false;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_ppu_thread_join(ppu::PpuState& s)
+{
+	// sys_ppu_thread_join(id, u64* value): blocks until the target exits.
+	const u32 tid = static_cast<u32>(s.gpr[3]);
+	const u32 value_ea = static_cast<u32>(s.gpr[4]);
+
+	const s32 idx = find_thread(tid);
+	if (idx < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	if (tid == threads_[current_].id)
+	{
+		s.gpr[3] = kCellEdeadlk;
+		return DispatchResult::Continue;
+	}
+	const PpuVirtualThread& target = threads_[static_cast<std::size_t>(idx)];
+	if (!target.joinable)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	if (target.exited)
+	{
+		if (value_ea != 0 && !write_be_u64(s, value_ea, static_cast<u64>(static_cast<s64>(target.exit_value))))
+		{
+			s.gpr[3] = kCellEfault;
+		}
+		else
+		{
+			s.gpr[3] = kCellOk;
+		}
+		return DispatchResult::Continue;
+	}
+
+	// Target still running: block the joiner until it exits.
+	threads_[current_].join_active = true;
+	threads_[current_].join_target = tid;
+	threads_[current_].join_value_ea = value_ea;
+	return DispatchResult::Blocked;
 }
 
 KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 {
 	KernelRunResult total;
+
+	// Build the scheduler table: thread id 0 is the primary (root) thread, a
+	// copy of the caller's state. Its context is written back on return.
+	threads_.clear();
+	ready_.clear();
+	next_tid_ = 1;
+	stack_cur_ = kStackRegionEnd;
+
+	PpuVirtualThread primary{state.mem};
+	copy_state(primary.ctx, state);
+	primary.id = 0;
+	primary.priority = kDefaultThreadPriority;
+	primary.primary = true;
+	threads_.push_back(std::move(primary));
+	ready_.push_back(0);
+
 	while (total.steps < max_steps)
 	{
-		ppu::PpuRunResult part = ppu::ppu_run(state, max_steps - total.steps);
+		if (ready_.empty())
+		{
+			// No runnable thread remains: every thread is blocked on a join.
+			if (!total.exited)
+			{
+				total.deadlock = true;
+				total.halted = true;
+			}
+			break;
+		}
+
+		current_ = pick_next_ready();
+		ppu::PpuState& tctx = threads_[current_].ctx;
+
+		const u64 budget = std::min(quantum_, max_steps - total.steps);
+		const ppu::PpuRunResult part = ppu::ppu_run(tctx, budget);
 		total.steps += part.steps;
 		total.illegal = part.illegal;
+
 		if (part.illegal)
 		{
 			total.halted = true;
@@ -271,41 +593,74 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 		}
 		if (part.step_limit)
 		{
-			total.step_limit = true;
-			break;
+			if (total.steps >= max_steps)
+			{
+				total.step_limit = true;
+				break;
+			}
+			// Quantum slice fully consumed by a running thread: rotate so
+			// equal-priority peers get a turn.
+			rotate_current();
+			continue;
 		}
-		if (!part.halted || state.syscall == 0 || state.trap)
+		if (!part.halted || tctx.syscall == 0 || tctx.trap)
 		{
 			// Thread stopped on its own or via a trap: not a serviced syscall.
 			total.halted = true;
 			break;
 		}
 
-		total.syscall_id = static_cast<u32>(state.syscall);
-		const DispatchOutcome out = dispatch(state);
+		total.syscall_id = static_cast<u32>(tctx.syscall);
+		const DispatchOutcome out = dispatch(tctx);
 		if (!out.handled)
 		{
 			total.unhandled_syscall = true;
 			total.halted = true;
 			break;
 		}
-		state.syscall = 0;
 
-		if (out.result == DispatchResult::ExitThread)
+		// `dispatch` may push a thread and reallocate `threads_`, so the
+		// context is re-bound here instead of carrying `tctx` across it.
+		ppu::PpuState& res = threads_[current_].ctx;
+		res.syscall = 0;
+
+		switch (out.result)
 		{
+		case DispatchResult::Continue:
+			// Resume after the serviced `sc`: nia still points at the sc word.
+			res.nia += 4;
+			res.halted = false;
+			break;
+		case DispatchResult::ThreadYield:
+			res.nia += 4;
+			res.halted = false;
+			rotate_current();
+			break;
+		case DispatchResult::ThreadExit:
+			// The handler already completed the thread's joiners.
+			remove_current_from_ready();
+			break;
+		case DispatchResult::Blocked:
+			// nia stays at the sc word; the join completion resumes us.
+			remove_current_from_ready();
+			break;
+		case DispatchResult::ProcessExit:
 			total.exited = true;
 			total.exit_code = exit_code_;
 			break;
 		}
-
-		// Resume after the serviced `sc`: nia still points at the sc word.
-		state.nia += 4;
-		state.halted = false;
+		if (total.exited)
+		{
+			break;
+		}
 	}
 	if (total.steps >= max_steps && !total.exited && !total.halted && !total.unhandled_syscall)
 	{
 		total.step_limit = true;
 	}
+
+	// Reflect the primary thread's final context back into the caller's state.
+	copy_state(state, threads_[0].ctx);
 	return total;
 }
 
@@ -327,6 +682,26 @@ s32 PpuKernel::exit_code() const
 void PpuKernel::set_exit_code(s32 code)
 {
 	exit_code_ = code;
+}
+
+void PpuKernel::set_quantum(u64 steps)
+{
+	quantum_ = steps > 0 ? steps : 1;
+}
+
+u64 PpuKernel::quantum() const
+{
+	return quantum_;
+}
+
+std::size_t PpuKernel::thread_count() const
+{
+	return threads_.size();
+}
+
+const PpuVirtualThread& PpuKernel::thread_at(std::size_t i) const
+{
+	return threads_.at(i);
 }
 
 void PpuKernel::set_clock(NowFn fn)
