@@ -5,6 +5,12 @@
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
 
+#include "../memory/memory_space.h"
+#include "../ppu/interpreter.h"
+#include "../ppu/loader.h"
+#include "../spu/interpreter.h"
+#include "../spu/loader.h"
+
 #include <memory>
 #include <string_view>
 
@@ -30,6 +36,106 @@ void init_logging() {
     spdlog::set_default_logger(logger);
     spdlog::set_level(spdlog::level::info);
     spdlog::flush_on(spdlog::level::warn);
+}
+
+namespace {
+
+constexpr std::uint8_t el_ei_magic0 = 0x7f;
+constexpr std::uint8_t el_ei_magic1 = 'E';
+constexpr std::uint8_t el_ei_magic2 = 'L';
+constexpr std::uint8_t el_ei_magic3 = 'F';
+constexpr std::uint8_t el_elf_class64 = 2;
+constexpr std::uint16_t el_em_ppc64 = 21;
+constexpr std::uint16_t el_em_spu = 23;
+
+BootResult probe_first(const std::uint8_t* elf, std::size_t size)
+{
+	BootResult r;
+	if (elf == nullptr || size < 20)
+	{
+		r.error = "file too small to be an ELF image";
+		return r;
+	}
+	if (elf[0] != el_ei_magic0 || elf[1] != el_ei_magic1 || elf[2] != el_ei_magic2 || elf[3] != el_ei_magic3)
+	{
+		r.error = "not an ELF image (bad magic)";
+		return r;
+	}
+	const std::uint16_t machine = static_cast<std::uint16_t>((static_cast<std::uint16_t>(elf[18]) << 8) | elf[19]);
+	r.machine = machine;
+	return r;
+}
+
+} // namespace
+
+BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max_steps)
+{
+	BootResult r = probe_first(elf, size);
+	if (!r.error.empty())
+	{
+		return r;
+	}
+
+	const bool is_ppu = (r.machine == el_em_ppc64) && (elf[4] == el_elf_class64);
+	const bool is_spu = (r.machine == el_em_spu) && (elf[4] != el_elf_class64);
+
+	if (is_ppu)
+	{
+		memory::MemorySpace mem;
+		ppu::PpuState state{mem};
+		const ppu::PpuLoadResult load = ppu::ppu_load_elf(state, elf, size);
+		if (!load.ok)
+		{
+			r.ok = false;
+			r.loaded = false;
+			r.error = load.error;
+			return r;
+		}
+		r.loaded = true;
+		r.entry = load.entry;
+		r.loaded_segments = load.loaded_segments;
+		r.loaded_bytes = load.loaded_bytes;
+
+		const ppu::PpuRunResult run = ppu::ppu_run(state, max_steps);
+		r.halted = run.halted;
+		r.illegal = run.illegal;
+		r.step_limit = run.step_limit;
+		r.steps = run.steps;
+		r.cpu_signal = state.syscall;
+		r.ok = true;
+		return r;
+	}
+
+	if (is_spu)
+	{
+		memory::MemorySpace mem;
+		spu::SpuState state;
+		state.attach_memory(&mem);
+		const spu::SpuLoadResult load = spu::spu_load_elf(state, elf, size);
+		if (!load.ok)
+		{
+			r.ok = false;
+			r.loaded = false;
+			r.error = load.error;
+			return r;
+		}
+		r.loaded = true;
+		r.entry = load.entry;
+		r.loaded_segments = load.loaded_segments;
+		r.loaded_bytes = load.loaded_bytes;
+
+		const spu::SpuRunResult run = spu::spu_run(state, max_steps);
+		r.halted = run.halted;
+		r.illegal = run.illegal;
+		r.step_limit = run.step_limit;
+		r.steps = run.steps;
+		r.cpu_signal = run.signal;
+		r.ok = true;
+		return r;
+	}
+
+	r.error = "unsupported ELF (expected EM_PPC64/64-bit or EM_SPU/32-bit)";
+	return r;
 }
 
 } // namespace cellforge

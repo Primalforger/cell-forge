@@ -1,5 +1,8 @@
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
+#include <string>
 #include <string_view>
 
 namespace cellforge {
@@ -9,5 +12,36 @@ std::string_view version();
 
 // Initialize logging sinks (console and rotating file under the working dir).
 void init_logging();
+
+// Result of booting an ELF image through the emulator.
+struct BootResult
+{
+	bool ok = false;      // image loaded successfully
+	bool loaded = false;  // segments mapped and entry set
+
+	// Execution outcome (only meaningful when a CPU ran).
+	bool halted = false;  // halted normally (SC / STOP / syscall)
+	bool illegal = false; // hit an unknown instruction or faulted
+	bool step_limit = false; // step budget exhausted
+	std::uint64_t steps = 0;
+
+	// Image properties.
+	std::uint32_t machine = 0; // 21 = PPU (PPC64), 23 = SPU
+	std::uint64_t entry = 0;
+	std::uint64_t loaded_segments = 0;
+	std::uint64_t loaded_bytes = 0;
+
+	// CPU-specific termination detail (PPU: r11 syscall id; SPU: stop signal).
+	std::uint64_t cpu_signal = 0;
+
+	std::string error;
+};
+
+// Detect whether `elf` is a PPU or SPU image and boot it: load all PT_LOAD
+// segments into the CPU's memory model (PPU main RAM / SPU local store), set
+// the program counter / NIA to the entry point, and run until the CPU stops,
+// faults, or `max_steps` instructions execute. Returns false in `ok` with
+// `error` set when the image cannot be loaded at all.
+BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max_steps = 1ull << 22);
 
 } // namespace cellforge
