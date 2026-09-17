@@ -145,10 +145,9 @@ TEST(PpuElfLoader, RunsHomebrewToSyscall)
 	EXPECT_FALSE(run.illegal);
 	EXPECT_FALSE(run.step_limit);
 	EXPECT_EQ(run.steps, 5u); // addi, addi, mullw, addi, sc
-	EXPECT_EQ(st.syscall, 1u);
-	EXPECT_EQ(st.gpr[3], 6u);
+	EXPECT_EQ(st.syscall, 3u); // sys_process_exit
+	EXPECT_EQ(st.gpr[3], 42u); // 6 * 7 -> exit status
 	EXPECT_EQ(st.gpr[4], 7u);
-	EXPECT_EQ(st.gpr[5], 42u); // 6 * 7
 	EXPECT_EQ(st.nia, 0x110u); // the sc itself
 }
 

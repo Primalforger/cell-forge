@@ -44,7 +44,10 @@ TEST(Emulator, BootsHomebrewPpuToSyscall)
 	EXPECT_TRUE(r.halted);
 	EXPECT_FALSE(r.illegal);
 	EXPECT_FALSE(r.step_limit);
-	EXPECT_EQ(r.cpu_signal, 1u); // syscall id from r11
+	EXPECT_TRUE(r.exited);
+	EXPECT_EQ(r.exit_code, 42); // 6 * 7 via sys_process_exit
+	EXPECT_FALSE(r.syscall_unhandled);
+	EXPECT_EQ(r.cpu_signal, 3u); // sys_process_exit id from r11
 	EXPECT_EQ(r.steps, 5u);
 }
 

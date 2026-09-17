@@ -20,10 +20,15 @@ struct BootResult
 	bool loaded = false;  // segments mapped and entry set
 
 	// Execution outcome (only meaningful when a CPU ran).
-	bool halted = false;  // halted normally (SC / STOP / syscall)
+	bool halted = false;  // halted normally (SC / STOP / syscall / trap)
 	bool illegal = false; // hit an unknown instruction or faulted
 	bool step_limit = false; // step budget exhausted
 	std::uint64_t steps = 0;
+
+	// Process lifetime (PPU images under the kernel).
+	bool exited = false;          // process terminated via sys_process_exit
+	std::int32_t exit_code = 0;   // sys_process_exit status when `exited`
+	bool syscall_unhandled = false; // halted: syscall unknown or unimplemented
 
 	// Image properties.
 	std::uint32_t machine = 0; // 21 = PPU (PPC64), 23 = SPU

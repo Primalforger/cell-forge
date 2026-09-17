@@ -16,6 +16,7 @@ add_executable(cellforge_tests
     ppu/ppu_fp_tests.cpp
     ppu/ppu_jit_tests.cpp
     ppu/ppu_loader_tests.cpp
+    kernel/kernel_tests.cpp
 )
 
 target_compile_definitions(cellforge_tests PRIVATE
@@ -27,6 +28,7 @@ target_link_libraries(cellforge_tests PRIVATE
     cellforge_core
     cellforge_spu
     cellforge_ppu
+    cellforge_kernel
     GTest::gtest_main
 )
 

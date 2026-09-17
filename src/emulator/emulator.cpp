@@ -6,6 +6,7 @@
 #include <spdlog/spdlog.h>
 
 #include "../memory/memory_space.h"
+#include "../kernel/kernel.h"
 #include "../ppu/interpreter.h"
 #include "../ppu/loader.h"
 #include "../spu/interpreter.h"
@@ -96,12 +97,19 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 		r.loaded_segments = load.loaded_segments;
 		r.loaded_bytes = load.loaded_bytes;
 
-		const ppu::PpuRunResult run = ppu::ppu_run(state, max_steps);
-		r.halted = run.halted;
+		// PPU images are booted under the LV2 kernel service layer: SC is
+		// dispatched (sys_process_exit terminates the process cleanly with its
+		// exit code) and the thread resumes after serviced syscalls.
+		kernel::PpuKernel kern;
+		const kernel::KernelRunResult run = kern.run(state, max_steps);
+		r.halted = run.halted || run.exited || run.unhandled_syscall;
 		r.illegal = run.illegal;
 		r.step_limit = run.step_limit;
 		r.steps = run.steps;
-		r.cpu_signal = state.syscall;
+		r.exited = run.exited;
+		r.exit_code = run.exit_code;
+		r.syscall_unhandled = run.unhandled_syscall;
+		r.cpu_signal = run.syscall_id;
 		r.ok = true;
 		return r;
 	}

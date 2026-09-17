@@ -32,7 +32,9 @@ void print_result(const cellforge::BootResult& r) {
     fmt::print("segments     : {}\n", r.loaded_segments);
     fmt::print("loaded bytes : {}\n", r.loaded_bytes);
     fmt::print("steps        : {}\n", r.steps);
-    if (r.halted) {
+    if (r.exited) {
+        fmt::print("result       : exited with code {}\n", r.exit_code);
+    } else if (r.halted) {
         fmt::print("result       : halted (syscall/signal {})\n", r.cpu_signal);
     } else if (r.illegal) {
         fmt::print("result       : illegal instruction\n");
