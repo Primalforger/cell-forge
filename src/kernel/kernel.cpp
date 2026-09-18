@@ -81,6 +81,12 @@ bool write_be_u32(ppu::PpuState& s, u32 ea, u32 v)
 	return true;
 }
 
+u32 read_be_u32(ppu::PpuState& s, u32 ea)
+{
+	const u8* p = s.mem.cptr(ea);
+	return (u32{p[0]} << 24) | (u32{p[1]} << 16) | (u32{p[2]} << 8) | u32{p[3]};
+}
+
 // ---- syscall handlers (LV2 semantics; return value in gpr[3]) -------------
 
 DispatchResult syscall_process_getpid(PpuKernel& k, ppu::PpuState& s)
@@ -182,8 +188,17 @@ const SyscallEntry kSyscallTable[] = {
 	{70, "sys_timer_create", 3, false, "creates a timer object"},
 	{82, "sys_event_flag_create", 5, false, "creates an event flag"},
 	{90, "sys_semaphore_create", 4, false, "creates a semaphore"},
-	{100, "sys_mutex_create", 4, false, "creates a mutex"},
-	{105, "sys_cond_create", 5, false, "creates a condition variable"},
+	{100, "sys_mutex_create", 2, true, "creates a mutex"},
+	{101, "sys_mutex_destroy", 1, true, "destroys a mutex"},
+	{102, "sys_mutex_lock", 2, true, "locks a mutex, blocking if held"},
+	{103, "sys_mutex_trylock", 1, true, "locks a mutex without blocking"},
+	{104, "sys_mutex_unlock", 1, true, "unlocks a mutex"},
+	{105, "sys_cond_create", 3, true, "creates a condition variable"},
+	{106, "sys_cond_destroy", 1, true, "destroys a condition variable"},
+	{107, "sys_cond_wait", 2, true, "waits on a condition variable"},
+	{108, "sys_cond_signal", 1, true, "wakes one waiting thread"},
+	{109, "sys_cond_signal_all", 1, true, "wakes all waiting threads"},
+	{110, "sys_cond_signal_to", 2, true, "wakes one specific waiting thread"},
 	{120, "sys_rwlock_create", 3, false, "creates a read-write lock"},
 	{128, "sys_event_queue_create", 5, false, "creates an event queue"},
 	{134, "sys_event_port_create", 4, false, "creates an event port"},
@@ -269,11 +284,14 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 		return {};
 	}
 
-	// The thread syscalls manage the scheduler table built by `run`; a bare
-	// state (no table) can only service `create`, which needs no context.
+	// The thread and mutex/cond wait syscalls manage the scheduler table built
+	// by `run`; a bare state (no table) can only service the object creators,
+	// which need no current-thread context.
 	if (threads_.empty() &&
 	    (id == kSysPpuThreadExit || id == kSysPpuThreadYield ||
-	     id == kSysPpuThreadJoin || id == kSysPpuThreadDetach))
+	     id == kSysPpuThreadJoin || id == kSysPpuThreadDetach ||
+	     id == kSysMutexLock || id == kSysMutexTrylock ||
+	     id == kSysMutexUnlock || id == kSysCondWait))
 	{
 		return {};
 	}
@@ -287,6 +305,17 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysPpuThreadYield:           return {true, handle_ppu_thread_yield(state)};
 	case kSysPpuThreadJoin:            return {true, handle_ppu_thread_join(state)};
 	case kSysPpuThreadDetach:          return {true, handle_ppu_thread_detach(state)};
+	case kSysMutexCreate:              return {true, handle_mutex_create(state)};
+	case kSysMutexDestroy:             return {true, handle_mutex_destroy(state)};
+	case kSysMutexLock:                return {true, handle_mutex_lock(state)};
+	case kSysMutexTrylock:             return {true, handle_mutex_trylock(state)};
+	case kSysMutexUnlock:              return {true, handle_mutex_unlock(state)};
+	case kSysCondCreate:               return {true, handle_cond_create(state)};
+	case kSysCondDestroy:              return {true, handle_cond_destroy(state)};
+	case kSysCondWait:                 return {true, handle_cond_wait(state)};
+	case kSysCondSignal:               return {true, handle_cond_signal(state)};
+	case kSysCondSignalAll:            return {true, handle_cond_signal_all(state)};
+	case kSysCondSignalTo:             return {true, handle_cond_signal_to(state)};
 	case kSysTimeGetCurrentTime:       return {true, syscall_time_get_current_time(*this, state)};
 	case kSysTimeGetTimebaseFrequency: return {true, syscall_time_get_timebase_frequency(*this, state)};
 	case kSysTtyRead:                  return {true, syscall_tty_read(*this, state)};
@@ -302,6 +331,30 @@ s32 PpuKernel::find_thread(u32 id) const
 	for (std::size_t i = 0; i < threads_.size(); i++)
 	{
 		if (threads_[i].id == id)
+		{
+			return static_cast<s32>(i);
+		}
+	}
+	return -1;
+}
+
+s32 PpuKernel::find_mutex(u32 id) const
+{
+	for (std::size_t i = 0; i < mutexes_.size(); i++)
+	{
+		if (mutexes_[i].alive && mutexes_[i].id == id)
+		{
+			return static_cast<s32>(i);
+		}
+	}
+	return -1;
+}
+
+s32 PpuKernel::find_cond(u32 id) const
+{
+	for (std::size_t i = 0; i < conds_.size(); i++)
+	{
+		if (conds_[i].alive && conds_[i].id == id)
 		{
 			return static_cast<s32>(i);
 		}
@@ -546,6 +599,364 @@ DispatchResult PpuKernel::handle_ppu_thread_join(ppu::PpuState& s)
 	return DispatchResult::Blocked;
 }
 
+// ---- mutex / cond servers (slice C: LV2 sync primitives) ------------------
+//
+// Cooperative single-core model, mirroring rpcs3's lv2_mutex/lv2_cond
+// handoff: waiters queue on the object that owns them; a release transfers
+// ownership to (and wakes) the next waiter; cond waiters released by
+// sys_cond_wait are re-queued on the associated mutex on signal, exactly one
+// finally owning it.
+
+u32 PpuKernel::sync_try_lock(u32 mi, u32 t_idx)
+{
+	KernelMutex& m = mutexes_[mi];
+	if (!m.owned)
+	{
+		m.owned = true;
+		m.owner = t_idx;
+		m.lock_count = 1;
+		return kCellOk;
+	}
+	if (m.owner == t_idx)
+	{
+		if (m.recursive)
+		{
+			m.lock_count++;
+			return kCellOk;
+		}
+		return kCellEdeadlk;
+	}
+	return kCellEbusy;
+}
+
+void PpuKernel::wake_thread(u32 idx)
+{
+	// Resume a (sync-)blocked thread at the sc word it halted on.
+	PpuVirtualThread& t = threads_[idx];
+	t.ctx.gpr[3] = kCellOk;
+	t.ctx.nia += 4;
+	t.ctx.syscall = 0;
+	t.ctx.halted = false;
+	ready_.push_back(idx);
+}
+
+void PpuKernel::handoff_cond_waiter(u32 cond_i, u32 w)
+{
+	// A signaled cond waiter re-competes for the associated mutex: own it
+	// immediately if free, otherwise queue behind existing mutex waiters.
+	KernelMutex& m = mutexes_[find_mutex(conds_[cond_i].mutex_id)];
+	if (!m.owned)
+	{
+		m.owned = true;
+		m.owner = w;
+		m.lock_count = threads_[w].reacquire_locks != 0 ? threads_[w].reacquire_locks : 1;
+		threads_[w].reacquire_locks = 0;
+		wake_thread(w);
+		return;
+	}
+	m.waiters.push_back(w);
+}
+
+void PpuKernel::release_mutex(u32 mi)
+{
+	// The current owner drops one hold; the final hold either transfers to the
+	// next mutex waiter (which resumes as the new owner) or frees the mutex.
+	KernelMutex& m = mutexes_[mi];
+	if (m.lock_count > 1)
+	{
+		m.lock_count--;
+		return;
+	}
+	if (!m.waiters.empty())
+	{
+		const u32 w = m.waiters.front();
+		m.waiters.erase(m.waiters.begin());
+		m.owner = w;
+		m.lock_count = threads_[w].reacquire_locks != 0 ? threads_[w].reacquire_locks : 1;
+		threads_[w].reacquire_locks = 0;
+		wake_thread(w);
+		return;
+	}
+	m.owned = false;
+	m.lock_count = 0;
+}
+
+DispatchResult PpuKernel::handle_mutex_create(ppu::PpuState& s)
+{
+	// sys_mutex_create(u32* mutex_id, sys_mutex_attribute_t* attr)
+	const u32 id_ptr = static_cast<u32>(s.gpr[3]);
+	const u32 attr_ptr = static_cast<u32>(s.gpr[4]);
+	if (id_ptr == 0 || attr_ptr == 0 || !s.mem.valid(id_ptr, 4) || !s.mem.valid(attr_ptr, 16))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+
+	const u32 protocol = read_be_u32(s, attr_ptr);      // +0
+	const u32 recursive = read_be_u32(s, attr_ptr + 4); // +4
+	if (protocol < kSyncProtocolFifo || protocol > kSyncProtocolPriorityInherit)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	if (recursive != kSyncNotRecursive && recursive != kSyncRecursive)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+
+	KernelMutex m;
+	m.alive = true;
+	m.id = next_sync_id_++;
+	m.recursive = (recursive == kSyncRecursive);
+
+	// Out-param, then grow (push_back may reallocate `mutexes_`).
+	write_be_u32(s, id_ptr, m.id);
+	s.gpr[3] = kCellOk;
+	mutexes_.push_back(std::move(m));
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_mutex_destroy(ppu::PpuState& s)
+{
+	const s32 i = find_mutex(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelMutex& m = mutexes_[static_cast<std::size_t>(i)];
+	if (m.owned)
+	{
+		s.gpr[3] = kCellEbusy;
+		return DispatchResult::Continue;
+	}
+	if (m.cond_count > 0)
+	{
+		s.gpr[3] = kCellEperm;
+		return DispatchResult::Continue;
+	}
+	m.alive = false;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_mutex_lock(ppu::PpuState& s)
+{
+	// sys_mutex_lock(id, timeout): timeout is accepted but not honored (no RTC
+	// driver yet); the call blocks indefinitely like timeout == 0.
+	const s32 i = find_mutex(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	const u32 rc = sync_try_lock(static_cast<u32>(i), current_);
+	if (rc != kCellEbusy)
+	{
+		s.gpr[3] = rc;
+		return DispatchResult::Continue;
+	}
+	mutexes_[static_cast<std::size_t>(i)].waiters.push_back(current_);
+	return DispatchResult::Blocked;
+}
+
+DispatchResult PpuKernel::handle_mutex_trylock(ppu::PpuState& s)
+{
+	const s32 i = find_mutex(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	s.gpr[3] = sync_try_lock(static_cast<u32>(i), current_);
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_mutex_unlock(ppu::PpuState& s)
+{
+	const s32 i = find_mutex(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelMutex& m = mutexes_[static_cast<std::size_t>(i)];
+	if (!m.owned || m.owner != current_)
+	{
+		s.gpr[3] = kCellEperm;
+		return DispatchResult::Continue;
+	}
+	release_mutex(static_cast<u32>(i));
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_cond_create(ppu::PpuState& s)
+{
+	// sys_cond_create(u32* cond_id, u32 mutex_id, sys_cond_attribute_t* attr)
+	const u32 id_ptr = static_cast<u32>(s.gpr[3]);
+	const u32 mutex_id = static_cast<u32>(s.gpr[4]);
+	const u32 attr_ptr = static_cast<u32>(s.gpr[5]);
+	if (id_ptr == 0 || attr_ptr == 0 || !s.mem.valid(id_ptr, 4) || !s.mem.valid(attr_ptr, 4))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	if (find_mutex(mutex_id) < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+
+	KernelCond c;
+	c.alive = true;
+	c.id = next_sync_id_++;
+	c.mutex_id = mutex_id;
+
+	write_be_u32(s, id_ptr, c.id);
+	s.gpr[3] = kCellOk;
+	mutexes_[static_cast<std::size_t>(find_mutex(mutex_id))].cond_count++;
+	conds_.push_back(std::move(c));
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_cond_destroy(ppu::PpuState& s)
+{
+	const s32 i = find_cond(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelCond& c = conds_[static_cast<std::size_t>(i)];
+	if (!c.waiters.empty())
+	{
+		s.gpr[3] = kCellEbusy;
+		return DispatchResult::Continue;
+	}
+	mutexes_[static_cast<std::size_t>(find_mutex(c.mutex_id))].cond_count--;
+	c.alive = false;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_cond_wait(ppu::PpuState& s)
+{
+	// sys_cond_wait(cond_id, timeout): the caller must hold the associated
+	// mutex. It is released (handed to the next mutex waiter if any) while the
+	// caller sleeps; a signal re-queues it on the mutex, ownership returning
+	// when the mutex next frees.
+	const s32 ci = find_cond(static_cast<u32>(s.gpr[3]));
+	if (ci < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	const u32 mi = static_cast<u32>(find_mutex(conds_[static_cast<std::size_t>(ci)].mutex_id));
+	KernelMutex& m = mutexes_[mi];
+	if (!m.owned || m.owner != current_)
+	{
+		s.gpr[3] = kCellEperm;
+		return DispatchResult::Continue;
+	}
+
+	conds_[static_cast<std::size_t>(ci)].waiters.push_back(current_);
+	threads_[current_].reacquire_locks = m.lock_count;
+
+	// Full release of the mutex (recursive depth saved on the waiter above).
+	if (!m.waiters.empty())
+	{
+		const u32 w = m.waiters.front();
+		m.waiters.erase(m.waiters.begin());
+		m.owner = w;
+		m.lock_count = threads_[w].reacquire_locks != 0 ? threads_[w].reacquire_locks : 1;
+		threads_[w].reacquire_locks = 0;
+		wake_thread(w);
+	}
+	else
+	{
+		m.owned = false;
+		m.lock_count = 0;
+	}
+	return DispatchResult::Blocked;
+}
+
+DispatchResult PpuKernel::handle_cond_signal(ppu::PpuState& s)
+{
+	const s32 ci = find_cond(static_cast<u32>(s.gpr[3]));
+	if (ci < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelCond& c = conds_[static_cast<std::size_t>(ci)];
+	if (!c.waiters.empty())
+	{
+		const u32 w = c.waiters.front();
+		c.waiters.erase(c.waiters.begin());
+		handoff_cond_waiter(static_cast<u32>(ci), w);
+	}
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_cond_signal_all(ppu::PpuState& s)
+{
+	const s32 ci = find_cond(static_cast<u32>(s.gpr[3]));
+	if (ci < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelCond& c = conds_[static_cast<std::size_t>(ci)];
+	while (!c.waiters.empty())
+	{
+		const u32 w = c.waiters.front();
+		c.waiters.erase(c.waiters.begin());
+		handoff_cond_waiter(static_cast<u32>(ci), w);
+	}
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_cond_signal_to(ppu::PpuState& s)
+{
+	const s32 ci = find_cond(static_cast<u32>(s.gpr[3]));
+	if (ci < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	const u32 tid = static_cast<u32>(s.gpr[4]);
+	if (find_thread(tid) < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+
+	KernelCond& c = conds_[static_cast<std::size_t>(ci)];
+	std::size_t found = c.waiters.size();
+	for (std::size_t k = 0; k < c.waiters.size(); k++)
+	{
+		if (threads_[c.waiters[k]].id == tid)
+		{
+			found = k;
+			break;
+		}
+	}
+	if (found == c.waiters.size())
+	{
+		s.gpr[3] = kCellEperm;
+		return DispatchResult::Continue;
+	}
+	const u32 w = c.waiters[found];
+	c.waiters.erase(c.waiters.begin() + static_cast<std::ptrdiff_t>(found));
+	handoff_cond_waiter(static_cast<u32>(ci), w);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
 KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 {
 	KernelRunResult total;
@@ -556,6 +967,9 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 	ready_.clear();
 	next_tid_ = 1;
 	stack_cur_ = kStackRegionEnd;
+	mutexes_.clear();
+	conds_.clear();
+	next_sync_id_ = 1;
 
 	PpuVirtualThread primary{state.mem};
 	copy_state(primary.ctx, state);
@@ -702,6 +1116,26 @@ std::size_t PpuKernel::thread_count() const
 const PpuVirtualThread& PpuKernel::thread_at(std::size_t i) const
 {
 	return threads_.at(i);
+}
+
+std::size_t PpuKernel::mutex_count() const
+{
+	return mutexes_.size();
+}
+
+const KernelMutex& PpuKernel::mutex_at(std::size_t i) const
+{
+	return mutexes_.at(i);
+}
+
+std::size_t PpuKernel::cond_count() const
+{
+	return conds_.size();
+}
+
+const KernelCond& PpuKernel::cond_at(std::size_t i) const
+{
+	return conds_.at(i);
 }
 
 void PpuKernel::set_clock(NowFn fn)

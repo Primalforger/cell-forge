@@ -32,6 +32,17 @@ enum SyscallId : u32
 	kSysPpuThreadYield            = 43,
 	kSysPpuThreadJoin             = 44,
 	kSysPpuThreadDetach           = 45,
+	kSysMutexCreate               = 100,
+	kSysMutexDestroy              = 101,
+	kSysMutexLock                 = 102,
+	kSysMutexTrylock              = 103,
+	kSysMutexUnlock               = 104,
+	kSysCondCreate                = 105,
+	kSysCondDestroy               = 106,
+	kSysCondWait                  = 107,
+	kSysCondSignal                = 108,
+	kSysCondSignalAll             = 109,
+	kSysCondSignalTo              = 110,
 	kSysTimeGetCurrentTime        = 145,
 	kSysTimeGetTimebaseFrequency  = 147,
 	kSysTtyRead                   = 402,
@@ -43,12 +54,22 @@ constexpr u64 kTimebaseFrequency = 79'800'000ull;
 
 // LV2 error codes (RPCS3 `Emu/Cell/ErrorCodes.h`, CellError enum).
 constexpr u32 kCellOk       = 0x00000000;
+constexpr u32 kCellEagain   = 0x80010001; // resource temporarily unavailable
 constexpr u32 kCellEinval   = 0x80010002; // invalid argument
 constexpr u32 kCellEnosys   = 0x80010003; // feature not implemented
+constexpr u32 kCellEnomem   = 0x80010004; // out of memory / stack space
 constexpr u32 kCellEsrch    = 0x80010005; // no such thread/object
-constexpr u32 kCellEdeadlk  = 0x80010008; // join would deadlock
-constexpr u32 kCellEnomem   = 0x8001000c; // out of memory / stack space
+constexpr u32 kCellEdeadlk  = 0x80010008; // resource (join/lock) would deadlock
+constexpr u32 kCellEperm    = 0x80010009; // operation not permitted
+constexpr u32 kCellEbusy    = 0x8001000a; // resource is busy
 constexpr u32 kCellEfault   = 0x8001000d; // invalid memory access
+
+// sys_mutex_attribute_t field values (RPCS3 `sys_sync.h` / guest layout).
+constexpr u32 kSyncProtocolFifo          = 1;
+constexpr u32 kSyncProtocolPriority      = 2;
+constexpr u32 kSyncProtocolPriorityInherit = 3;
+constexpr u32 kSyncNotRecursive          = 0;
+constexpr u32 kSyncRecursive             = 1;
 
 // sys_ppu_thread_create parameters (PS3HEN `lv2/include/lv2/sys_ppu_thread.h`).
 constexpr u32 kThreadJoinable        = 0x10000000; // flag: created thread is joinable
@@ -69,7 +90,7 @@ enum class DispatchResult
 	Continue,    // syscall completed; thread resumes at `nia + 4`
 	ThreadYield, // sys_ppu_thread_yield: resume at `nia + 4`, rotated in FIFO
 	ThreadExit,  // sys_ppu_thread_exit (non-primary): thread leaves ready set
-	Blocked,     // thread blocked in a join; do not resume it yet
+	Blocked,     // thread blocked (join/mutex/cond wait); resume later on wake
 	ProcessExit, // process terminating (sys_process_exit / primary exit)
 };
 
@@ -120,6 +141,35 @@ struct PpuVirtualThread
 	bool join_active = false;
 	u32 join_target = 0;
 	u32 join_value_ea = 0;
+
+	// Sync-wait state: recursion depth this thread must restore when it next
+	// becomes a mutex owner after a sys_cond_wait release (0 = fresh hold).
+	u32 reacquire_locks = 0;
+};
+
+// LV2 mutex object (sys_mutex_*, ids 100-104), kernel side. Waiters are
+// `threads_` indices blocked in sys_mutex_lock, woken in FIFO order (the
+// scheduler's priority rule applies as soon as the thread is ready again).
+struct KernelMutex
+{
+	u32 id = 0;            // LV2 object id handed out by the kernel
+	bool alive = false;    // false after sys_mutex_destroy
+	bool owned = false;    // someone currently holds the lock
+	u32 owner = 0;         // `threads_` index of the current owner
+	u32 lock_count = 0;    // hold depth (always >= 1 while owned)
+	bool recursive = false;
+	u32 cond_count = 0;    // condvars bound here (sys_mutex_destroy gate)
+	std::vector<u32> waiters; // blocked sys_mutex_lock callers (FIFO)
+};
+
+// LV2 condition variable (sys_cond_*, ids 105-110), kernel side. It is always
+// bound to a live mutex (lifting the gate on sys_mutex_destroy would EPERM).
+struct KernelCond
+{
+	u32 id = 0;            // LV2 object id handed out by the kernel
+	bool alive = false;    // false after sys_cond_destroy
+	u32 mutex_id = 0;      // associated mutex, set at create
+	std::vector<u32> waiters; // blocked sys_cond_wait callers (FIFO)
 };
 
 // Summary of a kernel-driven PPU run (wraps ppu::PpuRunResult).
@@ -148,7 +198,7 @@ const SyscallEntry* syscall_lookup(u32 id);
 // Since slice B the run loop is a deterministic cooperative scheduler over
 // virtual PPU threads: strict priority picks (lower = higher priority), FIFO
 // rotation among equal priorities, bounded per-thread quanta, and blocking
-// joins. No host threads are used.
+// joins; slice C adds LV2 mutex/cond wait queues. No host threads are used.
 class PpuKernel
 {
 public:
@@ -176,6 +226,10 @@ public:
 	u64 quantum() const;
 	std::size_t thread_count() const;
 	const PpuVirtualThread& thread_at(std::size_t i) const;
+	std::size_t mutex_count() const;
+	const KernelMutex& mutex_at(std::size_t i) const;
+	std::size_t cond_count() const;
+	const KernelCond& cond_at(std::size_t i) const;
 
 	// Process state backing sys_process_getpid / sys_process_exit.
 	u32 pid() const;
@@ -198,11 +252,31 @@ private:
 	DispatchResult handle_ppu_thread_join(ppu::PpuState& s);
 	DispatchResult handle_ppu_thread_detach(ppu::PpuState& s);
 
+	DispatchResult handle_mutex_create(ppu::PpuState& s);
+	DispatchResult handle_mutex_destroy(ppu::PpuState& s);
+	DispatchResult handle_mutex_lock(ppu::PpuState& s);
+	DispatchResult handle_mutex_trylock(ppu::PpuState& s);
+	DispatchResult handle_mutex_unlock(ppu::PpuState& s);
+	DispatchResult handle_cond_create(ppu::PpuState& s);
+	DispatchResult handle_cond_destroy(ppu::PpuState& s);
+	DispatchResult handle_cond_wait(ppu::PpuState& s);
+	DispatchResult handle_cond_signal(ppu::PpuState& s);
+	DispatchResult handle_cond_signal_all(ppu::PpuState& s);
+	DispatchResult handle_cond_signal_to(ppu::PpuState& s);
+
 	s32 find_thread(u32 id) const;   // index into `threads_`, or -1
+	s32 find_mutex(u32 id) const;    // index into `mutexes_`, or -1
+	s32 find_cond(u32 id) const;     // index into `conds_`, or -1
 	void complete_joins(u32 exited_idx); // resume joiners of an exited thread
 	u32 pick_next_ready();           // min priority, FIFO within a priority
 	void rotate_current();           // running thread to the back of ready_
 	void remove_current_from_ready();
+
+	// Sync helpers (synchronous cooperative model, no timeouts):
+	u32 sync_try_lock(u32 mi, u32 t_idx); // mutex lock attempt (OK/EDEADLK/EBUSY)
+	void wake_thread(u32 idx);            // ready again; resumes at sc with OK
+	void handoff_cond_waiter(u32 cond_i, u32 w); // (re)queue cond waiter on its mutex
+	void release_mutex(u32 mi);           // release one hold; transfer or clear
 
 	u32 pid_;
 	s32 exit_code_;
@@ -216,6 +290,11 @@ private:
 	u32 next_tid_ = 0;                    // id for the next created thread
 	u64 stack_cur_ = kStackRegionEnd;     // next free stack byte (grows down)
 	u64 quantum_ = 4096;                  // guest instructions per thread slice
+
+	// ---- LV2 sync objects (sys_mutex_* / sys_cond_*) ----
+	std::vector<KernelMutex> mutexes_;
+	std::vector<KernelCond> conds_;
+	u32 next_sync_id_ = 1;                // object id for the next sync object
 };
 
 } // namespace cellforge::kernel
