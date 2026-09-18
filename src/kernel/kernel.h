@@ -32,6 +32,18 @@ enum SyscallId : u32
 	kSysPpuThreadYield            = 43,
 	kSysPpuThreadJoin             = 44,
 	kSysPpuThreadDetach           = 45,
+	kSysTimerCreate               = 70,
+	kSysTimerDestroy              = 71,
+	kSysTimerGetInformation       = 72,
+	kSysTimerStart                = 73,
+	kSysTimerStop                 = 74,
+	kSysTimerConnectEventQueue    = 75,
+	kSysTimerDisconnectEventQueue = 76,
+	kSysInterruptTagCreate        = 80,
+	kSysInterruptTagDestroy       = 81,
+	kSysInterruptThreadEstablish  = 84,
+	kSysInterruptThreadEoi        = 88,
+	kSysInterruptThreadDisestablish = 89,
 	kSysLwmutexCreate             = 95,
 	kSysLwmutexDestroy            = 96,
 	kSysLwmutexLock               = 97,
@@ -80,6 +92,8 @@ enum SyscallId : u32
 	kSysEventPortDisconnect       = 137,
 	kSysEventPortSend             = 138,
 	kSysEventFlagGet              = 139,
+	kSysTimerUsleep               = 141,
+	kSysTimerSleep                = 142,
 	kSysTimeGetCurrentTime        = 145,
 	kSysTimeGetTimebaseFrequency  = 147,
 	kSysTtyRead                   = 402,
@@ -99,7 +113,9 @@ constexpr u32 kCellEsrch    = 0x80010005; // no such thread/object
 constexpr u32 kCellEdeadlk  = 0x80010008; // resource (join/lock) would deadlock
 constexpr u32 kCellEperm    = 0x80010009; // operation not permitted
 constexpr u32 kCellEbusy    = 0x8001000a; // resource is busy
+constexpr u32 kCellEtimedout = 0x8001000b; // operation timed out
 constexpr u32 kCellEfault   = 0x8001000d; // invalid memory access
+constexpr u32 kCellEstat    = 0x8001000f; // invalid target state
 constexpr u32 kCellEcanceled = 0x80010013; // operation canceled
 constexpr u32 kCellEisconn  = 0x80010015; // event port already connected
 constexpr u32 kCellEnotconn = 0x80010016; // event port not connected
@@ -127,6 +143,11 @@ constexpr u32 kEventFlagWaitAnd      = 0x01;    // SYS_EVENT_FLAG_WAIT_AND
 constexpr u32 kEventFlagWaitOr       = 0x02;    // SYS_EVENT_FLAG_WAIT_OR
 constexpr u32 kEventFlagWaitClear    = 0x10;    // SYS_EVENT_FLAG_WAIT_CLEAR
 constexpr u32 kEventFlagWaitClearAll = 0x20;    // SYS_EVENT_FLAG_WAIT_CLEAR_ALL
+
+// sys_timer_information_t / timer state values (RPCS3 `sys_timer.h`).
+constexpr u32 kSysTimerStateStop = 0;
+constexpr u32 kSysTimerStateRun  = 1;
+constexpr u64 kTimerMinPeriodNs  = 100; // periodic timers below this are EINVAL
 
 // sys_ppu_thread_create parameters (PS3HEN `lv2/include/lv2/sys_ppu_thread.h`).
 constexpr u32 kThreadJoinable        = 0x10000000; // flag: created thread is joinable
@@ -202,6 +223,9 @@ struct PpuVirtualThread
 	// Sync-wait state: recursion depth this thread must restore when it next
 	// becomes a mutex owner after a sys_cond_wait release (0 = fresh hold).
 	u32 reacquire_locks = 0;
+
+	// True once `_sys_interrupt_thread_establish` bound this thread to a tag.
+	bool interrupt_thread = false;
 };
 
 // LV2 mutex object (sys_mutex_*, ids 100-104), kernel side. Waiters are
@@ -342,6 +366,45 @@ struct KernelLwmutex
 	std::vector<LwmutexWaiter> waiters; // blocked _sys_lwmutex_lock callers (FIFO)
 };
 
+// LV2 timer (sys_timer_*, ids 70-76), kernel side. `expire`/`period` are in
+// guest-system nanoseconds; the kernel keeps a virtual clock (`guest_time_ns_`)
+// advanced by `sys_timer_usleep`/`sleep` and, optionally, one instruction at a
+// time. Expiry posts an event into the connected queue (no host threads).
+struct KernelTimer
+{
+	u32 id = 0;
+	bool alive = false;
+	u32 state = kSysTimerStateStop;
+	u64 expire = 0;        // next expiration (ns)
+	u64 period = 0;        // 0 = one-shot
+	u32 queue_id = 0;      // connected event queue id (0 = unconnected)
+	u64 source = 0;        // event source (name, or (pid<<32)|timer id)
+	u64 data1 = 0;         // event payload
+	u64 data2 = 0;         // event payload
+};
+
+// LV2 interrupt tag (sys_interrupt_tag_*, ids 80/81), kernel side. `handler` is
+// the bound interrupt-service id, or 0 when free (destroy is then EBUSY).
+struct KernelIntTag
+{
+	u32 id = 0;
+	bool alive = false;
+	u32 handler = 0; // bound KernelIntServ id (0 = none)
+};
+
+// LV2 interrupt service (`_sys_interrupt_thread_establish`/disestablish, ids
+// 84/89), kernel side: binds a virtual PPU thread to a tag so it can be driven
+// as an interrupt handler. `thread` is a `threads_` index.
+struct KernelIntServ
+{
+	u32 id = 0;
+	bool alive = false;
+	u32 tag_id = 0;
+	u32 thread = 0;
+	u64 arg1 = 0;
+	u64 arg2 = 0;
+};
+
 // Summary of a kernel-driven PPU run (wraps ppu::PpuRunResult).
 struct KernelRunResult
 {
@@ -370,7 +433,8 @@ const SyscallEntry* syscall_lookup(u32 id);
 // rotation among equal priorities, bounded per-thread quanta, and blocking
 // joins; slice C adds LV2 mutex/cond wait queues; slice D adds semaphores;
 // slice E adds read/write locks; slice F adds event queues and ports; slice G
-// adds event flags; slice H adds lightweight mutexes. No host threads are used.
+// adds event flags; slice H adds lightweight mutexes; slice I adds timers and
+// interrupt tags. No host threads are used.
 class PpuKernel
 {
 public:
@@ -414,6 +478,19 @@ public:
 	const KernelEventFlag& event_flag_at(std::size_t i) const;
 	std::size_t lwmutex_count() const;
 	const KernelLwmutex& lwmutex_at(std::size_t i) const;
+	std::size_t timer_count() const;
+	const KernelTimer& timer_at(std::size_t i) const;
+	std::size_t int_tag_count() const;
+	const KernelIntTag& int_tag_at(std::size_t i) const;
+	std::size_t int_serv_count() const;
+	const KernelIntServ& int_serv_at(std::size_t i) const;
+
+	// Virtual guest-system clock (nanoseconds) used by timers and usleep/sleep.
+	// Defaults to 0 and is reset by `run`; `set_step_time` optionally advances
+	// it once per executed guest instruction (0 = only explicit sleeps).
+	u64 guest_time() const;
+	void set_step_time(u64 ns);
+	u64 step_time() const;
 
 	// Process state backing sys_process_getpid / sys_process_exit.
 	u32 pid() const;
@@ -490,6 +567,22 @@ private:
 	DispatchResult handle_lwmutex_trylock(ppu::PpuState& s);
 	DispatchResult handle_lwmutex_unlock2(ppu::PpuState& s);
 
+	DispatchResult handle_timer_create(ppu::PpuState& s);
+	DispatchResult handle_timer_destroy(ppu::PpuState& s);
+	DispatchResult handle_timer_get_information(ppu::PpuState& s);
+	DispatchResult handle_timer_start(ppu::PpuState& s);
+	DispatchResult handle_timer_stop(ppu::PpuState& s);
+	DispatchResult handle_timer_connect_event_queue(ppu::PpuState& s);
+	DispatchResult handle_timer_disconnect_event_queue(ppu::PpuState& s);
+	DispatchResult handle_timer_usleep(ppu::PpuState& s);
+	DispatchResult handle_timer_sleep(ppu::PpuState& s);
+
+	DispatchResult handle_interrupt_tag_create(ppu::PpuState& s);
+	DispatchResult handle_interrupt_tag_destroy(ppu::PpuState& s);
+	DispatchResult handle_interrupt_thread_establish(ppu::PpuState& s);
+	DispatchResult handle_interrupt_thread_eoi(ppu::PpuState& s);
+	DispatchResult handle_interrupt_thread_disestablish(ppu::PpuState& s);
+
 	s32 find_thread(u32 id) const;   // index into `threads_`, or -1
 	s32 find_mutex(u32 id) const;    // index into `mutexes_`, or -1
 	s32 find_cond(u32 id) const;     // index into `conds_`, or -1
@@ -499,6 +592,9 @@ private:
 	s32 find_event_port(u32 id) const;  // index into `event_ports_`, or -1
 	s32 find_event_flag(u32 id) const;  // index into `event_flags_`, or -1
 	s32 find_lwmutex(u32 id) const;     // index into `lwmutexes_`, or -1
+	s32 find_timer(u32 id) const;       // index into `timers_`, or -1
+	s32 find_int_tag(u32 id) const;     // index into `int_tags_`, or -1
+	s32 find_int_serv(u32 id) const;    // index into `int_servs_`, or -1
 	void complete_joins(u32 exited_idx); // resume joiners of an exited thread
 	u32 pick_next_ready();           // min priority, FIFO within a priority
 	void rotate_current();           // running thread to the back of ready_
@@ -509,6 +605,11 @@ private:
 	void wake_thread(u32 idx);            // ready again; resumes at sc with OK
 	void handoff_cond_waiter(u32 cond_i, u32 w); // (re)queue cond waiter on its mutex
 	void release_mutex(u32 mi);           // release one hold; transfer or clear
+
+	// Event/timer helpers:
+	bool event_queue_post(u32 qi, const KernelEvent& e); // true if accepted
+	void timer_fire_due(KernelTimer& t);                 // expire -> queue, reschedule
+	void fire_due_timers();                              // sweep all live timers
 
 	u32 pid_;
 	s32 exit_code_;
@@ -532,7 +633,12 @@ private:
 	std::vector<KernelEventPort> event_ports_;
 	std::vector<KernelEventFlag> event_flags_;
 	std::vector<KernelLwmutex> lwmutexes_;
+	std::vector<KernelTimer> timers_;
+	std::vector<KernelIntTag> int_tags_;
+	std::vector<KernelIntServ> int_servs_;
 	u32 next_sync_id_ = 1;                // object id for the next sync object
+	u64 guest_time_ns_ = 0;               // virtual guest-system clock
+	u64 step_time_ns_ = 0;                // clock advance per guest instruction
 };
 
 } // namespace cellforge::kernel

@@ -243,12 +243,23 @@ const SyscallEntry kSyscallTable[] = {
 	{47, "sys_ppu_thread_set_priority", 2, false, "sets thread priority"},
 	{48, "sys_ppu_thread_get_priority", 2, false, "queries thread priority"},
 	{49, "sys_ppu_thread_get_stack_information", 2, false, "queries thread stack info"},
-	{70, "sys_timer_create", 3, false, "creates a timer object"},
+	{70, "sys_timer_create", 1, true, "creates a timer object"},
+	{71, "sys_timer_destroy", 1, true, "destroys a timer object"},
+	{72, "sys_timer_get_information", 2, true, "reads timer state/expiry/period"},
+	{73, "_sys_timer_start", 3, true, "starts a one-shot or periodic timer"},
+	{74, "sys_timer_stop", 1, true, "stops a running timer"},
+	{75, "sys_timer_connect_event_queue", 6, true, "connects a timer to an event queue"},
+	{76, "sys_timer_disconnect_event_queue", 1, true, "disconnects a timer from its queue"},
+	{80, "sys_interrupt_tag_create", 3, true, "creates an interrupt tag"},
+	{81, "sys_interrupt_tag_destroy", 1, true, "destroys an interrupt tag"},
 	{82, "sys_event_flag_create", 3, true, "creates an event flag"},
 	{83, "sys_event_flag_destroy", 1, true, "destroys an event flag"},
+	{84, "_sys_interrupt_thread_establish", 5, true, "binds a PPU thread as an interrupt handler"},
 	{85, "sys_event_flag_wait", 5, true, "waits for a pattern, blocking if unmet"},
 	{86, "sys_event_flag_trywait", 4, true, "tests a pattern without blocking"},
 	{87, "sys_event_flag_set", 2, true, "sets pattern bits and wakes waiters"},
+	{88, "sys_interrupt_thread_eoi", 0, true, "ends an interrupt handler invocation"},
+	{89, "_sys_interrupt_thread_disestablish", 2, true, "unbinds an interrupt handler"},
 	{90, "sys_semaphore_create", 4, true, "creates a semaphore"},
 	{91, "sys_semaphore_destroy", 1, true, "destroys a semaphore"},
 	{92, "sys_semaphore_wait", 2, true, "waits for a token, blocking if none"},
@@ -292,8 +303,8 @@ const SyscallEntry kSyscallTable[] = {
 	{137, "sys_event_port_disconnect", 1, true, "disconnects an event port"},
 	{138, "sys_event_port_send", 4, true, "sends an event through a port"},
 	{139, "sys_event_flag_get", 2, true, "reads the current event flag pattern"},
-	{141, "sys_timer_usleep", 1, false, "sleeps for microseconds"},
-	{142, "sys_timer_sleep", 1, false, "sleeps for seconds"},
+	{141, "sys_timer_usleep", 1, true, "advances the virtual clock by microseconds"},
+	{142, "sys_timer_sleep", 1, true, "advances the virtual clock by seconds"},
 	{145, "sys_time_get_current_time", 2, true, "writes sec/nsec since the Cell epoch"},
 	{147, "sys_time_get_timebase_frequency", 0, true, "returns the PPE timebase frequency (79.8 MHz)"},
 	{324, "sys_memory_container_create", 3, false, "creates a memory container"},
@@ -447,6 +458,20 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysLwmutexUnlock:            return {true, handle_lwmutex_unlock(state)};
 	case kSysLwmutexTrylock:           return {true, handle_lwmutex_trylock(state)};
 	case kSysLwmutexUnlock2:           return {true, handle_lwmutex_unlock2(state)};
+	case kSysTimerCreate:              return {true, handle_timer_create(state)};
+	case kSysTimerDestroy:             return {true, handle_timer_destroy(state)};
+	case kSysTimerGetInformation:      return {true, handle_timer_get_information(state)};
+	case kSysTimerStart:               return {true, handle_timer_start(state)};
+	case kSysTimerStop:                return {true, handle_timer_stop(state)};
+	case kSysTimerConnectEventQueue:   return {true, handle_timer_connect_event_queue(state)};
+	case kSysTimerDisconnectEventQueue: return {true, handle_timer_disconnect_event_queue(state)};
+	case kSysTimerUsleep:              return {true, handle_timer_usleep(state)};
+	case kSysTimerSleep:               return {true, handle_timer_sleep(state)};
+	case kSysInterruptTagCreate:       return {true, handle_interrupt_tag_create(state)};
+	case kSysInterruptTagDestroy:      return {true, handle_interrupt_tag_destroy(state)};
+	case kSysInterruptThreadEstablish: return {true, handle_interrupt_thread_establish(state)};
+	case kSysInterruptThreadEoi:       return {true, handle_interrupt_thread_eoi(state)};
+	case kSysInterruptThreadDisestablish: return {true, handle_interrupt_thread_disestablish(state)};
 	case kSysTimeGetCurrentTime:       return {true, syscall_time_get_current_time(*this, state)};
 	case kSysTimeGetTimebaseFrequency: return {true, syscall_time_get_timebase_frequency(*this, state)};
 	case kSysTtyRead:                  return {true, syscall_tty_read(*this, state)};
@@ -558,6 +583,42 @@ s32 PpuKernel::find_lwmutex(u32 id) const
 	for (std::size_t i = 0; i < lwmutexes_.size(); i++)
 	{
 		if (lwmutexes_[i].alive && lwmutexes_[i].id == id)
+		{
+			return static_cast<s32>(i);
+		}
+	}
+	return -1;
+}
+
+s32 PpuKernel::find_timer(u32 id) const
+{
+	for (std::size_t i = 0; i < timers_.size(); i++)
+	{
+		if (timers_[i].alive && timers_[i].id == id)
+		{
+			return static_cast<s32>(i);
+		}
+	}
+	return -1;
+}
+
+s32 PpuKernel::find_int_tag(u32 id) const
+{
+	for (std::size_t i = 0; i < int_tags_.size(); i++)
+	{
+		if (int_tags_[i].alive && int_tags_[i].id == id)
+		{
+			return static_cast<s32>(i);
+		}
+	}
+	return -1;
+}
+
+s32 PpuKernel::find_int_serv(u32 id) const
+{
+	for (std::size_t i = 0; i < int_servs_.size(); i++)
+	{
+		if (int_servs_[i].alive && int_servs_[i].id == id)
 		{
 			return static_cast<s32>(i);
 		}
@@ -1788,6 +1849,29 @@ DispatchResult PpuKernel::handle_event_port_disconnect(ppu::PpuState& s)
 	return DispatchResult::Continue;
 }
 
+bool PpuKernel::event_queue_post(u32 qi, const KernelEvent& e)
+{
+	KernelEventQueue& q = event_queues_[qi];
+	if (!q.waiters.empty())
+	{
+		// A blocked receiver takes the event straight into r4..r7.
+		const u32 w = q.waiters.front();
+		q.waiters.erase(q.waiters.begin());
+		threads_[w].ctx.gpr[4] = e.source;
+		threads_[w].ctx.gpr[5] = e.data1;
+		threads_[w].ctx.gpr[6] = e.data2;
+		threads_[w].ctx.gpr[7] = e.data3;
+		wake_thread(w);
+		return true;
+	}
+	if (q.events.size() >= q.size)
+	{
+		return false; // queue full: caller reports EBUSY (timer events are dropped)
+	}
+	q.events.push_back(e);
+	return true;
+}
+
 DispatchResult PpuKernel::handle_event_port_send(ppu::PpuState& s)
 {
 	// sys_event_port_send(eport_id, data1, data2, data3): forwards to the
@@ -1811,30 +1895,9 @@ DispatchResult PpuKernel::handle_event_port_send(ppu::PpuState& s)
 		s.gpr[3] = kCellEnotconn; // queue vanished under the port
 		return DispatchResult::Continue;
 	}
-	KernelEventQueue& q = event_queues_[static_cast<std::size_t>(qi)];
-
 	const u64 source = p.name != 0 ? p.name : ((u64{pid_} << 32) | u64{p.id});
 	const KernelEvent e{source, s.gpr[4], s.gpr[5], s.gpr[6]};
-
-	if (!q.waiters.empty())
-	{
-		const u32 w = q.waiters.front();
-		q.waiters.erase(q.waiters.begin());
-		threads_[w].ctx.gpr[4] = e.source;
-		threads_[w].ctx.gpr[5] = e.data1;
-		threads_[w].ctx.gpr[6] = e.data2;
-		threads_[w].ctx.gpr[7] = e.data3;
-		wake_thread(w);
-		s.gpr[3] = kCellOk;
-		return DispatchResult::Continue;
-	}
-	if (q.events.size() >= q.size)
-	{
-		s.gpr[3] = kCellEbusy;
-		return DispatchResult::Continue;
-	}
-	q.events.push_back(e);
-	s.gpr[3] = kCellOk;
+	s.gpr[3] = event_queue_post(static_cast<u32>(qi), e) ? kCellOk : kCellEbusy;
 	return DispatchResult::Continue;
 }
 
@@ -2261,6 +2324,391 @@ DispatchResult PpuKernel::handle_lwmutex_unlock2(ppu::PpuState& s)
 	return DispatchResult::Continue;
 }
 
+// ---- timers (slice I) ----------------------------------------------------
+
+void PpuKernel::timer_fire_due(KernelTimer& t)
+{
+	while (t.alive && t.state == kSysTimerStateRun && guest_time_ns_ >= t.expire)
+	{
+		if (t.queue_id != 0)
+		{
+			const s32 qi = find_event_queue(t.queue_id);
+			if (qi >= 0)
+			{
+				// The 4th field is the timestamp the timer expired at.
+				event_queue_post(static_cast<u32>(qi),
+					KernelEvent{t.source, t.data1, t.data2, t.expire});
+			}
+		}
+		if (t.period != 0)
+		{
+			t.expire += t.period;
+		}
+		else
+		{
+			t.state = kSysTimerStateStop;
+		}
+	}
+}
+
+void PpuKernel::fire_due_timers()
+{
+	for (KernelTimer& t : timers_)
+	{
+		timer_fire_due(t);
+	}
+}
+
+DispatchResult PpuKernel::handle_timer_create(ppu::PpuState& s)
+{
+	// sys_timer_create(u32* timer_id)
+	const u32 id_ptr = static_cast<u32>(s.gpr[3]);
+	if (id_ptr == 0 || !s.mem.valid(id_ptr, 4))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+
+	KernelTimer t;
+	t.alive = true;
+	t.id = next_sync_id_++;
+	write_be_u32(s, id_ptr, t.id);
+	s.gpr[3] = kCellOk;
+	timers_.push_back(t);
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_timer_destroy(ppu::PpuState& s)
+{
+	// sys_timer_destroy(u32 timer_id)
+	const s32 i = find_timer(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelTimer& t = timers_[static_cast<std::size_t>(i)];
+	if (t.queue_id != 0)
+	{
+		s.gpr[3] = kCellEisconn; // still connected to an event queue
+		return DispatchResult::Continue;
+	}
+	t.alive = false;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_timer_get_information(ppu::PpuState& s)
+{
+	// sys_timer_get_information(u32 timer_id, sys_timer_information_t* info)
+	const s32 i = find_timer(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	const u32 info_ptr = static_cast<u32>(s.gpr[4]);
+	if (info_ptr == 0 || !s.mem.valid(info_ptr, 24))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	KernelTimer& t = timers_[static_cast<std::size_t>(i)];
+	timer_fire_due(t); // an expired timer updates its state first
+	const bool run = t.state == kSysTimerStateRun;
+	write_be_u64(s, info_ptr + 0, run ? t.expire : 0);
+	write_be_u64(s, info_ptr + 8, run ? t.period : 0);
+	write_be_u32(s, info_ptr + 16, t.state);
+	write_be_u32(s, info_ptr + 20, 0);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_timer_start(ppu::PpuState& s)
+{
+	// _sys_timer_start(u32 timer_id, u64 base_time, u64 period)
+	const u64 period = s.gpr[5];
+	if (period != 0 && period < kTimerMinPeriodNs)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	const s32 i = find_timer(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelTimer& t = timers_[static_cast<std::size_t>(i)];
+	if (t.queue_id == 0)
+	{
+		s.gpr[3] = kCellEnotconn;
+		return DispatchResult::Continue;
+	}
+	timer_fire_due(t);
+	if (t.state != kSysTimerStateStop)
+	{
+		s.gpr[3] = kCellEbusy;
+		return DispatchResult::Continue;
+	}
+
+	const u64 base_time = s.gpr[4];
+	const u64 start_time = guest_time_ns_;
+	if (period == 0 && start_time >= base_time)
+	{
+		s.gpr[3] = kCellEtimedout; // one-shot already in the past
+		return DispatchResult::Continue;
+	}
+	if (period == 0)
+	{
+		t.expire = base_time;
+	}
+	else if (base_time == 0)
+	{
+		t.expire = start_time + period;
+	}
+	else if (start_time < base_time + period)
+	{
+		t.expire = base_time + period;
+	}
+	else
+	{
+		// Realign the phase to `base_time` and step to the next future tick.
+		const u64 aligned = start_time - start_time % period + base_time % period;
+		t.expire = aligned + (aligned < start_time ? period : 0);
+	}
+	t.period = period;
+	t.state = kSysTimerStateRun;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_timer_stop(ppu::PpuState& s)
+{
+	// sys_timer_stop(u32 timer_id)
+	const s32 i = find_timer(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelTimer& t = timers_[static_cast<std::size_t>(i)];
+	timer_fire_due(t);
+	t.state = kSysTimerStateStop;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_timer_connect_event_queue(ppu::PpuState& s)
+{
+	// sys_timer_connect_event_queue(u32 timer_id, u32 queue_id, u64 name,
+	//                               u64 data1, u64 data2)
+	const s32 i = find_timer(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	const s32 qi = find_event_queue(static_cast<u32>(s.gpr[4]));
+	if (qi < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelTimer& t = timers_[static_cast<std::size_t>(i)];
+	if (t.queue_id != 0)
+	{
+		s.gpr[3] = kCellEisconn;
+		return DispatchResult::Continue;
+	}
+	t.queue_id = event_queues_[static_cast<std::size_t>(qi)].id;
+	t.source = s.gpr[5] != 0 ? s.gpr[5] : ((u64{pid_} << 32) | u64{t.id});
+	t.data1 = s.gpr[6];
+	t.data2 = s.gpr[7];
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_timer_disconnect_event_queue(ppu::PpuState& s)
+{
+	// sys_timer_disconnect_event_queue(u32 timer_id)
+	const s32 i = find_timer(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelTimer& t = timers_[static_cast<std::size_t>(i)];
+	timer_fire_due(t);
+	t.state = kSysTimerStateStop;
+	if (t.queue_id == 0)
+	{
+		s.gpr[3] = kCellEnotconn;
+		return DispatchResult::Continue;
+	}
+	t.queue_id = 0;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_timer_usleep(ppu::PpuState& s)
+{
+	// sys_timer_usleep(u64 usec): advance the virtual clock and fire timers.
+	const u64 ns = s.gpr[3] * 1000;
+	if (ns != 0)
+	{
+		guest_time_ns_ += ns;
+		fire_due_timers();
+	}
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_timer_sleep(ppu::PpuState& s)
+{
+	// sys_timer_sleep(u32 sec)
+	const u32 secs = static_cast<u32>(s.gpr[3]);
+	const u64 ns = u64{secs} * 1000000000ull;
+	if (ns != 0)
+	{
+		guest_time_ns_ += ns;
+		fire_due_timers();
+	}
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+// ---- interrupt tags (slice I) --------------------------------------------
+
+DispatchResult PpuKernel::handle_interrupt_tag_create(ppu::PpuState& s)
+{
+	// sys_interrupt_tag_create(u32* intrtag, u32 intrsrc, u64 intrh).
+	// RPCS3 stubs this syscall as unsupported; we model a real tag so the
+	// establish/eoi/disestablish lifecycle is exercisable (documented
+	// deviation). intrsrc/intrh are accepted and ignored.
+	const u32 id_ptr = static_cast<u32>(s.gpr[3]);
+	if (id_ptr == 0 || !s.mem.valid(id_ptr, 4))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	KernelIntTag t;
+	t.alive = true;
+	t.id = next_sync_id_++;
+	write_be_u32(s, id_ptr, t.id);
+	s.gpr[3] = kCellOk;
+	int_tags_.push_back(t);
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_interrupt_tag_destroy(ppu::PpuState& s)
+{
+	// sys_interrupt_tag_destroy(u32 intrtag)
+	const s32 i = find_int_tag(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelIntTag& t = int_tags_[static_cast<std::size_t>(i)];
+	if (t.handler != 0)
+	{
+		s.gpr[3] = kCellEbusy; // a handler is still established
+		return DispatchResult::Continue;
+	}
+	t.alive = false;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_interrupt_thread_establish(ppu::PpuState& s)
+{
+	// _sys_interrupt_thread_establish(u32* ih, u32 intrtag, u32 intrthread,
+	//                                 u64 arg1, u64 arg2)
+	const s32 ti = find_int_tag(static_cast<u32>(s.gpr[4]));
+	if (ti < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	const s32 thi = find_thread(static_cast<u32>(s.gpr[5]));
+	if (thi < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	if (threads_[static_cast<std::size_t>(thi)].interrupt_thread)
+	{
+		s.gpr[3] = kCellEagain; // already the handler of another tag
+		return DispatchResult::Continue;
+	}
+	if (int_tags_[static_cast<std::size_t>(ti)].handler != 0)
+	{
+		s.gpr[3] = kCellEstat; // tag already has a handler
+		return DispatchResult::Continue;
+	}
+	const u32 ih_ptr = static_cast<u32>(s.gpr[3]);
+	if (ih_ptr == 0 || !s.mem.valid(ih_ptr, 4))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+
+	KernelIntServ v;
+	v.alive = true;
+	v.id = next_sync_id_++;
+	v.tag_id = int_tags_[static_cast<std::size_t>(ti)].id;
+	v.thread = threads_[static_cast<std::size_t>(thi)].id;
+	v.arg1 = s.gpr[6];
+	v.arg2 = s.gpr[7];
+	int_tags_[static_cast<std::size_t>(ti)].handler = v.id;
+	threads_[static_cast<std::size_t>(thi)].interrupt_thread = true;
+	write_be_u32(s, ih_ptr, v.id);
+	s.gpr[3] = kCellOk;
+	int_servs_.push_back(v);
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_interrupt_thread_eoi(ppu::PpuState& s)
+{
+	// sys_interrupt_thread_eoi(): ends the current handler invocation. With no
+	// asynchronous interrupts to return from this is a no-op success.
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_interrupt_thread_disestablish(ppu::PpuState& s)
+{
+	// _sys_interrupt_thread_disestablish(u32 ih, u64* r13)
+	const s32 si = find_int_serv(static_cast<u32>(s.gpr[3]));
+	if (si < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	const u32 r13_ptr = static_cast<u32>(s.gpr[4]);
+	if (r13_ptr == 0 || !s.mem.valid(r13_ptr, 8))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	KernelIntServ& v = int_servs_[static_cast<std::size_t>(si)];
+	write_be_u64(s, r13_ptr, threads_[static_cast<std::size_t>(v.thread)].ctx.gpr[13]);
+	const s32 ti = find_int_tag(v.tag_id);
+	if (ti >= 0)
+	{
+		int_tags_[static_cast<std::size_t>(ti)].handler = 0;
+	}
+	const s32 thi = find_thread(v.thread);
+	if (thi >= 0)
+	{
+		threads_[static_cast<std::size_t>(thi)].interrupt_thread = false;
+	}
+	v.alive = false;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
 KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 {
 	KernelRunResult total;
@@ -2279,7 +2727,11 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 	event_ports_.clear();
 	event_flags_.clear();
 	lwmutexes_.clear();
+	timers_.clear();
+	int_tags_.clear();
+	int_servs_.clear();
 	next_sync_id_ = 1;
+	guest_time_ns_ = 0;
 
 	PpuVirtualThread primary{state.mem};
 	copy_state(primary.ctx, state);
@@ -2309,6 +2761,13 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 		const ppu::PpuRunResult part = ppu::ppu_run(tctx, budget);
 		total.steps += part.steps;
 		total.illegal = part.illegal;
+
+		if (step_time_ns_ != 0 && part.steps != 0)
+		{
+			// Optional deterministic clock: advance with retired instructions.
+			guest_time_ns_ += static_cast<u64>(part.steps) * step_time_ns_;
+			fire_due_timers();
+		}
 
 		if (part.illegal)
 		{
@@ -2506,6 +2965,51 @@ std::size_t PpuKernel::lwmutex_count() const
 const KernelLwmutex& PpuKernel::lwmutex_at(std::size_t i) const
 {
 	return lwmutexes_.at(i);
+}
+
+std::size_t PpuKernel::timer_count() const
+{
+	return timers_.size();
+}
+
+const KernelTimer& PpuKernel::timer_at(std::size_t i) const
+{
+	return timers_.at(i);
+}
+
+std::size_t PpuKernel::int_tag_count() const
+{
+	return int_tags_.size();
+}
+
+const KernelIntTag& PpuKernel::int_tag_at(std::size_t i) const
+{
+	return int_tags_.at(i);
+}
+
+std::size_t PpuKernel::int_serv_count() const
+{
+	return int_servs_.size();
+}
+
+const KernelIntServ& PpuKernel::int_serv_at(std::size_t i) const
+{
+	return int_servs_.at(i);
+}
+
+u64 PpuKernel::guest_time() const
+{
+	return guest_time_ns_;
+}
+
+void PpuKernel::set_step_time(u64 ns)
+{
+	step_time_ns_ = ns;
+}
+
+u64 PpuKernel::step_time() const
+{
+	return step_time_ns_;
 }
 
 void PpuKernel::set_clock(NowFn fn)
