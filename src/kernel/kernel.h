@@ -32,6 +32,11 @@ enum SyscallId : u32
 	kSysPpuThreadYield            = 43,
 	kSysPpuThreadJoin             = 44,
 	kSysPpuThreadDetach           = 45,
+	kSysLwmutexCreate             = 95,
+	kSysLwmutexDestroy            = 96,
+	kSysLwmutexLock               = 97,
+	kSysLwmutexUnlock             = 98,
+	kSysLwmutexTrylock            = 99,
 	kSysEventFlagCreate           = 82,
 	kSysEventFlagDestroy          = 83,
 	kSysEventFlagWait             = 85,
@@ -42,6 +47,7 @@ enum SyscallId : u32
 	kSysSemaphoreWait             = 92,
 	kSysSemaphoreTrywait          = 93,
 	kSysSemaphorePost             = 94,
+	kSysLwmutexUnlock2            = 117,
 	kSysMutexCreate               = 100,
 	kSysMutexDestroy              = 101,
 	kSysMutexLock                 = 102,
@@ -102,8 +108,10 @@ constexpr u32 kCellEnotconn = 0x80010016; // event port not connected
 constexpr u32 kSyncProtocolFifo          = 1;
 constexpr u32 kSyncProtocolPriority      = 2;
 constexpr u32 kSyncProtocolPriorityInherit = 3;
+constexpr u32 kSyncProtocolRetry         = 4; // SYS_SYNC_RETRY (accepted by _sys_lwmutex_create)
 constexpr u32 kSyncNotRecursive          = 0;
 constexpr u32 kSyncRecursive             = 1;
+constexpr s32 kLwmutexNoOwner            = -1; // sys_lwmutex_t free marker (guest fast path)
 
 // sys_event_queue_attribute_t field values (RPCS3 `sys_event.h`).
 constexpr u32 kEventQueuePpu           = 1; // SYS_PPU_QUEUE
@@ -310,6 +318,30 @@ struct KernelEventFlag
 	std::vector<EventFlagWaiter> waiters; // blocked sys_event_flag_wait (FIFO)
 };
 
+// One blocked `_sys_lwmutex_lock` caller: thread index plus whether an
+// `_sys_lwmutex_unlock2` handed it the lock (lock returns CELL_EBUSY on wake).
+struct LwmutexWaiter
+{
+	u32 thread = 0;
+	bool ebusy = false;
+};
+
+// LV2 lightweight mutex (_sys_lwmutex_*, ids 95-99 and 117), kernel side. Unlike
+// sys_mutex the guest fast path owns the lock_var atomics, so the kernel only
+// sees contention; RPCS3 does not check ownership on unlock and hands the lock
+// to the FIFO head waiter (or marks it "signal free"). `ebusy_pending` mirrors
+// the SYS_SYNC_FIFO shutdown bit RPCS3 leaves for `_sys_lwmutex_unlock2`.
+struct KernelLwmutex
+{
+	u32 id = 0;
+	bool alive = false;
+	u32 protocol = kSyncProtocolFifo; // FIFO | RETRY | PRIORITY (create-validated)
+	u64 name = 0;
+	s32 owner = kLwmutexNoOwner;   // `threads_` index of the current owner
+	bool ebusy_pending = false;    // unlock2 shutdown bit; next lock returns EBUSY
+	std::vector<LwmutexWaiter> waiters; // blocked _sys_lwmutex_lock callers (FIFO)
+};
+
 // Summary of a kernel-driven PPU run (wraps ppu::PpuRunResult).
 struct KernelRunResult
 {
@@ -338,7 +370,7 @@ const SyscallEntry* syscall_lookup(u32 id);
 // rotation among equal priorities, bounded per-thread quanta, and blocking
 // joins; slice C adds LV2 mutex/cond wait queues; slice D adds semaphores;
 // slice E adds read/write locks; slice F adds event queues and ports; slice G
-// adds event flags. No host threads are used.
+// adds event flags; slice H adds lightweight mutexes. No host threads are used.
 class PpuKernel
 {
 public:
@@ -380,6 +412,8 @@ public:
 	const KernelEventPort& event_port_at(std::size_t i) const;
 	std::size_t event_flag_count() const;
 	const KernelEventFlag& event_flag_at(std::size_t i) const;
+	std::size_t lwmutex_count() const;
+	const KernelLwmutex& lwmutex_at(std::size_t i) const;
 
 	// Process state backing sys_process_getpid / sys_process_exit.
 	u32 pid() const;
@@ -449,6 +483,13 @@ private:
 	DispatchResult handle_event_flag_cancel(ppu::PpuState& s);
 	DispatchResult handle_event_flag_get(ppu::PpuState& s);
 
+	DispatchResult handle_lwmutex_create(ppu::PpuState& s);
+	DispatchResult handle_lwmutex_destroy(ppu::PpuState& s);
+	DispatchResult handle_lwmutex_lock(ppu::PpuState& s);
+	DispatchResult handle_lwmutex_unlock(ppu::PpuState& s);
+	DispatchResult handle_lwmutex_trylock(ppu::PpuState& s);
+	DispatchResult handle_lwmutex_unlock2(ppu::PpuState& s);
+
 	s32 find_thread(u32 id) const;   // index into `threads_`, or -1
 	s32 find_mutex(u32 id) const;    // index into `mutexes_`, or -1
 	s32 find_cond(u32 id) const;     // index into `conds_`, or -1
@@ -457,6 +498,7 @@ private:
 	s32 find_event_queue(u32 id) const; // index into `event_queues_`, or -1
 	s32 find_event_port(u32 id) const;  // index into `event_ports_`, or -1
 	s32 find_event_flag(u32 id) const;  // index into `event_flags_`, or -1
+	s32 find_lwmutex(u32 id) const;     // index into `lwmutexes_`, or -1
 	void complete_joins(u32 exited_idx); // resume joiners of an exited thread
 	u32 pick_next_ready();           // min priority, FIFO within a priority
 	void rotate_current();           // running thread to the back of ready_
@@ -489,6 +531,7 @@ private:
 	std::vector<KernelEventQueue> event_queues_;
 	std::vector<KernelEventPort> event_ports_;
 	std::vector<KernelEventFlag> event_flags_;
+	std::vector<KernelLwmutex> lwmutexes_;
 	u32 next_sync_id_ = 1;                // object id for the next sync object
 };
 

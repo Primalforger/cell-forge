@@ -254,6 +254,11 @@ const SyscallEntry kSyscallTable[] = {
 	{92, "sys_semaphore_wait", 2, true, "waits for a token, blocking if none"},
 	{93, "sys_semaphore_trywait", 1, true, "waits for a token without blocking"},
 	{94, "sys_semaphore_post", 2, true, "adds tokens / wakes up to that many waiters"},
+	{95, "_sys_lwmutex_create", 5, true, "creates a lightweight mutex"},
+	{96, "_sys_lwmutex_destroy", 1, true, "destroys a lightweight mutex"},
+	{97, "_sys_lwmutex_lock", 2, true, "locks an lwmutex, blocking if held"},
+	{98, "_sys_lwmutex_unlock", 1, true, "unlocks an lwmutex, waking a waiter"},
+	{99, "_sys_lwmutex_trylock", 1, true, "locks an lwmutex without blocking"},
 	{100, "sys_mutex_create", 2, true, "creates a mutex"},
 	{101, "sys_mutex_destroy", 1, true, "destroys a mutex"},
 	{102, "sys_mutex_lock", 2, true, "locks a mutex, blocking if held"},
@@ -265,6 +270,7 @@ const SyscallEntry kSyscallTable[] = {
 	{108, "sys_cond_signal", 1, true, "wakes one waiting thread"},
 	{109, "sys_cond_signal_all", 1, true, "wakes all waiting threads"},
 	{110, "sys_cond_signal_to", 2, true, "wakes one specific waiting thread"},
+	{117, "_sys_lwmutex_unlock2", 1, true, "unlocks an lwmutex with an EBUSY handoff"},
 	{118, "sys_event_flag_clear", 2, true, "clears event flag pattern bits"},
 	{120, "sys_rwlock_create", 2, true, "creates a read-write lock"},
 	{121, "sys_rwlock_destroy", 1, true, "destroys a read-write lock"},
@@ -379,7 +385,7 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	     id == kSysSemaphoreWait ||
 	     id == kSysRwlockRlock || id == kSysRwlockTrywlock ||
 	     id == kSysRwlockWlock || id == kSysRwlockWunlock ||
-	     id == kSysEventFlagWait))
+	     id == kSysEventFlagWait || id == kSysLwmutexLock))
 	{
 		return {};
 	}
@@ -435,6 +441,12 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysEventFlagClear:           return {true, handle_event_flag_clear(state)};
 	case kSysEventFlagCancel:          return {true, handle_event_flag_cancel(state)};
 	case kSysEventFlagGet:             return {true, handle_event_flag_get(state)};
+	case kSysLwmutexCreate:            return {true, handle_lwmutex_create(state)};
+	case kSysLwmutexDestroy:           return {true, handle_lwmutex_destroy(state)};
+	case kSysLwmutexLock:              return {true, handle_lwmutex_lock(state)};
+	case kSysLwmutexUnlock:            return {true, handle_lwmutex_unlock(state)};
+	case kSysLwmutexTrylock:           return {true, handle_lwmutex_trylock(state)};
+	case kSysLwmutexUnlock2:           return {true, handle_lwmutex_unlock2(state)};
 	case kSysTimeGetCurrentTime:       return {true, syscall_time_get_current_time(*this, state)};
 	case kSysTimeGetTimebaseFrequency: return {true, syscall_time_get_timebase_frequency(*this, state)};
 	case kSysTtyRead:                  return {true, syscall_tty_read(*this, state)};
@@ -534,6 +546,18 @@ s32 PpuKernel::find_event_flag(u32 id) const
 	for (std::size_t i = 0; i < event_flags_.size(); i++)
 	{
 		if (event_flags_[i].alive && event_flags_[i].id == id)
+		{
+			return static_cast<s32>(i);
+		}
+	}
+	return -1;
+}
+
+s32 PpuKernel::find_lwmutex(u32 id) const
+{
+	for (std::size_t i = 0; i < lwmutexes_.size(); i++)
+	{
+		if (lwmutexes_[i].alive && lwmutexes_[i].id == id)
 		{
 			return static_cast<s32>(i);
 		}
@@ -2089,6 +2113,154 @@ DispatchResult PpuKernel::handle_event_flag_get(ppu::PpuState& s)
 	return DispatchResult::Continue;
 }
 
+// ---- lightweight mutexes (slice H: _sys_lwmutex_*) -----------------------
+
+DispatchResult PpuKernel::handle_lwmutex_create(ppu::PpuState& s)
+{
+	// _sys_lwmutex_create(u32* id, u32 protocol, sys_lwmutex_t* control, s32
+	// has_name, u64 name). The control block is owned by the guest fast path;
+	// the kernel keeps only the protocol/name (RPCS3 never dereferences it).
+	const u32 id_ptr = static_cast<u32>(s.gpr[3]);
+	if (id_ptr == 0 || !s.mem.valid(id_ptr, 4))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	const u32 protocol = static_cast<u32>(s.gpr[4]);
+	if (protocol != kSyncProtocolFifo && protocol != kSyncProtocolRetry && protocol != kSyncProtocolPriority)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	const s32 has_name = static_cast<s32>(s.gpr[6]);
+
+	KernelLwmutex m;
+	m.alive = true;
+	m.id = next_sync_id_++;
+	m.protocol = protocol;
+	m.name = has_name < 0 ? s.gpr[7] : 0; // name honored only for named objects
+
+	write_be_u32(s, id_ptr, m.id);
+	s.gpr[3] = kCellOk;
+	lwmutexes_.push_back(m);
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_lwmutex_destroy(ppu::PpuState& s)
+{
+	const s32 i = find_lwmutex(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelLwmutex& m = lwmutexes_[static_cast<std::size_t>(i)];
+	if (!m.waiters.empty())
+	{
+		s.gpr[3] = kCellEbusy; // contention must clear first (RPCS3 load_sq gate)
+		return DispatchResult::Continue;
+	}
+	m.alive = false;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_lwmutex_lock(ppu::PpuState& s)
+{
+	// _sys_lwmutex_lock(id, timeout): the timeout is accepted but not honored.
+	const s32 i = find_lwmutex(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelLwmutex& m = lwmutexes_[static_cast<std::size_t>(i)];
+	const bool free = m.owner == kLwmutexNoOwner && m.waiters.empty();
+	if (free)
+	{
+		m.owner = static_cast<s32>(current_);
+		// A pending unlock2 shutdown bit makes this acquisition report EBUSY.
+		s.gpr[3] = m.ebusy_pending ? kCellEbusy : kCellOk;
+		m.ebusy_pending = false;
+		return DispatchResult::Continue;
+	}
+	m.waiters.push_back(LwmutexWaiter{current_, false});
+	return DispatchResult::Blocked;
+}
+
+DispatchResult PpuKernel::handle_lwmutex_trylock(ppu::PpuState& s)
+{
+	const s32 i = find_lwmutex(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelLwmutex& m = lwmutexes_[static_cast<std::size_t>(i)];
+	const bool free = m.owner == kLwmutexNoOwner && m.waiters.empty();
+	if (free && !m.ebusy_pending)
+	{
+		m.owner = static_cast<s32>(current_);
+		s.gpr[3] = kCellOk;
+		return DispatchResult::Continue;
+	}
+	s.gpr[3] = kCellEbusy;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_lwmutex_unlock(ppu::PpuState& s)
+{
+	// RPCS3 does not verify ownership: the lock is handed to the FIFO head
+	// waiter, or marked free when nobody waits.
+	const s32 i = find_lwmutex(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelLwmutex& m = lwmutexes_[static_cast<std::size_t>(i)];
+	if (!m.waiters.empty())
+	{
+		const u32 w = m.waiters.front().thread;
+		m.waiters.erase(m.waiters.begin());
+		m.owner = static_cast<s32>(w);
+		wake_thread(w); // resumes the blocked lock with CELL_OK
+		s.gpr[3] = kCellOk;
+		return DispatchResult::Continue;
+	}
+	m.owner = kLwmutexNoOwner;
+	m.ebusy_pending = false; // a plain unlock clears any pending unlock2 bit
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_lwmutex_unlock2(ppu::PpuState& s)
+{
+	// `_sys_lwmutex_unlock2` performs the same handoff but the woken/next
+	// locker observes CELL_EBUSY (RPCS3 SYS_SYNC_FIFO shutdown bit).
+	const s32 i = find_lwmutex(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelLwmutex& m = lwmutexes_[static_cast<std::size_t>(i)];
+	if (!m.waiters.empty())
+	{
+		const u32 w = m.waiters.front().thread;
+		m.waiters.erase(m.waiters.begin());
+		m.owner = static_cast<s32>(w);
+		wake_thread(w);
+		threads_[w].ctx.gpr[3] = kCellEbusy; // the woken lock reports EBUSY
+		s.gpr[3] = kCellOk;
+		return DispatchResult::Continue;
+	}
+	m.owner = kLwmutexNoOwner;
+	m.ebusy_pending = true;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
 KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 {
 	KernelRunResult total;
@@ -2106,6 +2278,7 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 	event_queues_.clear();
 	event_ports_.clear();
 	event_flags_.clear();
+	lwmutexes_.clear();
 	next_sync_id_ = 1;
 
 	PpuVirtualThread primary{state.mem};
@@ -2323,6 +2496,16 @@ std::size_t PpuKernel::event_flag_count() const
 const KernelEventFlag& PpuKernel::event_flag_at(std::size_t i) const
 {
 	return event_flags_.at(i);
+}
+
+std::size_t PpuKernel::lwmutex_count() const
+{
+	return lwmutexes_.size();
+}
+
+const KernelLwmutex& PpuKernel::lwmutex_at(std::size_t i) const
+{
+	return lwmutexes_.at(i);
 }
 
 void PpuKernel::set_clock(NowFn fn)
