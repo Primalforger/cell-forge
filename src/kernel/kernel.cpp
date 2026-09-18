@@ -187,7 +187,11 @@ const SyscallEntry kSyscallTable[] = {
 	{49, "sys_ppu_thread_get_stack_information", 2, false, "queries thread stack info"},
 	{70, "sys_timer_create", 3, false, "creates a timer object"},
 	{82, "sys_event_flag_create", 5, false, "creates an event flag"},
-	{90, "sys_semaphore_create", 4, false, "creates a semaphore"},
+	{90, "sys_semaphore_create", 4, true, "creates a semaphore"},
+	{91, "sys_semaphore_destroy", 1, true, "destroys a semaphore"},
+	{92, "sys_semaphore_wait", 2, true, "waits for a token, blocking if none"},
+	{93, "sys_semaphore_trywait", 1, true, "waits for a token without blocking"},
+	{94, "sys_semaphore_post", 2, true, "adds tokens / wakes up to that many waiters"},
 	{100, "sys_mutex_create", 2, true, "creates a mutex"},
 	{101, "sys_mutex_destroy", 1, true, "destroys a mutex"},
 	{102, "sys_mutex_lock", 2, true, "locks a mutex, blocking if held"},
@@ -291,7 +295,8 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	    (id == kSysPpuThreadExit || id == kSysPpuThreadYield ||
 	     id == kSysPpuThreadJoin || id == kSysPpuThreadDetach ||
 	     id == kSysMutexLock || id == kSysMutexTrylock ||
-	     id == kSysMutexUnlock || id == kSysCondWait))
+	     id == kSysMutexUnlock || id == kSysCondWait ||
+	     id == kSysSemaphoreWait))
 	{
 		return {};
 	}
@@ -316,6 +321,11 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysCondSignal:               return {true, handle_cond_signal(state)};
 	case kSysCondSignalAll:            return {true, handle_cond_signal_all(state)};
 	case kSysCondSignalTo:             return {true, handle_cond_signal_to(state)};
+	case kSysSemaphoreCreate:          return {true, handle_semaphore_create(state)};
+	case kSysSemaphoreDestroy:         return {true, handle_semaphore_destroy(state)};
+	case kSysSemaphoreWait:            return {true, handle_semaphore_wait(state)};
+	case kSysSemaphoreTrywait:         return {true, handle_semaphore_trywait(state)};
+	case kSysSemaphorePost:            return {true, handle_semaphore_post(state)};
 	case kSysTimeGetCurrentTime:       return {true, syscall_time_get_current_time(*this, state)};
 	case kSysTimeGetTimebaseFrequency: return {true, syscall_time_get_timebase_frequency(*this, state)};
 	case kSysTtyRead:                  return {true, syscall_tty_read(*this, state)};
@@ -355,6 +365,18 @@ s32 PpuKernel::find_cond(u32 id) const
 	for (std::size_t i = 0; i < conds_.size(); i++)
 	{
 		if (conds_[i].alive && conds_[i].id == id)
+		{
+			return static_cast<s32>(i);
+		}
+	}
+	return -1;
+}
+
+s32 PpuKernel::find_sem(u32 id) const
+{
+	for (std::size_t i = 0; i < semaphores_.size(); i++)
+	{
+		if (semaphores_[i].alive && semaphores_[i].id == id)
 		{
 			return static_cast<s32>(i);
 		}
@@ -957,6 +979,142 @@ DispatchResult PpuKernel::handle_cond_signal_to(ppu::PpuState& s)
 	return DispatchResult::Continue;
 }
 
+DispatchResult PpuKernel::handle_semaphore_create(ppu::PpuState& s)
+{
+	// sys_semaphore_create(u32* sem_id, sys_semaphore_attribute_t* attr,
+	//                      s32 initial_val, s32 max_val)
+	const u32 id_ptr = static_cast<u32>(s.gpr[3]);
+	const u32 attr_ptr = static_cast<u32>(s.gpr[4]);
+	const s32 initial_val = static_cast<s32>(s.gpr[5]);
+	const s32 max_val = static_cast<s32>(s.gpr[6]);
+	if (id_ptr == 0 || attr_ptr == 0 || !s.mem.valid(id_ptr, 4) || !s.mem.valid(attr_ptr, 16))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+
+	if (max_val <= 0 || initial_val < 0 || initial_val > max_val)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+
+	const u32 protocol = read_be_u32(s, attr_ptr); // +0
+	if (protocol != kSyncProtocolFifo && protocol != kSyncProtocolPriority)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+
+	KernelSem sem;
+	sem.alive = true;
+	sem.id = next_sync_id_++;
+	sem.count = initial_val;
+	sem.max = max_val;
+
+	// Out-param, then grow (push_back may reallocate `semaphores_`).
+	write_be_u32(s, id_ptr, sem.id);
+	s.gpr[3] = kCellOk;
+	semaphores_.push_back(std::move(sem));
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_semaphore_destroy(ppu::PpuState& s)
+{
+	const s32 i = find_sem(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelSem& sem = semaphores_[static_cast<std::size_t>(i)];
+	if (!sem.waiters.empty())
+	{
+		s.gpr[3] = kCellEbusy;
+		return DispatchResult::Continue;
+	}
+	sem.alive = false;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_semaphore_wait(ppu::PpuState& s)
+{
+	// sys_semaphore_wait(id, timeout): timeout is accepted but not honored (no
+	// RTC driver yet); the call blocks indefinitely like timeout == 0.
+	const s32 i = find_sem(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelSem& sem = semaphores_[static_cast<std::size_t>(i)];
+	if (sem.count > 0)
+	{
+		sem.count--;
+		s.gpr[3] = kCellOk;
+		return DispatchResult::Continue;
+	}
+	sem.waiters.push_back(current_);
+	return DispatchResult::Blocked;
+}
+
+DispatchResult PpuKernel::handle_semaphore_trywait(ppu::PpuState& s)
+{
+	const s32 i = find_sem(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelSem& sem = semaphores_[static_cast<std::size_t>(i)];
+	if (sem.count > 0)
+	{
+		sem.count--;
+		s.gpr[3] = kCellOk;
+		return DispatchResult::Continue;
+	}
+	s.gpr[3] = kCellEbusy;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_semaphore_post(ppu::PpuState& s)
+{
+	// sys_semaphore_post(id, count): each post token either wakes one waiter
+	// (FIFO) or adds to the available count. Overflow beyond `max` is EBUSY.
+	const s32 i = find_sem(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	const s32 count = static_cast<s32>(s.gpr[4]);
+	if (count <= 0)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+
+	KernelSem& sem = semaphores_[static_cast<std::size_t>(i)];
+	const u32 woke = static_cast<u32>(std::min<s32>(count, static_cast<s32>(sem.waiters.size())));
+	const u32 remain = static_cast<u32>(count) - woke;
+	if (static_cast<u32>(sem.count) + remain > static_cast<u32>(sem.max))
+	{
+		s.gpr[3] = kCellEbusy;
+		return DispatchResult::Continue;
+	}
+
+	for (u32 n = 0; n < woke; n++)
+	{
+		const u32 w = sem.waiters.front();
+		sem.waiters.erase(sem.waiters.begin());
+		wake_thread(w);
+	}
+	sem.count += static_cast<s32>(remain);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
 KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 {
 	KernelRunResult total;
@@ -969,6 +1127,7 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 	stack_cur_ = kStackRegionEnd;
 	mutexes_.clear();
 	conds_.clear();
+	semaphores_.clear();
 	next_sync_id_ = 1;
 
 	PpuVirtualThread primary{state.mem};
@@ -1136,6 +1295,16 @@ std::size_t PpuKernel::cond_count() const
 const KernelCond& PpuKernel::cond_at(std::size_t i) const
 {
 	return conds_.at(i);
+}
+
+std::size_t PpuKernel::sema_count() const
+{
+	return semaphores_.size();
+}
+
+const KernelSem& PpuKernel::sema_at(std::size_t i) const
+{
+	return semaphores_.at(i);
 }
 
 void PpuKernel::set_clock(NowFn fn)

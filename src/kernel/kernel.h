@@ -32,6 +32,11 @@ enum SyscallId : u32
 	kSysPpuThreadYield            = 43,
 	kSysPpuThreadJoin             = 44,
 	kSysPpuThreadDetach           = 45,
+	kSysSemaphoreCreate           = 90,
+	kSysSemaphoreDestroy          = 91,
+	kSysSemaphoreWait             = 92,
+	kSysSemaphoreTrywait          = 93,
+	kSysSemaphorePost             = 94,
 	kSysMutexCreate               = 100,
 	kSysMutexDestroy              = 101,
 	kSysMutexLock                 = 102,
@@ -162,6 +167,18 @@ struct KernelMutex
 	std::vector<u32> waiters; // blocked sys_mutex_lock callers (FIFO)
 };
 
+// LV2 counting semaphore (sys_semaphore_*, ids 90-94), kernel side. Tokens are
+// tracked non-negative; blocked sys_semaphore_wait callers sit in `waiters`
+// until sys_semaphore_post wakes them (each post token serving one waiter).
+struct KernelSem
+{
+	u32 id = 0;            // LV2 object id handed out by the kernel
+	bool alive = false;    // false after sys_semaphore_destroy
+	s32 count = 0;         // available tokens (>= 0)
+	s32 max = 0;           // max tokens (sys_semaphore_post overflow -> EBUSY)
+	std::vector<u32> waiters; // blocked sys_semaphore_wait callers (FIFO)
+};
+
 // LV2 condition variable (sys_cond_*, ids 105-110), kernel side. It is always
 // bound to a live mutex (lifting the gate on sys_mutex_destroy would EPERM).
 struct KernelCond
@@ -198,7 +215,7 @@ const SyscallEntry* syscall_lookup(u32 id);
 // Since slice B the run loop is a deterministic cooperative scheduler over
 // virtual PPU threads: strict priority picks (lower = higher priority), FIFO
 // rotation among equal priorities, bounded per-thread quanta, and blocking
-// joins; slice C adds LV2 mutex/cond wait queues. No host threads are used.
+// joins; slice C adds LV2 mutex/cond wait queues; slice D adds semaphores. No host threads are used.
 class PpuKernel
 {
 public:
@@ -230,6 +247,8 @@ public:
 	const KernelMutex& mutex_at(std::size_t i) const;
 	std::size_t cond_count() const;
 	const KernelCond& cond_at(std::size_t i) const;
+	std::size_t sema_count() const;
+	const KernelSem& sema_at(std::size_t i) const;
 
 	// Process state backing sys_process_getpid / sys_process_exit.
 	u32 pid() const;
@@ -264,9 +283,16 @@ private:
 	DispatchResult handle_cond_signal_all(ppu::PpuState& s);
 	DispatchResult handle_cond_signal_to(ppu::PpuState& s);
 
+	DispatchResult handle_semaphore_create(ppu::PpuState& s);
+	DispatchResult handle_semaphore_destroy(ppu::PpuState& s);
+	DispatchResult handle_semaphore_wait(ppu::PpuState& s);
+	DispatchResult handle_semaphore_trywait(ppu::PpuState& s);
+	DispatchResult handle_semaphore_post(ppu::PpuState& s);
+
 	s32 find_thread(u32 id) const;   // index into `threads_`, or -1
 	s32 find_mutex(u32 id) const;    // index into `mutexes_`, or -1
 	s32 find_cond(u32 id) const;     // index into `conds_`, or -1
+	s32 find_sem(u32 id) const;      // index into `semaphores_`, or -1
 	void complete_joins(u32 exited_idx); // resume joiners of an exited thread
 	u32 pick_next_ready();           // min priority, FIFO within a priority
 	void rotate_current();           // running thread to the back of ready_
@@ -291,9 +317,10 @@ private:
 	u64 stack_cur_ = kStackRegionEnd;     // next free stack byte (grows down)
 	u64 quantum_ = 4096;                  // guest instructions per thread slice
 
-	// ---- LV2 sync objects (sys_mutex_* / sys_cond_*) ----
+	// ---- LV2 sync objects (sys_mutex_* / sys_cond_* / sys_semaphore_*) ----
 	std::vector<KernelMutex> mutexes_;
 	std::vector<KernelCond> conds_;
+	std::vector<KernelSem> semaphores_;
 	u32 next_sync_id_ = 1;                // object id for the next sync object
 };
 
