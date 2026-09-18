@@ -203,7 +203,14 @@ const SyscallEntry kSyscallTable[] = {
 	{108, "sys_cond_signal", 1, true, "wakes one waiting thread"},
 	{109, "sys_cond_signal_all", 1, true, "wakes all waiting threads"},
 	{110, "sys_cond_signal_to", 2, true, "wakes one specific waiting thread"},
-	{120, "sys_rwlock_create", 3, false, "creates a read-write lock"},
+	{120, "sys_rwlock_create", 2, true, "creates a read-write lock"},
+	{121, "sys_rwlock_destroy", 1, true, "destroys a read-write lock"},
+	{122, "sys_rwlock_rlock", 2, true, "takes a shared read lock, blocking if exclusive"},
+	{123, "sys_rwlock_tryrlock", 1, true, "takes a shared read lock without blocking"},
+	{124, "sys_rwlock_runlock", 1, true, "releases a shared read lock"},
+	{125, "sys_rwlock_wlock", 2, true, "takes an exclusive write lock, blocking if busy"},
+	{126, "sys_rwlock_trywlock", 1, true, "takes an exclusive write lock without blocking"},
+	{127, "sys_rwlock_wunlock", 1, true, "releases an exclusive write lock"},
 	{128, "sys_event_queue_create", 5, false, "creates an event queue"},
 	{134, "sys_event_port_create", 4, false, "creates an event port"},
 	{141, "sys_timer_usleep", 1, false, "sleeps for microseconds"},
@@ -296,7 +303,9 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	     id == kSysPpuThreadJoin || id == kSysPpuThreadDetach ||
 	     id == kSysMutexLock || id == kSysMutexTrylock ||
 	     id == kSysMutexUnlock || id == kSysCondWait ||
-	     id == kSysSemaphoreWait))
+	     id == kSysSemaphoreWait ||
+	     id == kSysRwlockRlock || id == kSysRwlockTrywlock ||
+	     id == kSysRwlockWlock || id == kSysRwlockWunlock))
 	{
 		return {};
 	}
@@ -326,6 +335,14 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysSemaphoreWait:            return {true, handle_semaphore_wait(state)};
 	case kSysSemaphoreTrywait:         return {true, handle_semaphore_trywait(state)};
 	case kSysSemaphorePost:            return {true, handle_semaphore_post(state)};
+	case kSysRwlockCreate:             return {true, handle_rwlock_create(state)};
+	case kSysRwlockDestroy:            return {true, handle_rwlock_destroy(state)};
+	case kSysRwlockRlock:              return {true, handle_rwlock_rlock(state)};
+	case kSysRwlockTryrlock:           return {true, handle_rwlock_tryrlock(state)};
+	case kSysRwlockRunlock:            return {true, handle_rwlock_runlock(state)};
+	case kSysRwlockWlock:              return {true, handle_rwlock_wlock(state)};
+	case kSysRwlockTrywlock:           return {true, handle_rwlock_trywlock(state)};
+	case kSysRwlockWunlock:            return {true, handle_rwlock_wunlock(state)};
 	case kSysTimeGetCurrentTime:       return {true, syscall_time_get_current_time(*this, state)};
 	case kSysTimeGetTimebaseFrequency: return {true, syscall_time_get_timebase_frequency(*this, state)};
 	case kSysTtyRead:                  return {true, syscall_tty_read(*this, state)};
@@ -377,6 +394,18 @@ s32 PpuKernel::find_sem(u32 id) const
 	for (std::size_t i = 0; i < semaphores_.size(); i++)
 	{
 		if (semaphores_[i].alive && semaphores_[i].id == id)
+		{
+			return static_cast<s32>(i);
+		}
+	}
+	return -1;
+}
+
+s32 PpuKernel::find_rwlock(u32 id) const
+{
+	for (std::size_t i = 0; i < rwlocks_.size(); i++)
+	{
+		if (rwlocks_[i].alive && rwlocks_[i].id == id)
 		{
 			return static_cast<s32>(i);
 		}
@@ -1115,6 +1144,217 @@ DispatchResult PpuKernel::handle_semaphore_post(ppu::PpuState& s)
 	return DispatchResult::Continue;
 }
 
+DispatchResult PpuKernel::handle_rwlock_create(ppu::PpuState& s)
+{
+	// sys_rwlock_create(u32* rw_lock_id, sys_rwlock_attribute_t* attr)
+	const u32 id_ptr = static_cast<u32>(s.gpr[3]);
+	const u32 attr_ptr = static_cast<u32>(s.gpr[4]);
+	if (id_ptr == 0 || attr_ptr == 0 || !s.mem.valid(id_ptr, 4) || !s.mem.valid(attr_ptr, 16))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+
+	const u32 protocol = read_be_u32(s, attr_ptr); // +0
+	if (protocol != kSyncProtocolFifo && protocol != kSyncProtocolPriority)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+
+	KernelRwlock rw;
+	rw.alive = true;
+	rw.id = next_sync_id_++;
+
+	// Out-param, then grow (push_back may reallocate `rwlocks_`).
+	write_be_u32(s, id_ptr, rw.id);
+	s.gpr[3] = kCellOk;
+	rwlocks_.push_back(std::move(rw));
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_rwlock_destroy(ppu::PpuState& s)
+{
+	const s32 i = find_rwlock(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelRwlock& rw = rwlocks_[static_cast<std::size_t>(i)];
+	if (rw.wheld || rw.readers > 0 || !rw.wq.empty() || !rw.rq.empty())
+	{
+		s.gpr[3] = kCellEbusy;
+		return DispatchResult::Continue;
+	}
+	rw.alive = false;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_rwlock_rlock(ppu::PpuState& s)
+{
+	// sys_rwlock_rlock(id, timeout): shares with other readers while no writer
+	// holds or awaits the lock; otherwise blocks in `rq` (writer preference).
+	const s32 i = find_rwlock(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelRwlock& rw = rwlocks_[static_cast<std::size_t>(i)];
+	if (!rw.wheld && rw.wq.empty())
+	{
+		rw.readers++;
+		s.gpr[3] = kCellOk;
+		return DispatchResult::Continue;
+	}
+	rw.rq.push_back(current_);
+	return DispatchResult::Blocked;
+}
+
+DispatchResult PpuKernel::handle_rwlock_tryrlock(ppu::PpuState& s)
+{
+	const s32 i = find_rwlock(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelRwlock& rw = rwlocks_[static_cast<std::size_t>(i)];
+	if (!rw.wheld && rw.wq.empty())
+	{
+		rw.readers++;
+		s.gpr[3] = kCellOk;
+		return DispatchResult::Continue;
+	}
+	s.gpr[3] = kCellEbusy;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_rwlock_runlock(ppu::PpuState& s)
+{
+	const s32 i = find_rwlock(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelRwlock& rw = rwlocks_[static_cast<std::size_t>(i)];
+	if (rw.readers == 0)
+	{
+		s.gpr[3] = kCellEperm;
+		return DispatchResult::Continue;
+	}
+	rw.readers--;
+	if (rw.readers == 0 && !rw.wq.empty())
+	{
+		// Last reader out: hand the lock to the first queued writer.
+		const u32 w = rw.wq.front();
+		rw.wq.erase(rw.wq.begin());
+		rw.wheld = true;
+		rw.wowner = threads_[w].id;
+		wake_thread(w);
+	}
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_rwlock_wlock(ppu::PpuState& s)
+{
+	// sys_rwlock_wlock(id, timeout): exclusive; re-locking while owning is
+	// CELL_EDEADLK, otherwise block in `wq` until the lock is handed over.
+	const u32 cur_id = threads_[current_].id;
+	const s32 i = find_rwlock(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelRwlock& rw = rwlocks_[static_cast<std::size_t>(i)];
+	if (!rw.wheld && rw.readers == 0)
+	{
+		rw.wheld = true;
+		rw.wowner = cur_id;
+		s.gpr[3] = kCellOk;
+		return DispatchResult::Continue;
+	}
+	if (rw.wheld && rw.wowner == cur_id)
+	{
+		s.gpr[3] = kCellEdeadlk;
+		return DispatchResult::Continue;
+	}
+	rw.wq.push_back(current_);
+	return DispatchResult::Blocked;
+}
+
+DispatchResult PpuKernel::handle_rwlock_trywlock(ppu::PpuState& s)
+{
+	const u32 cur_id = threads_[current_].id;
+	const s32 i = find_rwlock(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelRwlock& rw = rwlocks_[static_cast<std::size_t>(i)];
+	if (!rw.wheld && rw.readers == 0)
+	{
+		rw.wheld = true;
+		rw.wowner = cur_id;
+		s.gpr[3] = kCellOk;
+		return DispatchResult::Continue;
+	}
+	if (rw.wheld && rw.wowner == cur_id)
+	{
+		s.gpr[3] = kCellEdeadlk;
+		return DispatchResult::Continue;
+	}
+	s.gpr[3] = kCellEbusy;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_rwlock_wunlock(ppu::PpuState& s)
+{
+	// sys_rwlock_wunlock(id): only the writer owner may unlock. The freed lock
+	// is handed to the first queued writer, or granted to all queued readers,
+	// or left free.
+	const u32 cur_id = threads_[current_].id;
+	const s32 i = find_rwlock(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelRwlock& rw = rwlocks_[static_cast<std::size_t>(i)];
+	if (!rw.wheld || rw.wowner != cur_id)
+	{
+		s.gpr[3] = kCellEperm;
+		return DispatchResult::Continue;
+	}
+	rw.wheld = false;
+	if (!rw.wq.empty())
+	{
+		const u32 w = rw.wq.front();
+		rw.wq.erase(rw.wq.begin());
+		rw.wheld = true;
+		rw.wowner = threads_[w].id;
+		wake_thread(w);
+	}
+	else if (!rw.rq.empty())
+	{
+		// Grant the read lock to every queued reader at once.
+		for (const u32 r : rw.rq)
+		{
+			wake_thread(r);
+		}
+		rw.readers = static_cast<s32>(rw.rq.size());
+		rw.rq.clear();
+	}
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
 KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 {
 	KernelRunResult total;
@@ -1128,6 +1368,7 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 	mutexes_.clear();
 	conds_.clear();
 	semaphores_.clear();
+	rwlocks_.clear();
 	next_sync_id_ = 1;
 
 	PpuVirtualThread primary{state.mem};
@@ -1305,6 +1546,16 @@ std::size_t PpuKernel::sema_count() const
 const KernelSem& PpuKernel::sema_at(std::size_t i) const
 {
 	return semaphores_.at(i);
+}
+
+std::size_t PpuKernel::rwlock_count() const
+{
+	return rwlocks_.size();
+}
+
+const KernelRwlock& PpuKernel::rwlock_at(std::size_t i) const
+{
+	return rwlocks_.at(i);
 }
 
 void PpuKernel::set_clock(NowFn fn)

@@ -20,6 +20,7 @@ add_executable(cellforge_tests
     kernel/kernel_thread_tests.cpp
     kernel/kernel_sync_tests.cpp
     kernel/kernel_semaphore_tests.cpp
+    kernel/kernel_rwlock_tests.cpp
 )
 
 target_compile_definitions(cellforge_tests PRIVATE
