@@ -96,6 +96,16 @@ enum SyscallId : u32
 	kSysTimerSleep                = 142,
 	kSysTimeGetCurrentTime        = 145,
 	kSysTimeGetTimebaseFrequency  = 147,
+	kSysRawSpuCreateInterruptTag  = 150,
+	kSysRawSpuSetIntMask          = 151,
+	kSysRawSpuCreate              = 160,
+	kSysRawSpuDestroy             = 161,
+	kSysSpuThreadSetArgument      = 166,
+	kSysSpuThreadGroupStartOnExit = 167,
+	kSysSpu168                    = 168,
+	kSysSpuInitialize             = 169,
+	kSysIsolatedSpuCreateInterruptTag = 233,
+	kSysIsolatedSpuSetIntMask     = 234,
 	kSysTtyRead                   = 402,
 	kSysTtyWrite                  = 403,
 };
@@ -148,6 +158,14 @@ constexpr u32 kEventFlagWaitClearAll = 0x20;    // SYS_EVENT_FLAG_WAIT_CLEAR_ALL
 constexpr u32 kSysTimerStateStop = 0;
 constexpr u32 kSysTimerStateRun  = 1;
 constexpr u64 kTimerMinPeriodNs  = 100; // periodic timers below this are EINVAL
+
+// Raw/isolated SPU subsystem limits (RPCS3 `sys_spu.cpp` spu_limits_t): there
+// are six SPUs on the Cell, up to five of which may be raw; sys_spu_initialize
+// caps max_raw at 5 and hardcodes max_usable at 6.
+constexpr u32 kSpuMaxRawLimit = 5; // sys_spu_initialize max_raw ceiling
+constexpr u32 kRawSpuSlotCount = 5; // raw spu slots 0..4 (g_raw_spu_ctr cap)
+constexpr u32 kSpuIntClass0 = 0;   // valid raw/isolated interrupt class ids
+constexpr u32 kSpuIntClass2 = 2;
 
 // sys_ppu_thread_create parameters (PS3HEN `lv2/include/lv2/sys_ppu_thread.h`).
 constexpr u32 kThreadJoinable        = 0x10000000; // flag: created thread is joinable
@@ -405,6 +423,20 @@ struct KernelIntServ
 	u64 arg2 = 0;
 };
 
+// One raw or isolated SPU (ids 150/151/160/161, 233/234), kernel side. SPU
+// instruction execution is out of scope; the object mirrors rpcs3's LV2
+// control flow (slot allocation, per-class interrupt tag + mask) so every
+// syscall path that does not need SPU code behaves identically. The slot
+// index (0..kRawSpuSlotCount-1) is handed out as the spu id.
+struct KernelSpu
+{
+	u32 id = 0;                       // slot index, used as the LV2 spu id
+	bool alive = false;
+	bool isolated = false;            // would come from sys_isolated_spu_create (never here)
+	u32 tag[2] = {0, 0};              // interrupt tag id per class 0/2 (0 = none)
+	u64 mask[2] = {0, 0};             // interrupt mask per class 0/2
+};
+
 // Summary of a kernel-driven PPU run (wraps ppu::PpuRunResult).
 struct KernelRunResult
 {
@@ -434,7 +466,8 @@ const SyscallEntry* syscall_lookup(u32 id);
 // joins; slice C adds LV2 mutex/cond wait queues; slice D adds semaphores;
 // slice E adds read/write locks; slice F adds event queues and ports; slice G
 // adds event flags; slice H adds lightweight mutexes; slice I adds timers and
-// interrupt tags. No host threads are used.
+// interrupt tags; slice J adds the raw/isolated spu subsystem syscalls. No host
+// threads are used.
 class PpuKernel
 {
 public:
@@ -484,6 +517,10 @@ public:
 	const KernelIntTag& int_tag_at(std::size_t i) const;
 	std::size_t int_serv_count() const;
 	const KernelIntServ& int_serv_at(std::size_t i) const;
+	std::size_t spu_count() const;
+	const KernelSpu& spu_at(std::size_t i) const;
+	bool spu_limits_set() const;   // sys_spu_initialize has run
+	u32 spu_max_raw() const;       // current max_raw limit from sys_spu_initialize
 
 	// Virtual guest-system clock (nanoseconds) used by timers and usleep/sleep.
 	// Defaults to 0 and is reset by `run`; `set_step_time` optionally advances
@@ -583,6 +620,17 @@ private:
 	DispatchResult handle_interrupt_thread_eoi(ppu::PpuState& s);
 	DispatchResult handle_interrupt_thread_disestablish(ppu::PpuState& s);
 
+	DispatchResult handle_spu_initialize(ppu::PpuState& s);
+	DispatchResult handle_raw_spu_create(ppu::PpuState& s);
+	DispatchResult handle_raw_spu_destroy(ppu::PpuState& s);
+	DispatchResult handle_raw_spu_create_interrupt_tag(ppu::PpuState& s);
+	DispatchResult handle_raw_spu_set_int_mask(ppu::PpuState& s);
+	DispatchResult handle_spu_thread_set_argument(ppu::PpuState& s);
+	DispatchResult handle_spu_thread_group_start_on_exit(ppu::PpuState& s);
+	DispatchResult handle_spu_unsupported(ppu::PpuState& s);
+	DispatchResult handle_isolated_spu_create_interrupt_tag(ppu::PpuState& s);
+	DispatchResult handle_isolated_spu_set_int_mask(ppu::PpuState& s);
+
 	s32 find_thread(u32 id) const;   // index into `threads_`, or -1
 	s32 find_mutex(u32 id) const;    // index into `mutexes_`, or -1
 	s32 find_cond(u32 id) const;     // index into `conds_`, or -1
@@ -595,6 +643,8 @@ private:
 	s32 find_timer(u32 id) const;       // index into `timers_`, or -1
 	s32 find_int_tag(u32 id) const;     // index into `int_tags_`, or -1
 	s32 find_int_serv(u32 id) const;    // index into `int_servs_`, or -1
+	s32 find_raw_spu(u32 id) const;     // index into `spus_`, or -1
+	std::size_t live_raw_spu_count() const; // live non-isolated spus (g_raw_spu_ctr)
 	void complete_joins(u32 exited_idx); // resume joiners of an exited thread
 	u32 pick_next_ready();           // min priority, FIFO within a priority
 	void rotate_current();           // running thread to the back of ready_
@@ -636,6 +686,9 @@ private:
 	std::vector<KernelTimer> timers_;
 	std::vector<KernelIntTag> int_tags_;
 	std::vector<KernelIntServ> int_servs_;
+	std::vector<KernelSpu> spus_;         // raw/isolated spu slots (id == index)
+	bool spu_initialized_ = false;        // sys_spu_initialize has run
+	u32 spu_max_raw_ = 0;                 // max_raw limit from sys_spu_initialize
 	u32 next_sync_id_ = 1;                // object id for the next sync object
 	u64 guest_time_ns_ = 0;               // virtual guest-system clock
 	u64 step_time_ns_ = 0;                // clock advance per guest instruction

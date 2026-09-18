@@ -307,6 +307,16 @@ const SyscallEntry kSyscallTable[] = {
 	{142, "sys_timer_sleep", 1, true, "advances the virtual clock by seconds"},
 	{145, "sys_time_get_current_time", 2, true, "writes sec/nsec since the Cell epoch"},
 	{147, "sys_time_get_timebase_frequency", 0, true, "returns the PPE timebase frequency (79.8 MHz)"},
+	{150, "sys_raw_spu_create_interrupt_tag", 4, true, "creates an interrupt tag on a raw spu class"},
+	{151, "sys_raw_spu_set_int_mask", 3, true, "sets a raw spu interrupt class mask"},
+	{160, "sys_raw_spu_create", 2, true, "creates a raw spu (id = slot index)"},
+	{161, "sys_raw_spu_destroy", 1, true, "destroys a raw spu and its class tags"},
+	{166, "sys_spu_thread_set_argument", 2, true, "sets spu thread args (ESRCH: no spu threads exist)"},
+	{167, "sys_spu_thread_group_start_on_exit", 1, true, "null_func: returns OK, no-op"},
+	{168, "sys_spu_168", 0, true, "unused syscall (uns_func: returns ENOSYS)"},
+	{169, "sys_spu_initialize", 2, true, "initializes the spu subsystem limits"},
+	{233, "sys_isolated_spu_create_interrupt_tag", 4, true, "interrupt tag for an isolated spu (ROOT context)"},
+	{234, "sys_isolated_spu_set_int_mask", 3, true, "sets an isolated spu interrupt class mask (ROOT context)"},
 	{324, "sys_memory_container_create", 3, false, "creates a memory container"},
 	{348, "sys_memory_allocate", 2, false, "allocates main memory"},
 	{349, "sys_memory_free", 1, false, "frees main memory"},
@@ -472,6 +482,16 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysInterruptThreadEstablish: return {true, handle_interrupt_thread_establish(state)};
 	case kSysInterruptThreadEoi:       return {true, handle_interrupt_thread_eoi(state)};
 	case kSysInterruptThreadDisestablish: return {true, handle_interrupt_thread_disestablish(state)};
+	case kSysRawSpuCreateInterruptTag: return {true, handle_raw_spu_create_interrupt_tag(state)};
+	case kSysRawSpuSetIntMask: return {true, handle_raw_spu_set_int_mask(state)};
+	case kSysRawSpuCreate: return {true, handle_raw_spu_create(state)};
+	case kSysRawSpuDestroy: return {true, handle_raw_spu_destroy(state)};
+	case kSysSpuThreadSetArgument: return {true, handle_spu_thread_set_argument(state)};
+	case kSysSpuThreadGroupStartOnExit: return {true, handle_spu_thread_group_start_on_exit(state)};
+	case kSysSpu168: return {true, handle_spu_unsupported(state)};
+	case kSysSpuInitialize: return {true, handle_spu_initialize(state)};
+	case kSysIsolatedSpuCreateInterruptTag: return {true, handle_isolated_spu_create_interrupt_tag(state)};
+	case kSysIsolatedSpuSetIntMask: return {true, handle_isolated_spu_set_int_mask(state)};
 	case kSysTimeGetCurrentTime:       return {true, syscall_time_get_current_time(*this, state)};
 	case kSysTimeGetTimebaseFrequency: return {true, syscall_time_get_timebase_frequency(*this, state)};
 	case kSysTtyRead:                  return {true, syscall_tty_read(*this, state)};
@@ -619,6 +639,18 @@ s32 PpuKernel::find_int_serv(u32 id) const
 	for (std::size_t i = 0; i < int_servs_.size(); i++)
 	{
 		if (int_servs_[i].alive && int_servs_[i].id == id)
+		{
+			return static_cast<s32>(i);
+		}
+	}
+	return -1;
+}
+
+s32 PpuKernel::find_raw_spu(u32 id) const
+{
+	for (std::size_t i = 0; i < spus_.size(); i++)
+	{
+		if (spus_[i].alive && spus_[i].id == id)
 		{
 			return static_cast<s32>(i);
 		}
@@ -2709,6 +2741,279 @@ DispatchResult PpuKernel::handle_interrupt_thread_disestablish(ppu::PpuState& s)
 	return DispatchResult::Continue;
 }
 
+// ---- spu subsystem (slice J: sys_spu_initialize / raw and isolated spus) ---
+
+// Returns the class slot index for a raw/isolated spu interrupt class id (0 or
+// 2, rpcs3 `raw_spu::int_class`), or -1 for any other class.
+static s32 spu_class_slot(u32 class_id)
+{
+	if (class_id == kSpuIntClass0)
+	{
+		return 0;
+	}
+	if (class_id == kSpuIntClass2)
+	{
+		return 1;
+	}
+	return -1;
+}
+
+// Counts live non-isolated (raw) spus, mirroring rpcs3's g_raw_spu_ctr, which
+// caps the number of raw spus at 5 regardless of the initialized max_raw.
+std::size_t PpuKernel::live_raw_spu_count() const
+{
+	std::size_t n = 0;
+	for (const KernelSpu& spu : spus_)
+	{
+		if (spu.alive && !spu.isolated)
+		{
+			n++;
+		}
+	}
+	return n;
+}
+
+DispatchResult PpuKernel::handle_spu_initialize(ppu::PpuState& s)
+{
+	// sys_spu_initialize(u32 max_usable_spu, u32 max_raw_spu)
+	// rpcs3: max_raw > 5 is EINVAL; there is exactly one SPU group in a process
+	// and none exist here, so no initialized limit is ever un-grantable and the
+	// call always succeeds, storing max_raw (max_usable is hardcoded to 6).
+	const u32 max_raw = static_cast<u32>(s.gpr[4]);
+	if (max_raw > kSpuMaxRawLimit)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	spu_max_raw_ = max_raw;
+	spu_initialized_ = true;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_raw_spu_create(ppu::PpuState& s)
+{
+	// sys_raw_spu_create(u32* id, void* attr)
+	// rpcs3: EAGAIN when raw spus are disabled (max_raw == 0 / never
+	// initialized) or the total raw-spu cap (5) is reached; otherwise the free
+	// slot index is handed out as the id and the attr is ignored.
+	if (!spu_initialized_ || spu_max_raw_ == 0 || live_raw_spu_count() >= kRawSpuSlotCount)
+	{
+		s.gpr[3] = kCellEagain;
+		return DispatchResult::Continue;
+	}
+	const u32 out = static_cast<u32>(s.gpr[3]);
+	if (out == 0 || !s.mem.valid(out, 4))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	u32 slot = 0;
+	s32 reuse = -1;
+	while (slot < kRawSpuSlotCount)
+	{
+		bool used = false;
+		for (const KernelSpu& spu : spus_)
+		{
+			if (spu.alive && !spu.isolated && spu.id == slot)
+			{
+				used = true;
+				break;
+			}
+		}
+		if (!used)
+		{
+			// Reuse a dead entry with this id in place when available so slot
+			// reuse does not grow the vector beyond the slot count.
+			for (std::size_t j = 0; j < spus_.size(); j++)
+			{
+				if (!spus_[j].alive && spus_[j].id == slot)
+				{
+					reuse = static_cast<s32>(j);
+					break;
+				}
+			}
+			break;
+		}
+		slot++;
+	}
+	KernelSpu spu;
+	spu.id = slot;
+	spu.alive = true;
+	write_be_u32(s, out, slot);
+	s.gpr[3] = kCellOk;
+	if (reuse >= 0)
+	{
+		spus_[static_cast<std::size_t>(reuse)] = spu;
+	}
+	else
+	{
+		spus_.push_back(std::move(spu));
+	}
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_raw_spu_destroy(ppu::PpuState& s)
+{
+	// sys_raw_spu_destroy(u32 id)
+	// rpcs3 tears down the spu's class interrupt tags (and any bound handler
+	// threads) together with the raw spu; unknown ids are ESRCH.
+	const s32 i = find_raw_spu(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelSpu& spu = spus_[static_cast<std::size_t>(i)];
+	for (const u32 tag_id : spu.tag)
+	{
+		if (tag_id == 0)
+		{
+			continue;
+		}
+		const s32 ti = find_int_tag(tag_id);
+		if (ti < 0)
+		{
+			continue;
+		}
+		KernelIntTag& tag = int_tags_[static_cast<std::size_t>(ti)];
+		if (tag.handler != 0)
+		{
+			const s32 si = find_int_serv(tag.handler);
+			if (si >= 0)
+			{
+				KernelIntServ& serv = int_servs_[static_cast<std::size_t>(si)];
+				const s32 thi = find_thread(serv.thread);
+				if (thi >= 0)
+				{
+					threads_[static_cast<std::size_t>(thi)].interrupt_thread = false;
+				}
+				serv.alive = false;
+			}
+			tag.handler = 0;
+		}
+		tag.alive = false;
+	}
+	spu.alive = false;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_raw_spu_create_interrupt_tag(ppu::PpuState& s)
+{
+	// sys_raw_spu_create_interrupt_tag(u32 id, u32 class_id, u32 hwthread,
+	//                                  u32* intrtag)
+	// rpcs3: class must be 0 or 2 (EINVAL), the spu must exist (ESRCH), each
+	// class gets at most one tag (EAGAIN), and tags come from the same interrupt
+	// tag pool as sys_interrupt_tag_create.
+	const s32 ci = spu_class_slot(static_cast<u32>(s.gpr[4]));
+	if (ci < 0)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	const s32 i = find_raw_spu(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelSpu& spu = spus_[static_cast<std::size_t>(i)];
+	if (spu.tag[static_cast<std::size_t>(ci)] != 0)
+	{
+		s.gpr[3] = kCellEagain;
+		return DispatchResult::Continue;
+	}
+	const u32 out = static_cast<u32>(s.gpr[6]);
+	if (out == 0 || !s.mem.valid(out, 4))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	KernelIntTag tag;
+	tag.alive = true;
+	tag.id = next_sync_id_++;
+	write_be_u32(s, out, tag.id);
+	s.gpr[3] = kCellOk;
+	spu.tag[static_cast<std::size_t>(ci)] = tag.id;
+	int_tags_.push_back(std::move(tag));
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_raw_spu_set_int_mask(ppu::PpuState& s)
+{
+	// sys_raw_spu_set_int_mask(u32 id, u32 class_id, u64 mask)
+	// rpcs3: class EINVAL, unknown spu ESRCH, else the class mask is replaced.
+	const s32 ci = spu_class_slot(static_cast<u32>(s.gpr[4]));
+	if (ci < 0)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	const s32 i = find_raw_spu(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	spus_[static_cast<std::size_t>(i)].mask[static_cast<std::size_t>(ci)] = s.gpr[5];
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_spu_thread_set_argument(ppu::PpuState& s)
+{
+	// sys_spu_thread_set_argument(u32 id, sys_spu_thread_argument* arg)
+	// No spu threads or groups exist in CellForge, so any id is ESRCH, exactly
+	// like rpcs3's lookup of a nonexistent spu thread.
+	s.gpr[3] = kCellEsrch;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_spu_thread_group_start_on_exit(ppu::PpuState& s)
+{
+	// sys_spu_thread_group_start_on_exit(u32 id): rpcs3 registers a null_func
+	// for this id, which logs one line and returns CELL_OK without acting.
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_spu_unsupported(ppu::PpuState& s)
+{
+	// Unused syscall id (rpcs3 `uns_func`): logs and returns CELL_ENOSYS.
+	s.gpr[3] = kCellEnosys;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_isolated_spu_create_interrupt_tag(ppu::PpuState& s)
+{
+	// sys_isolated_spu_create_interrupt_tag(u32 id, u32 class_id, u32 hwthread,
+	//                                       u32* intrtag) (ROOT context)
+	// rpcs3 accepts only isolated-type spus, which require sys_isolated_spu_create
+	// (not in scope), so after the class check any id is ESRCH.
+	const s32 ci = spu_class_slot(static_cast<u32>(s.gpr[4]));
+	if (ci < 0)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	s.gpr[3] = kCellEsrch;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_isolated_spu_set_int_mask(ppu::PpuState& s)
+{
+	// sys_isolated_spu_set_int_mask(u32 id, u32 class_id, u64 mask) (ROOT context)
+	const s32 ci = spu_class_slot(static_cast<u32>(s.gpr[4]));
+	if (ci < 0)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	s.gpr[3] = kCellEsrch;
+	return DispatchResult::Continue;
+}
+
 KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 {
 	KernelRunResult total;
@@ -2730,6 +3035,9 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 	timers_.clear();
 	int_tags_.clear();
 	int_servs_.clear();
+	spus_.clear();
+	spu_initialized_ = false;
+	spu_max_raw_ = 0;
 	next_sync_id_ = 1;
 	guest_time_ns_ = 0;
 
@@ -2995,6 +3303,26 @@ std::size_t PpuKernel::int_serv_count() const
 const KernelIntServ& PpuKernel::int_serv_at(std::size_t i) const
 {
 	return int_servs_.at(i);
+}
+
+std::size_t PpuKernel::spu_count() const
+{
+	return spus_.size();
+}
+
+const KernelSpu& PpuKernel::spu_at(std::size_t i) const
+{
+	return spus_.at(i);
+}
+
+bool PpuKernel::spu_limits_set() const
+{
+	return spu_initialized_;
+}
+
+u32 PpuKernel::spu_max_raw() const
+{
+	return spu_max_raw_;
 }
 
 u64 PpuKernel::guest_time() const
