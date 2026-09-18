@@ -55,7 +55,17 @@ enum SyscallId : u32
 	kSysRwlockRunlock             = 124,
 	kSysRwlockWlock               = 125,
 	kSysRwlockTrywlock            = 126,
-	kSysRwlockWunlock             = 127,
+	kSysRwlockWunlock            = 127,
+	kSysEventQueueCreate          = 128,
+	kSysEventQueueDestroy         = 129,
+	kSysEventQueueReceive         = 130,
+	kSysEventQueueTryreceive      = 131,
+	kSysEventQueueDrain           = 133,
+	kSysEventPortCreate           = 134,
+	kSysEventPortDestroy          = 135,
+	kSysEventPortConnectLocal     = 136,
+	kSysEventPortDisconnect       = 137,
+	kSysEventPortSend             = 138,
 	kSysTimeGetCurrentTime        = 145,
 	kSysTimeGetTimebaseFrequency  = 147,
 	kSysTtyRead                   = 402,
@@ -76,6 +86,9 @@ constexpr u32 kCellEdeadlk  = 0x80010008; // resource (join/lock) would deadlock
 constexpr u32 kCellEperm    = 0x80010009; // operation not permitted
 constexpr u32 kCellEbusy    = 0x8001000a; // resource is busy
 constexpr u32 kCellEfault   = 0x8001000d; // invalid memory access
+constexpr u32 kCellEcanceled = 0x80010013; // operation canceled
+constexpr u32 kCellEisconn  = 0x80010015; // event port already connected
+constexpr u32 kCellEnotconn = 0x80010016; // event port not connected
 
 // sys_mutex_attribute_t field values (RPCS3 `sys_sync.h` / guest layout).
 constexpr u32 kSyncProtocolFifo          = 1;
@@ -83,6 +96,13 @@ constexpr u32 kSyncProtocolPriority      = 2;
 constexpr u32 kSyncProtocolPriorityInherit = 3;
 constexpr u32 kSyncNotRecursive          = 0;
 constexpr u32 kSyncRecursive             = 1;
+
+// sys_event_queue_attribute_t field values (RPCS3 `sys_event.h`).
+constexpr u32 kEventQueuePpu           = 1; // SYS_PPU_QUEUE
+constexpr u32 kEventQueueSpu           = 2; // SYS_SPU_QUEUE
+constexpr s32 kEventQueueDestroyForce  = 1; // SYS_EVENT_QUEUE_DESTROY_FORCE
+constexpr s32 kEventPortLocal          = 1; // SYS_EVENT_PORT_LOCAL
+constexpr s32 kEventPortIpc            = 3; // SYS_EVENT_PORT_IPC
 
 // sys_ppu_thread_create parameters (PS3HEN `lv2/include/lv2/sys_ppu_thread.h`).
 constexpr u32 kThreadJoinable        = 0x10000000; // flag: created thread is joinable
@@ -213,6 +233,44 @@ struct KernelCond
 	std::vector<u32> waiters; // blocked sys_cond_wait callers (FIFO)
 };
 
+// One queued LV2 event record (`sys_event_t` payload: source + 3 data words).
+struct KernelEvent
+{
+	u64 source = 0;
+	u64 data1 = 0;
+	u64 data2 = 0;
+	u64 data3 = 0;
+};
+
+// LV2 event queue (sys_event_queue_*, ids 128-133), kernel side. Events queue
+// FIFO up to `size` (1..127). A blocked sys_event_queue_receive caller sits in
+// `waiters`; an incoming event is delivered straight to its register pair
+// (r4..r7) like RPCS3, bypassing the queue. Only SYS_PPU_QUEUE is modeled
+// meaningfully; SPU queues may be created and receive events, but have no wait.
+struct KernelEventQueue
+{
+	u32 id = 0;            // LV2 object id handed out by the kernel
+	bool alive = false;    // false after sys_event_queue_destroy
+	u32 protocol = kSyncProtocolFifo;
+	u32 type = kEventQueuePpu;
+	u32 size = 0;          // capacity (events beyond this -> EBUSY on send)
+	u64 name = 0;
+	std::vector<KernelEvent> events; // pending events (FIFO)
+	std::vector<u32> waiters;        // blocked sys_event_queue_receive callers
+};
+
+// LV2 event port (sys_event_port_*, ids 134-138), kernel side. A port forwards
+// sys_event_port_send calls to its connected queue; `queue_id` is 0 while
+// unconnected (destroying a connected port is EISCONN).
+struct KernelEventPort
+{
+	u32 id = 0;
+	bool alive = false;
+	s32 type = kEventPortLocal;
+	u64 name = 0;
+	u32 queue_id = 0;      // connected queue id (0 = unconnected)
+};
+
 // Summary of a kernel-driven PPU run (wraps ppu::PpuRunResult).
 struct KernelRunResult
 {
@@ -240,7 +298,8 @@ const SyscallEntry* syscall_lookup(u32 id);
 // virtual PPU threads: strict priority picks (lower = higher priority), FIFO
 // rotation among equal priorities, bounded per-thread quanta, and blocking
 // joins; slice C adds LV2 mutex/cond wait queues; slice D adds semaphores;
-// slice E adds read/write locks. No host threads are used.
+// slice E adds read/write locks; slice F adds event queues and ports. No host
+// threads are used.
 class PpuKernel
 {
 public:
@@ -276,6 +335,10 @@ public:
 	const KernelSem& sema_at(std::size_t i) const;
 	std::size_t rwlock_count() const;
 	const KernelRwlock& rwlock_at(std::size_t i) const;
+	std::size_t event_queue_count() const;
+	const KernelEventQueue& event_queue_at(std::size_t i) const;
+	std::size_t event_port_count() const;
+	const KernelEventPort& event_port_at(std::size_t i) const;
 
 	// Process state backing sys_process_getpid / sys_process_exit.
 	u32 pid() const;
@@ -325,11 +388,24 @@ private:
 	DispatchResult handle_rwlock_trywlock(ppu::PpuState& s);
 	DispatchResult handle_rwlock_wunlock(ppu::PpuState& s);
 
+	DispatchResult handle_event_queue_create(ppu::PpuState& s);
+	DispatchResult handle_event_queue_destroy(ppu::PpuState& s);
+	DispatchResult handle_event_queue_receive(ppu::PpuState& s);
+	DispatchResult handle_event_queue_tryreceive(ppu::PpuState& s);
+	DispatchResult handle_event_queue_drain(ppu::PpuState& s);
+	DispatchResult handle_event_port_create(ppu::PpuState& s);
+	DispatchResult handle_event_port_destroy(ppu::PpuState& s);
+	DispatchResult handle_event_port_connect_local(ppu::PpuState& s);
+	DispatchResult handle_event_port_disconnect(ppu::PpuState& s);
+	DispatchResult handle_event_port_send(ppu::PpuState& s);
+
 	s32 find_thread(u32 id) const;   // index into `threads_`, or -1
 	s32 find_mutex(u32 id) const;    // index into `mutexes_`, or -1
 	s32 find_cond(u32 id) const;     // index into `conds_`, or -1
 	s32 find_sem(u32 id) const;      // index into `semaphores_`, or -1
 	s32 find_rwlock(u32 id) const;   // index into `rwlocks_`, or -1
+	s32 find_event_queue(u32 id) const; // index into `event_queues_`, or -1
+	s32 find_event_port(u32 id) const;  // index into `event_ports_`, or -1
 	void complete_joins(u32 exited_idx); // resume joiners of an exited thread
 	u32 pick_next_ready();           // min priority, FIFO within a priority
 	void rotate_current();           // running thread to the back of ready_
@@ -359,6 +435,8 @@ private:
 	std::vector<KernelCond> conds_;
 	std::vector<KernelSem> semaphores_;
 	std::vector<KernelRwlock> rwlocks_;
+	std::vector<KernelEventQueue> event_queues_;
+	std::vector<KernelEventPort> event_ports_;
 	u32 next_sync_id_ = 1;                // object id for the next sync object
 };
 

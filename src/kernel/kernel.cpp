@@ -87,6 +87,17 @@ u32 read_be_u32(ppu::PpuState& s, u32 ea)
 	return (u32{p[0]} << 24) | (u32{p[1]} << 16) | (u32{p[2]} << 8) | u32{p[3]};
 }
 
+u64 read_be_u64(ppu::PpuState& s, u32 ea)
+{
+	const u8* p = s.mem.cptr(ea);
+	u64 v = 0;
+	for (u32 i = 0; i < 8; i++)
+	{
+		v = (v << 8) | u64{p[i]};
+	}
+	return v;
+}
+
 // ---- syscall handlers (LV2 semantics; return value in gpr[3]) -------------
 
 DispatchResult syscall_process_getpid(PpuKernel& k, ppu::PpuState& s)
@@ -211,8 +222,16 @@ const SyscallEntry kSyscallTable[] = {
 	{125, "sys_rwlock_wlock", 2, true, "takes an exclusive write lock, blocking if busy"},
 	{126, "sys_rwlock_trywlock", 1, true, "takes an exclusive write lock without blocking"},
 	{127, "sys_rwlock_wunlock", 1, true, "releases an exclusive write lock"},
-	{128, "sys_event_queue_create", 5, false, "creates an event queue"},
-	{134, "sys_event_port_create", 4, false, "creates an event port"},
+	{128, "sys_event_queue_create", 4, true, "creates an event queue"},
+	{129, "sys_event_queue_destroy", 2, true, "destroys an event queue"},
+	{130, "sys_event_queue_receive", 3, true, "receives one event, blocking if empty"},
+	{131, "sys_event_queue_tryreceive", 4, true, "receives up to N queued events"},
+	{133, "sys_event_queue_drain", 1, true, "discards all queued events"},
+	{134, "sys_event_port_create", 3, true, "creates an event port"},
+	{135, "sys_event_port_destroy", 1, true, "destroys an event port"},
+	{136, "sys_event_port_connect_local", 2, true, "connects a local port to a queue"},
+	{137, "sys_event_port_disconnect", 1, true, "disconnects an event port"},
+	{138, "sys_event_port_send", 4, true, "sends an event through a port"},
 	{141, "sys_timer_usleep", 1, false, "sleeps for microseconds"},
 	{142, "sys_timer_sleep", 1, false, "sleeps for seconds"},
 	{145, "sys_time_get_current_time", 2, true, "writes sec/nsec since the Cell epoch"},
@@ -343,6 +362,16 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysRwlockWlock:              return {true, handle_rwlock_wlock(state)};
 	case kSysRwlockTrywlock:           return {true, handle_rwlock_trywlock(state)};
 	case kSysRwlockWunlock:            return {true, handle_rwlock_wunlock(state)};
+	case kSysEventQueueCreate:         return {true, handle_event_queue_create(state)};
+	case kSysEventQueueDestroy:        return {true, handle_event_queue_destroy(state)};
+	case kSysEventQueueReceive:        return {true, handle_event_queue_receive(state)};
+	case kSysEventQueueTryreceive:     return {true, handle_event_queue_tryreceive(state)};
+	case kSysEventQueueDrain:          return {true, handle_event_queue_drain(state)};
+	case kSysEventPortCreate:          return {true, handle_event_port_create(state)};
+	case kSysEventPortDestroy:         return {true, handle_event_port_destroy(state)};
+	case kSysEventPortConnectLocal:    return {true, handle_event_port_connect_local(state)};
+	case kSysEventPortDisconnect:      return {true, handle_event_port_disconnect(state)};
+	case kSysEventPortSend:            return {true, handle_event_port_send(state)};
 	case kSysTimeGetCurrentTime:       return {true, syscall_time_get_current_time(*this, state)};
 	case kSysTimeGetTimebaseFrequency: return {true, syscall_time_get_timebase_frequency(*this, state)};
 	case kSysTtyRead:                  return {true, syscall_tty_read(*this, state)};
@@ -406,6 +435,30 @@ s32 PpuKernel::find_rwlock(u32 id) const
 	for (std::size_t i = 0; i < rwlocks_.size(); i++)
 	{
 		if (rwlocks_[i].alive && rwlocks_[i].id == id)
+		{
+			return static_cast<s32>(i);
+		}
+	}
+	return -1;
+}
+
+s32 PpuKernel::find_event_queue(u32 id) const
+{
+	for (std::size_t i = 0; i < event_queues_.size(); i++)
+	{
+		if (event_queues_[i].alive && event_queues_[i].id == id)
+		{
+			return static_cast<s32>(i);
+		}
+	}
+	return -1;
+}
+
+s32 PpuKernel::find_event_port(u32 id) const
+{
+	for (std::size_t i = 0; i < event_ports_.size(); i++)
+	{
+		if (event_ports_[i].alive && event_ports_[i].id == id)
 		{
 			return static_cast<s32>(i);
 		}
@@ -1355,6 +1408,337 @@ DispatchResult PpuKernel::handle_rwlock_wunlock(ppu::PpuState& s)
 	return DispatchResult::Continue;
 }
 
+// ---- event subsystem (slice F: event queues + event ports) ----------------
+
+DispatchResult PpuKernel::handle_event_queue_create(ppu::PpuState& s)
+{
+	// sys_event_queue_create(u32* equeue_id, sys_event_queue_attribute_t* attr,
+	//                        u64 ipc_key, s32 size)
+	const u32 id_ptr = static_cast<u32>(s.gpr[3]);
+	const u32 attr_ptr = static_cast<u32>(s.gpr[4]);
+	const s32 size = static_cast<s32>(s.gpr[6]);
+	if (id_ptr == 0 || attr_ptr == 0 || !s.mem.valid(id_ptr, 4) || !s.mem.valid(attr_ptr, 16))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	if (size <= 0 || size > 127)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+
+	const u32 protocol = read_be_u32(s, attr_ptr);     // +0
+	const u32 type = read_be_u32(s, attr_ptr + 4);     // +4
+	if (protocol != kSyncProtocolFifo && protocol != kSyncProtocolPriority)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	if (type != kEventQueuePpu && type != kEventQueueSpu)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+
+	KernelEventQueue q;
+	q.alive = true;
+	q.id = next_sync_id_++;
+	q.protocol = protocol;
+	q.type = type;
+	q.size = static_cast<u32>(size);
+	q.name = read_be_u64(s, attr_ptr + 8); // name_u64
+
+	// Out-param, then grow (push_back may reallocate `event_queues_`).
+	write_be_u32(s, id_ptr, q.id);
+	s.gpr[3] = kCellOk;
+	event_queues_.push_back(std::move(q));
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_event_queue_destroy(ppu::PpuState& s)
+{
+	// sys_event_queue_destroy(id, mode): mode 0 is EBUSY while receivers wait;
+	// FORCE (1) wakes every waiter with CELL_ECANCELED, then destroys.
+	const s32 mode = static_cast<s32>(s.gpr[4]);
+	if (mode != 0 && mode != kEventQueueDestroyForce)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	const s32 i = find_event_queue(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelEventQueue& q = event_queues_[static_cast<std::size_t>(i)];
+	if (mode == 0 && !q.waiters.empty())
+	{
+		s.gpr[3] = kCellEbusy;
+		return DispatchResult::Continue;
+	}
+
+	while (!q.waiters.empty())
+	{
+		const u32 w = q.waiters.front();
+		q.waiters.erase(q.waiters.begin());
+		wake_thread(w);
+		threads_[w].ctx.gpr[3] = kCellEcanceled; // deliver the cancel status
+	}
+	q.events.clear();
+	q.alive = false;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_event_queue_receive(ppu::PpuState& s)
+{
+	// sys_event_queue_receive(id, dummy_event, timeout): the event payload is
+	// delivered in r4..r7 (source, data1, data2, data3), not through the
+	// dummy_event pointer, mirroring RPCS3/hardware. Blocks when empty; the
+	// timeout is accepted but not honored (no RTC driver yet).
+	const s32 i = find_event_queue(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelEventQueue& q = event_queues_[static_cast<std::size_t>(i)];
+	if (q.type != kEventQueuePpu)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	if (!q.events.empty())
+	{
+		const KernelEvent e = q.events.front();
+		q.events.erase(q.events.begin());
+		s.gpr[4] = e.source;
+		s.gpr[5] = e.data1;
+		s.gpr[6] = e.data2;
+		s.gpr[7] = e.data3;
+		s.gpr[3] = kCellOk;
+		return DispatchResult::Continue;
+	}
+	if (threads_.empty())
+	{
+		// No scheduler table to park the caller in (bare dispatch).
+		s.gpr[3] = kCellEbusy;
+		return DispatchResult::Continue;
+	}
+	q.waiters.push_back(current_);
+	return DispatchResult::Blocked;
+}
+
+DispatchResult PpuKernel::handle_event_queue_tryreceive(ppu::PpuState& s)
+{
+	// sys_event_queue_tryreceive(id, sys_event_t* array, s32 size, u32* number):
+	// copies up to `size` queued events (32 bytes each) and writes the count.
+	const u32 array_ptr = static_cast<u32>(s.gpr[4]);
+	const s32 size = static_cast<s32>(s.gpr[5]);
+	const u32 number_ptr = static_cast<u32>(s.gpr[6]);
+	if (number_ptr == 0 || !s.mem.valid(number_ptr, 4))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	if (size < 0)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	const s32 i = find_event_queue(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelEventQueue& q = event_queues_[static_cast<std::size_t>(i)];
+	if (q.type != kEventQueuePpu)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+
+	const u32 count = std::min<u32>(static_cast<u32>(size), static_cast<u32>(q.events.size()));
+	if (count != 0 && (array_ptr == 0 || !s.mem.valid(array_ptr, count * 32u)))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+
+	for (u32 n = 0; n < count; n++)
+	{
+		const KernelEvent e = q.events.front();
+		q.events.erase(q.events.begin());
+		const u32 at = array_ptr + n * 32u;
+		write_be_u64(s, at, e.source);
+		write_be_u64(s, at + 8, e.data1);
+		write_be_u64(s, at + 16, e.data2);
+		write_be_u64(s, at + 24, e.data3);
+	}
+	write_be_u32(s, number_ptr, count);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_event_queue_drain(ppu::PpuState& s)
+{
+	const s32 i = find_event_queue(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	event_queues_[static_cast<std::size_t>(i)].events.clear();
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_event_port_create(ppu::PpuState& s)
+{
+	// sys_event_port_create(u32* eport_id, s32 port_type, u64 name)
+	const u32 id_ptr = static_cast<u32>(s.gpr[3]);
+	const s32 type = static_cast<s32>(s.gpr[4]);
+	if (id_ptr == 0 || !s.mem.valid(id_ptr, 4))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	if (type != kEventPortLocal && type != kEventPortIpc)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+
+	KernelEventPort p;
+	p.alive = true;
+	p.id = next_sync_id_++;
+	p.type = type;
+	p.name = s.gpr[5];
+
+	// Out-param, then grow (push_back may reallocate `event_ports_`).
+	write_be_u32(s, id_ptr, p.id);
+	s.gpr[3] = kCellOk;
+	event_ports_.push_back(std::move(p));
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_event_port_destroy(ppu::PpuState& s)
+{
+	const s32 i = find_event_port(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelEventPort& p = event_ports_[static_cast<std::size_t>(i)];
+	if (p.queue_id != 0)
+	{
+		s.gpr[3] = kCellEisconn; // must disconnect before destroying
+		return DispatchResult::Continue;
+	}
+	p.alive = false;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_event_port_connect_local(ppu::PpuState& s)
+{
+	// sys_event_port_connect_local(eport_id, equeue_id)
+	const s32 pi = find_event_port(static_cast<u32>(s.gpr[3]));
+	const s32 qi = find_event_queue(static_cast<u32>(s.gpr[4]));
+	if (pi < 0 || qi < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelEventPort& p = event_ports_[static_cast<std::size_t>(pi)];
+	if (p.type != kEventPortLocal)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	if (p.queue_id != 0)
+	{
+		s.gpr[3] = kCellEisconn;
+		return DispatchResult::Continue;
+	}
+	p.queue_id = event_queues_[static_cast<std::size_t>(qi)].id;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_event_port_disconnect(ppu::PpuState& s)
+{
+	const s32 i = find_event_port(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelEventPort& p = event_ports_[static_cast<std::size_t>(i)];
+	if (p.queue_id == 0)
+	{
+		s.gpr[3] = kCellEnotconn;
+		return DispatchResult::Continue;
+	}
+	p.queue_id = 0;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_event_port_send(ppu::PpuState& s)
+{
+	// sys_event_port_send(eport_id, data1, data2, data3): forwards to the
+	// connected queue. If a receiver waits, the event goes straight to its
+	// r4..r7; otherwise it is queued, or EBUSY once the queue is full.
+	const s32 i = find_event_port(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelEventPort& p = event_ports_[static_cast<std::size_t>(i)];
+	if (p.queue_id == 0)
+	{
+		s.gpr[3] = kCellEnotconn;
+		return DispatchResult::Continue;
+	}
+	const s32 qi = find_event_queue(p.queue_id);
+	if (qi < 0)
+	{
+		s.gpr[3] = kCellEnotconn; // queue vanished under the port
+		return DispatchResult::Continue;
+	}
+	KernelEventQueue& q = event_queues_[static_cast<std::size_t>(qi)];
+
+	const u64 source = p.name != 0 ? p.name : ((u64{pid_} << 32) | u64{p.id});
+	const KernelEvent e{source, s.gpr[4], s.gpr[5], s.gpr[6]};
+
+	if (!q.waiters.empty())
+	{
+		const u32 w = q.waiters.front();
+		q.waiters.erase(q.waiters.begin());
+		threads_[w].ctx.gpr[4] = e.source;
+		threads_[w].ctx.gpr[5] = e.data1;
+		threads_[w].ctx.gpr[6] = e.data2;
+		threads_[w].ctx.gpr[7] = e.data3;
+		wake_thread(w);
+		s.gpr[3] = kCellOk;
+		return DispatchResult::Continue;
+	}
+	if (q.events.size() >= q.size)
+	{
+		s.gpr[3] = kCellEbusy;
+		return DispatchResult::Continue;
+	}
+	q.events.push_back(e);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
 KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 {
 	KernelRunResult total;
@@ -1369,6 +1753,8 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 	conds_.clear();
 	semaphores_.clear();
 	rwlocks_.clear();
+	event_queues_.clear();
+	event_ports_.clear();
 	next_sync_id_ = 1;
 
 	PpuVirtualThread primary{state.mem};
@@ -1556,6 +1942,26 @@ std::size_t PpuKernel::rwlock_count() const
 const KernelRwlock& PpuKernel::rwlock_at(std::size_t i) const
 {
 	return rwlocks_.at(i);
+}
+
+std::size_t PpuKernel::event_queue_count() const
+{
+	return event_queues_.size();
+}
+
+const KernelEventQueue& PpuKernel::event_queue_at(std::size_t i) const
+{
+	return event_queues_.at(i);
+}
+
+std::size_t PpuKernel::event_port_count() const
+{
+	return event_ports_.size();
+}
+
+const KernelEventPort& PpuKernel::event_port_at(std::size_t i) const
+{
+	return event_ports_.at(i);
 }
 
 void PpuKernel::set_clock(NowFn fn)
