@@ -32,6 +32,11 @@ enum SyscallId : u32
 	kSysPpuThreadYield            = 43,
 	kSysPpuThreadJoin             = 44,
 	kSysPpuThreadDetach           = 45,
+	kSysEventFlagCreate           = 82,
+	kSysEventFlagDestroy          = 83,
+	kSysEventFlagWait             = 85,
+	kSysEventFlagTrywait          = 86,
+	kSysEventFlagSet              = 87,
 	kSysSemaphoreCreate           = 90,
 	kSysSemaphoreDestroy          = 91,
 	kSysSemaphoreWait             = 92,
@@ -47,7 +52,8 @@ enum SyscallId : u32
 	kSysCondWait                  = 107,
 	kSysCondSignal                = 108,
 	kSysCondSignalAll             = 109,
-	kSysCondSignalTo              = 110,
+	kSysCondSignalTo             = 110,
+	kSysEventFlagClear           = 118,
 	kSysRwlockCreate              = 120,
 	kSysRwlockDestroy             = 121,
 	kSysRwlockRlock               = 122,
@@ -60,12 +66,14 @@ enum SyscallId : u32
 	kSysEventQueueDestroy         = 129,
 	kSysEventQueueReceive         = 130,
 	kSysEventQueueTryreceive      = 131,
+	kSysEventFlagCancel           = 132,
 	kSysEventQueueDrain           = 133,
 	kSysEventPortCreate           = 134,
 	kSysEventPortDestroy          = 135,
 	kSysEventPortConnectLocal     = 136,
 	kSysEventPortDisconnect       = 137,
 	kSysEventPortSend             = 138,
+	kSysEventFlagGet              = 139,
 	kSysTimeGetCurrentTime        = 145,
 	kSysTimeGetTimebaseFrequency  = 147,
 	kSysTtyRead                   = 402,
@@ -103,6 +111,14 @@ constexpr u32 kEventQueueSpu           = 2; // SYS_SPU_QUEUE
 constexpr s32 kEventQueueDestroyForce  = 1; // SYS_EVENT_QUEUE_DESTROY_FORCE
 constexpr s32 kEventPortLocal          = 1; // SYS_EVENT_PORT_LOCAL
 constexpr s32 kEventPortIpc            = 3; // SYS_EVENT_PORT_IPC
+
+// sys_event_flag_attribute_t / wait mode values (RPCS3 `sys_event_flag.h`).
+constexpr u32 kSyncWaiterSingle      = 0x10000; // SYS_SYNC_WAITER_SINGLE
+constexpr u32 kSyncWaiterMultiple    = 0x20000; // SYS_SYNC_WAITER_MULTIPLE
+constexpr u32 kEventFlagWaitAnd      = 0x01;    // SYS_EVENT_FLAG_WAIT_AND
+constexpr u32 kEventFlagWaitOr       = 0x02;    // SYS_EVENT_FLAG_WAIT_OR
+constexpr u32 kEventFlagWaitClear    = 0x10;    // SYS_EVENT_FLAG_WAIT_CLEAR
+constexpr u32 kEventFlagWaitClearAll = 0x20;    // SYS_EVENT_FLAG_WAIT_CLEAR_ALL
 
 // sys_ppu_thread_create parameters (PS3HEN `lv2/include/lv2/sys_ppu_thread.h`).
 constexpr u32 kThreadJoinable        = 0x10000000; // flag: created thread is joinable
@@ -271,6 +287,29 @@ struct KernelEventPort
 	u32 queue_id = 0;      // connected queue id (0 = unconnected)
 };
 
+// A thread parked in sys_event_flag_wait: its thread index plus the guest
+// result pointer that receives the pattern when it is woken.
+struct EventFlagWaiter
+{
+	u32 thread = 0;        // `threads_` index
+	u32 result_ea = 0;     // guest u64 receiving the pattern (0 = none)
+};
+
+// LV2 event flag (sys_event_flag_*, ids 82/83/85/86/87/118/132/139), kernel
+// side. `pattern` is a 64-bit bit set; waiters test it with AND/OR and may
+// consume bits (WAIT_CLEAR / CLEAR_ALL). Protocol/type validation mirrors
+// RPCS3, but signalling always wakes waiters in FIFO order.
+struct KernelEventFlag
+{
+	u32 id = 0;
+	bool alive = false;
+	u32 protocol = kSyncProtocolFifo;
+	s32 type = static_cast<s32>(kSyncWaiterSingle);
+	u64 name = 0;
+	u64 pattern = 0;
+	std::vector<EventFlagWaiter> waiters; // blocked sys_event_flag_wait (FIFO)
+};
+
 // Summary of a kernel-driven PPU run (wraps ppu::PpuRunResult).
 struct KernelRunResult
 {
@@ -298,8 +337,8 @@ const SyscallEntry* syscall_lookup(u32 id);
 // virtual PPU threads: strict priority picks (lower = higher priority), FIFO
 // rotation among equal priorities, bounded per-thread quanta, and blocking
 // joins; slice C adds LV2 mutex/cond wait queues; slice D adds semaphores;
-// slice E adds read/write locks; slice F adds event queues and ports. No host
-// threads are used.
+// slice E adds read/write locks; slice F adds event queues and ports; slice G
+// adds event flags. No host threads are used.
 class PpuKernel
 {
 public:
@@ -339,6 +378,8 @@ public:
 	const KernelEventQueue& event_queue_at(std::size_t i) const;
 	std::size_t event_port_count() const;
 	const KernelEventPort& event_port_at(std::size_t i) const;
+	std::size_t event_flag_count() const;
+	const KernelEventFlag& event_flag_at(std::size_t i) const;
 
 	// Process state backing sys_process_getpid / sys_process_exit.
 	u32 pid() const;
@@ -399,6 +440,15 @@ private:
 	DispatchResult handle_event_port_disconnect(ppu::PpuState& s);
 	DispatchResult handle_event_port_send(ppu::PpuState& s);
 
+	DispatchResult handle_event_flag_create(ppu::PpuState& s);
+	DispatchResult handle_event_flag_destroy(ppu::PpuState& s);
+	DispatchResult handle_event_flag_wait(ppu::PpuState& s);
+	DispatchResult handle_event_flag_trywait(ppu::PpuState& s);
+	DispatchResult handle_event_flag_set(ppu::PpuState& s);
+	DispatchResult handle_event_flag_clear(ppu::PpuState& s);
+	DispatchResult handle_event_flag_cancel(ppu::PpuState& s);
+	DispatchResult handle_event_flag_get(ppu::PpuState& s);
+
 	s32 find_thread(u32 id) const;   // index into `threads_`, or -1
 	s32 find_mutex(u32 id) const;    // index into `mutexes_`, or -1
 	s32 find_cond(u32 id) const;     // index into `conds_`, or -1
@@ -406,6 +456,7 @@ private:
 	s32 find_rwlock(u32 id) const;   // index into `rwlocks_`, or -1
 	s32 find_event_queue(u32 id) const; // index into `event_queues_`, or -1
 	s32 find_event_port(u32 id) const;  // index into `event_ports_`, or -1
+	s32 find_event_flag(u32 id) const;  // index into `event_flags_`, or -1
 	void complete_joins(u32 exited_idx); // resume joiners of an exited thread
 	u32 pick_next_ready();           // min priority, FIFO within a priority
 	void rotate_current();           // running thread to the back of ready_
@@ -437,6 +488,7 @@ private:
 	std::vector<KernelRwlock> rwlocks_;
 	std::vector<KernelEventQueue> event_queues_;
 	std::vector<KernelEventPort> event_ports_;
+	std::vector<KernelEventFlag> event_flags_;
 	u32 next_sync_id_ = 1;                // object id for the next sync object
 };
 

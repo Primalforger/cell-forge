@@ -98,6 +98,53 @@ u64 read_be_u64(ppu::PpuState& s, u32 ea)
 	return v;
 }
 
+// sys_event_flag_wait/trywait mode validation (RPCS3 `lv2_event_flag::check_mode`).
+bool event_flag_mode_ok(u32 mode)
+{
+	switch (mode & 0xfu)
+	{
+	case kEventFlagWaitAnd:
+	case kEventFlagWaitOr:
+		break;
+	default:
+		return false;
+	}
+	switch (mode & ~0xfu)
+	{
+	case 0:
+	case kEventFlagWaitClear:
+	case kEventFlagWaitClearAll:
+		break;
+	default:
+		return false;
+	}
+	return true;
+}
+
+// Tests `bitptn` against `pattern` for the given mode; on a match, applies the
+// CLEAR/CLEAR_ALL side effect and reports the pre-clear pattern via `result`.
+bool event_flag_check_pattern(u64& pattern, u64 bitptn, u32 mode, u64& result)
+{
+	result = pattern;
+	const u32 op = mode & 0xfu;
+	const bool matched = op == kEventFlagWaitAnd ? (pattern & bitptn) == bitptn
+	                                             : (pattern & bitptn) != 0;
+	if (!matched)
+	{
+		return false;
+	}
+	const u32 clr = mode & ~0xfu;
+	if (clr == kEventFlagWaitClear)
+	{
+		pattern &= ~bitptn;
+	}
+	else if (clr == kEventFlagWaitClearAll)
+	{
+		pattern = 0;
+	}
+	return true;
+}
+
 // ---- syscall handlers (LV2 semantics; return value in gpr[3]) -------------
 
 DispatchResult syscall_process_getpid(PpuKernel& k, ppu::PpuState& s)
@@ -197,7 +244,11 @@ const SyscallEntry kSyscallTable[] = {
 	{48, "sys_ppu_thread_get_priority", 2, false, "queries thread priority"},
 	{49, "sys_ppu_thread_get_stack_information", 2, false, "queries thread stack info"},
 	{70, "sys_timer_create", 3, false, "creates a timer object"},
-	{82, "sys_event_flag_create", 5, false, "creates an event flag"},
+	{82, "sys_event_flag_create", 3, true, "creates an event flag"},
+	{83, "sys_event_flag_destroy", 1, true, "destroys an event flag"},
+	{85, "sys_event_flag_wait", 5, true, "waits for a pattern, blocking if unmet"},
+	{86, "sys_event_flag_trywait", 4, true, "tests a pattern without blocking"},
+	{87, "sys_event_flag_set", 2, true, "sets pattern bits and wakes waiters"},
 	{90, "sys_semaphore_create", 4, true, "creates a semaphore"},
 	{91, "sys_semaphore_destroy", 1, true, "destroys a semaphore"},
 	{92, "sys_semaphore_wait", 2, true, "waits for a token, blocking if none"},
@@ -214,6 +265,7 @@ const SyscallEntry kSyscallTable[] = {
 	{108, "sys_cond_signal", 1, true, "wakes one waiting thread"},
 	{109, "sys_cond_signal_all", 1, true, "wakes all waiting threads"},
 	{110, "sys_cond_signal_to", 2, true, "wakes one specific waiting thread"},
+	{118, "sys_event_flag_clear", 2, true, "clears event flag pattern bits"},
 	{120, "sys_rwlock_create", 2, true, "creates a read-write lock"},
 	{121, "sys_rwlock_destroy", 1, true, "destroys a read-write lock"},
 	{122, "sys_rwlock_rlock", 2, true, "takes a shared read lock, blocking if exclusive"},
@@ -226,12 +278,14 @@ const SyscallEntry kSyscallTable[] = {
 	{129, "sys_event_queue_destroy", 2, true, "destroys an event queue"},
 	{130, "sys_event_queue_receive", 3, true, "receives one event, blocking if empty"},
 	{131, "sys_event_queue_tryreceive", 4, true, "receives up to N queued events"},
+	{132, "sys_event_flag_cancel", 2, true, "cancels all event flag waiters"},
 	{133, "sys_event_queue_drain", 1, true, "discards all queued events"},
 	{134, "sys_event_port_create", 3, true, "creates an event port"},
 	{135, "sys_event_port_destroy", 1, true, "destroys an event port"},
 	{136, "sys_event_port_connect_local", 2, true, "connects a local port to a queue"},
 	{137, "sys_event_port_disconnect", 1, true, "disconnects an event port"},
 	{138, "sys_event_port_send", 4, true, "sends an event through a port"},
+	{139, "sys_event_flag_get", 2, true, "reads the current event flag pattern"},
 	{141, "sys_timer_usleep", 1, false, "sleeps for microseconds"},
 	{142, "sys_timer_sleep", 1, false, "sleeps for seconds"},
 	{145, "sys_time_get_current_time", 2, true, "writes sec/nsec since the Cell epoch"},
@@ -324,7 +378,8 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	     id == kSysMutexUnlock || id == kSysCondWait ||
 	     id == kSysSemaphoreWait ||
 	     id == kSysRwlockRlock || id == kSysRwlockTrywlock ||
-	     id == kSysRwlockWlock || id == kSysRwlockWunlock))
+	     id == kSysRwlockWlock || id == kSysRwlockWunlock ||
+	     id == kSysEventFlagWait))
 	{
 		return {};
 	}
@@ -372,6 +427,14 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysEventPortConnectLocal:    return {true, handle_event_port_connect_local(state)};
 	case kSysEventPortDisconnect:      return {true, handle_event_port_disconnect(state)};
 	case kSysEventPortSend:            return {true, handle_event_port_send(state)};
+	case kSysEventFlagCreate:          return {true, handle_event_flag_create(state)};
+	case kSysEventFlagDestroy:         return {true, handle_event_flag_destroy(state)};
+	case kSysEventFlagWait:            return {true, handle_event_flag_wait(state)};
+	case kSysEventFlagTrywait:         return {true, handle_event_flag_trywait(state)};
+	case kSysEventFlagSet:             return {true, handle_event_flag_set(state)};
+	case kSysEventFlagClear:           return {true, handle_event_flag_clear(state)};
+	case kSysEventFlagCancel:          return {true, handle_event_flag_cancel(state)};
+	case kSysEventFlagGet:             return {true, handle_event_flag_get(state)};
 	case kSysTimeGetCurrentTime:       return {true, syscall_time_get_current_time(*this, state)};
 	case kSysTimeGetTimebaseFrequency: return {true, syscall_time_get_timebase_frequency(*this, state)};
 	case kSysTtyRead:                  return {true, syscall_tty_read(*this, state)};
@@ -459,6 +522,18 @@ s32 PpuKernel::find_event_port(u32 id) const
 	for (std::size_t i = 0; i < event_ports_.size(); i++)
 	{
 		if (event_ports_[i].alive && event_ports_[i].id == id)
+		{
+			return static_cast<s32>(i);
+		}
+	}
+	return -1;
+}
+
+s32 PpuKernel::find_event_flag(u32 id) const
+{
+	for (std::size_t i = 0; i < event_flags_.size(); i++)
+	{
+		if (event_flags_[i].alive && event_flags_[i].id == id)
 		{
 			return static_cast<s32>(i);
 		}
@@ -1739,6 +1814,281 @@ DispatchResult PpuKernel::handle_event_port_send(ppu::PpuState& s)
 	return DispatchResult::Continue;
 }
 
+// ---- event flags (slice G) -----------------------------------------------
+
+DispatchResult PpuKernel::handle_event_flag_create(ppu::PpuState& s)
+{
+	// sys_event_flag_create(u32* id, sys_event_flag_attribute_t* attr, u64 init)
+	const u32 id_ptr = static_cast<u32>(s.gpr[3]);
+	const u32 attr_ptr = static_cast<u32>(s.gpr[4]);
+	if (id_ptr == 0 || attr_ptr == 0 || !s.mem.valid(id_ptr, 4) || !s.mem.valid(attr_ptr, 32))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+
+	const u32 protocol = read_be_u32(s, attr_ptr);                   // +0
+	const s32 type = static_cast<s32>(read_be_u32(s, attr_ptr + 20)); // +20
+	if (protocol != kSyncProtocolFifo && protocol != kSyncProtocolPriority)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	if (static_cast<u32>(type) != kSyncWaiterSingle && static_cast<u32>(type) != kSyncWaiterMultiple)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+
+	KernelEventFlag f;
+	f.alive = true;
+	f.id = next_sync_id_++;
+	f.protocol = protocol;
+	f.type = type;
+	f.name = read_be_u64(s, attr_ptr + 24); // +24 (name_u64)
+	f.pattern = s.gpr[5];                   // init
+
+	// Out-param, then grow (push_back may reallocate `event_flags_`).
+	write_be_u32(s, id_ptr, f.id);
+	s.gpr[3] = kCellOk;
+	event_flags_.push_back(std::move(f));
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_event_flag_destroy(ppu::PpuState& s)
+{
+	const s32 i = find_event_flag(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelEventFlag& f = event_flags_[static_cast<std::size_t>(i)];
+	if (!f.waiters.empty())
+	{
+		s.gpr[3] = kCellEbusy; // waiters must be released first
+		return DispatchResult::Continue;
+	}
+	f.alive = false;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_event_flag_wait(ppu::PpuState& s)
+{
+	// sys_event_flag_wait(id, bitptn, mode, u64* result, timeout): if the
+	// pattern already satisfies the wait it returns immediately; otherwise the
+	// caller parks in `waiters` (FIFO). The timeout is accepted but not honored.
+	const u32 mode = static_cast<u32>(s.gpr[5]);
+	const u32 result_ea = static_cast<u32>(s.gpr[6]);
+	if (!event_flag_mode_ok(mode))
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	const s32 i = find_event_flag(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	if (result_ea != 0 && !s.mem.valid(result_ea, 8))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+
+	KernelEventFlag& f = event_flags_[static_cast<std::size_t>(i)];
+	u64 result = 0;
+	if (event_flag_check_pattern(f.pattern, s.gpr[4], mode, result))
+	{
+		if (result_ea != 0)
+		{
+			write_be_u64(s, result_ea, result);
+		}
+		s.gpr[3] = kCellOk;
+		return DispatchResult::Continue;
+	}
+	if (f.type == static_cast<s32>(kSyncWaiterSingle) && !f.waiters.empty())
+	{
+		s.gpr[3] = kCellEperm; // single-waiter flag already has a waiter
+		return DispatchResult::Continue;
+	}
+	f.waiters.push_back(EventFlagWaiter{current_, result_ea});
+	return DispatchResult::Blocked;
+}
+
+DispatchResult PpuKernel::handle_event_flag_trywait(ppu::PpuState& s)
+{
+	// sys_event_flag_trywait(id, bitptn, mode, u64* result)
+	const u32 mode = static_cast<u32>(s.gpr[5]);
+	const u32 result_ea = static_cast<u32>(s.gpr[6]);
+	if (!event_flag_mode_ok(mode))
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	const s32 i = find_event_flag(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	if (result_ea != 0 && !s.mem.valid(result_ea, 8))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+
+	KernelEventFlag& f = event_flags_[static_cast<std::size_t>(i)];
+	u64 result = 0;
+	if (event_flag_check_pattern(f.pattern, s.gpr[4], mode, result))
+	{
+		if (result_ea != 0)
+		{
+			write_be_u64(s, result_ea, result);
+		}
+		s.gpr[3] = kCellOk;
+		return DispatchResult::Continue;
+	}
+	if (result_ea != 0)
+	{
+		write_be_u64(s, result_ea, 0); // RPCS3 stores 0 on failure
+	}
+	s.gpr[3] = kCellEbusy;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_event_flag_set(ppu::PpuState& s)
+{
+	// sys_event_flag_set(id, bitptn): OR the bits in, then wake every waiter
+	// whose condition the evolving pattern satisfies (FIFO), applying their
+	// CLEAR/CLEAR_ALL side effects as we go.
+	const s32 i = find_event_flag(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelEventFlag& f = event_flags_[static_cast<std::size_t>(i)];
+	const u64 bitptn = s.gpr[4];
+	if ((f.pattern & bitptn) == bitptn)
+	{
+		s.gpr[3] = kCellOk; // already set, nothing to wake
+		return DispatchResult::Continue;
+	}
+	f.pattern |= bitptn;
+
+	std::vector<EventFlagWaiter> remaining;
+	remaining.reserve(f.waiters.size());
+	for (const EventFlagWaiter& w : f.waiters)
+	{
+		ppu::PpuState& wt = threads_[w.thread].ctx;
+		u64 result = 0;
+		if (event_flag_check_pattern(f.pattern, wt.gpr[4], static_cast<u32>(wt.gpr[5]), result))
+		{
+			if (w.result_ea != 0)
+			{
+				write_be_u64(s, w.result_ea, result);
+			}
+			wt.gpr[6] = result;
+			wake_thread(w.thread);
+		}
+		else
+		{
+			remaining.push_back(w);
+		}
+	}
+	f.waiters = std::move(remaining);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_event_flag_clear(ppu::PpuState& s)
+{
+	// sys_event_flag_clear(id, bitptn). NOTE: RPCS3 (subjectively incorrectly)
+	// masks the pattern with `pattern &= bitptn` rather than clearing the named
+	// bits (`pattern &= ~bitptn`). Mirrored verbatim for differential fidelity.
+	const s32 i = find_event_flag(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	event_flags_[static_cast<std::size_t>(i)].pattern &= s.gpr[4];
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_event_flag_cancel(ppu::PpuState& s)
+{
+	// sys_event_flag_cancel(id, u32* num): wake all waiters with CELL_ECANCELED
+	// and report how many were released.
+	const u32 num_ptr = static_cast<u32>(s.gpr[4]);
+	if (num_ptr != 0 && !s.mem.valid(num_ptr, 4))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	if (num_ptr != 0)
+	{
+		write_be_u32(s, num_ptr, 0);
+	}
+	const s32 i = find_event_flag(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+
+	KernelEventFlag& f = event_flags_[static_cast<std::size_t>(i)];
+	const u64 pattern = f.pattern;
+	u32 value = 0;
+	for (const EventFlagWaiter& w : f.waiters)
+	{
+		ppu::PpuState& wt = threads_[w.thread].ctx;
+		if (w.result_ea != 0)
+		{
+			write_be_u64(s, w.result_ea, pattern);
+		}
+		wt.gpr[6] = pattern;
+		wake_thread(w.thread);
+		wt.gpr[3] = kCellEcanceled; // wake_thread wrote CELL_OK
+		value++;
+	}
+	f.waiters.clear();
+	if (num_ptr != 0)
+	{
+		write_be_u32(s, num_ptr, value);
+	}
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_event_flag_get(ppu::PpuState& s)
+{
+	// sys_event_flag_get(id, u64* flags): copy the current pattern out.
+	const u32 flags_ptr = static_cast<u32>(s.gpr[4]);
+	const s32 i = find_event_flag(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		if (flags_ptr != 0 && s.mem.valid(flags_ptr, 8))
+		{
+			write_be_u64(s, flags_ptr, 0);
+		}
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	if (flags_ptr == 0 || !s.mem.valid(flags_ptr, 8))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	write_be_u64(s, flags_ptr, event_flags_[static_cast<std::size_t>(i)].pattern);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
 KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 {
 	KernelRunResult total;
@@ -1755,6 +2105,7 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 	rwlocks_.clear();
 	event_queues_.clear();
 	event_ports_.clear();
+	event_flags_.clear();
 	next_sync_id_ = 1;
 
 	PpuVirtualThread primary{state.mem};
@@ -1962,6 +2313,16 @@ std::size_t PpuKernel::event_port_count() const
 const KernelEventPort& PpuKernel::event_port_at(std::size_t i) const
 {
 	return event_ports_.at(i);
+}
+
+std::size_t PpuKernel::event_flag_count() const
+{
+	return event_flags_.size();
+}
+
+const KernelEventFlag& PpuKernel::event_flag_at(std::size_t i) const
+{
+	return event_flags_.at(i);
 }
 
 void PpuKernel::set_clock(NowFn fn)
