@@ -298,7 +298,7 @@ std::uint32_t link_status(PpuKernel& k, MemorySpace& mem, std::uint32_t from_ea,
 
 TEST(SyscallTable, FsSyscallsRegisteredAndImplemented)
 {
-	for (const u32 id : {801u, 802u, 803u, 804u, 805u, 806u, 807u, 808u, 809u, 810u, 811u, 812u, 813u, 814u, 818u, 831u, 832u})
+	for (const u32 id : {801u, 802u, 803u, 804u, 805u, 806u, 807u, 808u, 809u, 810u, 811u, 812u, 813u, 814u, 815u, 816u, 818u, 821u, 822u, 831u, 832u})
 	{
 		const SyscallEntry* e = syscall_lookup(id);
 		ASSERT_TRUE(e != nullptr) << "missing entry for id " << id;
@@ -332,8 +332,16 @@ TEST(SyscallTable, FsSyscallsRegisteredAndImplemented)
 	EXPECT_EQ(syscall_lookup(813)->nargs, 1);
 	EXPECT_EQ(syscall_lookup(814)->name, "sys_fs_unlink");
 	EXPECT_EQ(syscall_lookup(814)->nargs, 1);
+	EXPECT_EQ(syscall_lookup(815)->name, "sys_fs_utime");
+	EXPECT_EQ(syscall_lookup(815)->nargs, 2);
+	EXPECT_EQ(syscall_lookup(816)->name, "sys_fs_access");
+	EXPECT_EQ(syscall_lookup(816)->nargs, 2);
 	EXPECT_EQ(syscall_lookup(818)->name, "sys_fs_lseek");
 	EXPECT_EQ(syscall_lookup(818)->nargs, 4);
+	EXPECT_EQ(syscall_lookup(821)->name, "sys_fs_fget_block_size");
+	EXPECT_EQ(syscall_lookup(821)->nargs, 5);
+	EXPECT_EQ(syscall_lookup(822)->name, "sys_fs_get_block_size");
+	EXPECT_EQ(syscall_lookup(822)->nargs, 4);
 	EXPECT_EQ(syscall_lookup(831)->name, "sys_fs_truncate");
 	EXPECT_EQ(syscall_lookup(831)->nargs, 2);
 	EXPECT_EQ(syscall_lookup(832)->name, "sys_fs_ftruncate");
@@ -1651,4 +1659,215 @@ TEST(SyncRunFsMutate, RenameThenStat)
 	EXPECT_EQ(rdu64(mem.raw() + 0x2050), static_cast<std::uint64_t>(kCellOk));
 	EXPECT_EQ(stat_at(mem, 0x2100).size, 4u);
 	EXPECT_EQ(k.fs_file_count(), 1u);
+}
+
+// ---------------------------------------------------------------------------
+// Slice R: access, utime and block-size queries
+// ---------------------------------------------------------------------------
+
+TEST(DispatchFs, Access)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	putstr(mem, 0x1000, "anything");
+
+	// sys_fs_access is a pure no-op: even a null path returns CELL_OK.
+	{
+		PpuState c{mem};
+		c.gpr[3] = 0x1000;
+		c.gpr[4] = 0;
+		setup_syscall(c, kSysFsAccess);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		EXPECT_EQ(c.gpr[3], kCellOk);
+	}
+	{
+		PpuState c{mem};
+		c.gpr[3] = 0;
+		c.gpr[4] = 6; // W_OK
+		setup_syscall(c, kSysFsAccess);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		EXPECT_EQ(c.gpr[3], kCellOk);
+	}
+}
+
+TEST(DispatchFs, Utime)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	putstr(mem, 0x1000, "u.txt");
+	putstr(mem, 0x1020, "missing");
+	putstr(mem, 0x1040, "/");
+	putstr(mem, 0x1060, "dir");
+	putstr(mem, 0x1080, "file");
+	putstr(mem, 0x10a0, "file/y");
+
+	open_file(k, mem, 0x1000, kFsOCreat | kFsORdwr, 0x2000);
+	EXPECT_EQ(mkdir_status(k, mem, 0x1060), kCellOk);
+	open_file(k, mem, 0x1080, kFsOCreat | kFsORdwr, 0x2004);
+
+	auto utime = [&](std::uint32_t path_ea) {
+		PpuState c{mem};
+		c.gpr[3] = path_ea;
+		c.gpr[4] = 0x3000; // valid 16-byte CellFsUtimbuf (zeroed)
+		setup_syscall(c, kSysFsUtime);
+		EXPECT_TRUE(k.dispatch(c).handled);
+		return static_cast<std::uint32_t>(c.gpr[3]);
+	};
+
+	EXPECT_EQ(utime(0x1000), kCellOk);      // existing file
+	EXPECT_EQ(utime(0x1060), kCellOk);      // existing directory
+	EXPECT_EQ(utime(0x1020), kCellEnoent);
+	EXPECT_EQ(utime(0x1040), kCellEisdir);  // root
+	EXPECT_EQ(utime(0x10a0), kCellEnotdir); // parent "file" is a regular file
+
+	// Faults: null timep and a null path.
+	{
+		PpuState c{mem};
+		c.gpr[3] = 0x1000;
+		c.gpr[4] = 0;
+		setup_syscall(c, kSysFsUtime);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		EXPECT_EQ(c.gpr[3], kCellEfault);
+	}
+	{
+		PpuState c{mem};
+		c.gpr[3] = 0;
+		c.gpr[4] = 0x3000;
+		setup_syscall(c, kSysFsUtime);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		EXPECT_EQ(c.gpr[3], kCellEfault);
+	}
+}
+
+TEST(DispatchFs, GetBlockSize)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	putstr(mem, 0x1000, "b.txt");
+	putstr(mem, 0x1020, "dir");
+	putstr(mem, 0x1040, "/");
+	putstr(mem, 0x1060, "missing");
+
+	open_file(k, mem, 0x1000, kFsOCreat | kFsORdwr, 0x2000);
+
+	auto getbs = [&](std::uint32_t path_ea) {
+		PpuState c{mem};
+		c.gpr[3] = path_ea;
+		c.gpr[4] = 0x2100;
+		c.gpr[5] = 0x2108;
+		c.gpr[6] = 0x2110;
+		setup_syscall(c, kSysFsGetBlockSize);
+		EXPECT_TRUE(k.dispatch(c).handled);
+		return static_cast<std::uint32_t>(c.gpr[3]);
+	};
+
+	EXPECT_EQ(getbs(0x1000), kCellOk);
+	EXPECT_EQ(rdu64(mem.raw() + 0x2100), kFsSectorSize);
+	EXPECT_EQ(rdu64(mem.raw() + 0x2108), kFsBlockSize);
+	EXPECT_EQ(rdu64(mem.raw() + 0x2110), kFsSectorSize);
+
+	EXPECT_EQ(mkdir_status(k, mem, 0x1020), kCellOk);
+	EXPECT_EQ(getbs(0x1020), kCellEisdir);
+	EXPECT_EQ(getbs(0x1040), kCellEisdir);
+	EXPECT_EQ(getbs(0x1060), kCellEnoent);
+
+	{
+		PpuState c{mem};
+		c.gpr[3] = 0x1000;
+		c.gpr[4] = 0;
+		c.gpr[5] = 0x2108;
+		c.gpr[6] = 0x2110;
+		setup_syscall(c, kSysFsGetBlockSize);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		EXPECT_EQ(c.gpr[3], kCellEfault);
+	}
+}
+
+TEST(DispatchFs, FgetBlockSize)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	putstr(mem, 0x1000, "b.txt");
+	putstr(mem, 0x1020, "dir");
+	putstr(mem, 0x1040, "dir/x");
+
+	const std::int32_t flags = kFsOCreat | kFsORdwr;
+	const std::uint32_t fd = open_file(k, mem, 0x1000, flags, 0x2000);
+	open_file(k, mem, 0x1040, kFsOCreat | kFsORdwr, 0x2004);
+	const std::uint32_t dir_fd = open_dir(k, mem, 0x1020, 0x2008);
+
+	{
+		PpuState c{mem};
+		c.gpr[3] = fd;
+		c.gpr[4] = 0x2100;
+		c.gpr[5] = 0x2108;
+		c.gpr[6] = 0x2110;
+		c.gpr[7] = 0x2118;
+		setup_syscall(c, kSysFsFgetBlockSize);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		EXPECT_EQ(c.gpr[3], kCellOk);
+	}
+	EXPECT_EQ(rdu64(mem.raw() + 0x2100), kFsSectorSize);
+	EXPECT_EQ(rdu64(mem.raw() + 0x2108), kFsBlockSize);
+	EXPECT_EQ(rdu64(mem.raw() + 0x2110), kFsSectorSize);
+	EXPECT_EQ(rd32(mem.raw() + 0x2118), static_cast<std::uint32_t>(flags));
+
+	// Unknown and directory descriptors are EBADF.
+	for (const std::uint32_t bad : {99u, dir_fd})
+	{
+		PpuState c{mem};
+		c.gpr[3] = bad;
+		c.gpr[4] = 0x2100;
+		c.gpr[5] = 0x2108;
+		c.gpr[6] = 0x2110;
+		c.gpr[7] = 0x2118;
+		setup_syscall(c, kSysFsFgetBlockSize);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		EXPECT_EQ(c.gpr[3], kCellEbadf);
+	}
+
+	// A null out-param is EFAULT.
+	{
+		PpuState c{mem};
+		c.gpr[3] = fd;
+		c.gpr[4] = 0;
+		c.gpr[5] = 0x2108;
+		c.gpr[6] = 0x2110;
+		c.gpr[7] = 0x2118;
+		setup_syscall(c, kSysFsFgetBlockSize);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		EXPECT_EQ(c.gpr[3], kCellEfault);
+	}
+}
+
+TEST(SyncRunFsBlock, GetBlockSize)
+{
+	MemorySpace mem;
+	putstr(mem, 0x1000, "b");
+
+	program(mem, 0x100, {
+		// open("b", O_CREAT|O_RDWR, &0x2000)
+		li(3, 0x1000), li(4, kFsOCreat | kFsORdwr), li(5, 0x2000),
+		li(11, kSysFsOpen), sc_inst(), std_inst(3, 0, 0x2030),
+		// get_block_size("b", &0x2100, &0x2108, &0x2110)
+		li(3, 0x1000), li(4, 0x2100), li(5, 0x2108), li(6, 0x2110),
+		li(11, kSysFsGetBlockSize), sc_inst(), std_inst(3, 0, 0x2038),
+		// exit with the low word of sector size (512)
+		lwz(3, 0, 0x2104), li(11, kSysProcessExit), sc_inst(),
+	});
+	PpuState st{mem};
+	st.nia = 0x100;
+	PpuKernel k;
+
+	const KernelRunResult r = k.run(st, 128);
+	ASSERT_TRUE(r.exited);
+	EXPECT_FALSE(r.illegal);
+	EXPECT_EQ(r.exit_code, 512);
+	EXPECT_EQ(r.steps, 16u);
+
+	EXPECT_EQ(rdu64(mem.raw() + 0x2030), static_cast<std::uint64_t>(kCellOk));
+	EXPECT_EQ(rdu64(mem.raw() + 0x2038), static_cast<std::uint64_t>(kCellOk));
+	EXPECT_EQ(rdu64(mem.raw() + 0x2100), kFsSectorSize);
+	EXPECT_EQ(rdu64(mem.raw() + 0x2108), kFsBlockSize);
+	EXPECT_EQ(rdu64(mem.raw() + 0x2110), kFsSectorSize);
 }

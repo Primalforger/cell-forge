@@ -385,7 +385,11 @@ const SyscallEntry kSyscallTable[] = {
 	{812, "sys_fs_rename", 2, true, "renames a file or directory"},
 	{813, "sys_fs_rmdir", 1, true, "removes an empty directory"},
 	{814, "sys_fs_unlink", 1, true, "removes a file"},
+	{815, "sys_fs_utime", 2, true, "sets file access/modification times (not tracked)"},
+	{816, "sys_fs_access", 2, true, "checks path accessibility (no-op, as in RPCS3)"},
 	{818, "sys_fs_lseek", 4, true, "repositions a file descriptor"},
+	{821, "sys_fs_fget_block_size", 5, true, "queries block size by descriptor"},
+	{822, "sys_fs_get_block_size", 4, true, "queries block size by path"},
 	{831, "sys_fs_truncate", 2, true, "truncates or extends a file by path"},
 	{832, "sys_fs_ftruncate", 2, true, "truncates or extends a file by descriptor"},
 };
@@ -521,6 +525,10 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysFsRename:                return {true, handle_fs_rename(state)};
 	case kSysFsRmdir:                 return {true, handle_fs_rmdir(state)};
 	case kSysFsUnlink:                return {true, handle_fs_unlink(state)};
+	case kSysFsUtime:                 return {true, handle_fs_utime(state)};
+	case kSysFsAccess:                return {true, handle_fs_access(state)};
+	case kSysFsFgetBlockSize:         return {true, handle_fs_fget_block_size(state)};
+	case kSysFsGetBlockSize:          return {true, handle_fs_get_block_size(state)};
 	case kSysMutexCreate:              return {true, handle_mutex_create(state)};
 	case kSysMutexDestroy:             return {true, handle_mutex_destroy(state)};
 	case kSysMutexLock:                return {true, handle_mutex_lock(state)};
@@ -4503,6 +4511,134 @@ DispatchResult PpuKernel::handle_fs_unlink(ppu::PpuState& s)
 		return DispatchResult::Continue;
 	}
 	fs_files_[static_cast<std::size_t>(fi)].alive = false;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+// ---- Slice R: access, utime and block-size queries (RPCS3 sys_fs.cpp) ----
+
+DispatchResult PpuKernel::handle_fs_access(ppu::PpuState& s)
+{
+	// sys_fs_access(path, mode): RPCS3 leaves this a `todo` no-op that always
+	// returns CELL_OK, so CellForge mirrors that (the arguments are not read).
+	(void)s;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_fs_utime(ppu::PpuState& s)
+{
+	// sys_fs_utime(path, CellFsUtimbuf* timep): the synthetic VFS has no
+	// timestamps, so an existing file or directory simply succeeds. Root is
+	// EISDIR, a missing name is ENOENT and a file used as a parent is ENOTDIR.
+	const u32 path_ptr = static_cast<u32>(s.gpr[3]);
+	const u32 time_ptr = static_cast<u32>(s.gpr[4]);
+
+	if (time_ptr == 0 || !s.mem.valid(time_ptr, kFsUtimbufSize))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	std::string path;
+	if (!read_guest_cstr(s, path_ptr, path))
+	{
+		s.gpr[3] = (path_ptr == 0 || !s.mem.valid(path_ptr, 1)) ? kCellEfault : kCellEinval;
+		return DispatchResult::Continue;
+	}
+	path = normalize_fs_path(std::move(path));
+
+	if (path == "/")
+	{
+		s.gpr[3] = kCellEisdir;
+		return DispatchResult::Continue;
+	}
+	const std::string parent = fs_parent_path(path);
+	if (!parent.empty() && parent != "/" && find_fs_file(parent) >= 0)
+	{
+		s.gpr[3] = kCellEnotdir;
+		return DispatchResult::Continue;
+	}
+	if (find_fs_file(path) < 0 && !fs_is_dir(path))
+	{
+		s.gpr[3] = kCellEnoent;
+		return DispatchResult::Continue;
+	}
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_fs_fget_block_size(ppu::PpuState& s)
+{
+	// sys_fs_fget_block_size(fd, u64* sector, u64* block, u64* arg4, s32* flags):
+	// descriptor-based; sector/block/arg4 are all 512 on the synthetic mount and
+	// flags echoes the descriptor's CELL_FS_O_* bits. Unknown or directory
+	// descriptors are EBADF.
+	const u32 fd = static_cast<u32>(s.gpr[3]);
+	const u32 sector_ptr = static_cast<u32>(s.gpr[4]);
+	const u32 block_ptr = static_cast<u32>(s.gpr[5]);
+	const u32 arg4_ptr = static_cast<u32>(s.gpr[6]);
+	const u32 flags_ptr = static_cast<u32>(s.gpr[7]);
+
+	if (sector_ptr == 0 || !s.mem.valid(sector_ptr, 8) ||
+	    block_ptr == 0 || !s.mem.valid(block_ptr, 8) ||
+	    arg4_ptr == 0 || !s.mem.valid(arg4_ptr, 8) ||
+	    flags_ptr == 0 || !s.mem.valid(flags_ptr, 4))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	const s32 xi = find_fs_fd(fd);
+	if (xi < 0 || fs_fds_[xi].is_dir)
+	{
+		s.gpr[3] = kCellEbadf;
+		return DispatchResult::Continue;
+	}
+	write_be_u64(s, sector_ptr, kFsSectorSize);
+	write_be_u64(s, block_ptr, kFsBlockSize);
+	write_be_u64(s, arg4_ptr, kFsSectorSize);
+	write_be_u32(s, flags_ptr, static_cast<u32>(fs_fds_[xi].flags));
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_fs_get_block_size(ppu::PpuState& s)
+{
+	// sys_fs_get_block_size(path, u64* sector, u64* block, u64* arg4): an exact
+	// file reports 512/512/512; root and directories are EISDIR and a missing
+	// name is ENOENT.
+	const u32 path_ptr = static_cast<u32>(s.gpr[3]);
+	const u32 sector_ptr = static_cast<u32>(s.gpr[4]);
+	const u32 block_ptr = static_cast<u32>(s.gpr[5]);
+	const u32 arg4_ptr = static_cast<u32>(s.gpr[6]);
+
+	if (sector_ptr == 0 || !s.mem.valid(sector_ptr, 8) ||
+	    block_ptr == 0 || !s.mem.valid(block_ptr, 8) ||
+	    arg4_ptr == 0 || !s.mem.valid(arg4_ptr, 8))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	std::string path;
+	if (!read_guest_cstr(s, path_ptr, path))
+	{
+		s.gpr[3] = (path_ptr == 0 || !s.mem.valid(path_ptr, 1)) ? kCellEfault : kCellEinval;
+		return DispatchResult::Continue;
+	}
+	path = normalize_fs_path(std::move(path));
+
+	if (path == "/")
+	{
+		s.gpr[3] = kCellEisdir;
+		return DispatchResult::Continue;
+	}
+	if (find_fs_file(path) < 0)
+	{
+		s.gpr[3] = fs_is_dir(path) ? kCellEisdir : kCellEnoent;
+		return DispatchResult::Continue;
+	}
+	write_be_u64(s, sector_ptr, kFsSectorSize);
+	write_be_u64(s, block_ptr, kFsBlockSize);
+	write_be_u64(s, arg4_ptr, kFsSectorSize);
 	s.gpr[3] = kCellOk;
 	return DispatchResult::Continue;
 }

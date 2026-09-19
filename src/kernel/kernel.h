@@ -137,7 +137,11 @@ enum SyscallId : u32
 	kSysFsRename                  = 812,
 	kSysFsRmdir                   = 813,
 	kSysFsUnlink                  = 814,
+	kSysFsUtime                   = 815,
+	kSysFsAccess                  = 816,
 	kSysFsLseek                   = 818,
+	kSysFsFgetBlockSize           = 821,
+	kSysFsGetBlockSize            = 822,
 	kSysFsTruncate                = 831,
 	kSysFsFtruncate               = 832,
 };
@@ -279,6 +283,8 @@ constexpr u8 kFsTypeRegular   = 2;   // CELL_FS_TYPE_REGULAR
 
 // File metadata / seeking (slice P, RPCS3 `sys_fs.cpp` / `sys_fs.h`).
 constexpr u64 kFsBlockSize   = 512;       // mount block size (all RPCS3 mounts)
+constexpr u64 kFsSectorSize  = 512;       // mount sector size (slice R)
+constexpr u32 kFsUtimbufSize = 16;        // sizeof(CellFsUtimbuf)
 constexpr u64 kFsMaxFileSize = 0x4000000; // 64 MiB in-memory growth cap -> EINVAL
 constexpr u32 kFsStatSize    = 52;        // sizeof(CellFsStat)
 constexpr s32 kFsSIfreg      = 0100000;   // CELL_FS_S_IFREG
@@ -645,7 +651,8 @@ const SyscallEntry* syscall_lookup(u32 id);
 // (sys_fs_open/read/write/close); slice O adds in-memory directory enumeration
 // (sys_fs_opendir/readdir/closedir); slice P adds file metadata and positioning
 // (sys_fs_stat/fstat, lseek, truncate/ftruncate); slice Q adds path mutations
-// (sys_fs_mkdir/rmdir/unlink/rename/link). No host threads are used.
+// (sys_fs_mkdir/rmdir/unlink/rename/link); slice R adds access/utime and block
+// size queries (sys_fs_get_block_size/fget_block_size). No host threads are used.
 class PpuKernel
 {
 public:
@@ -774,6 +781,10 @@ private:
 	DispatchResult handle_fs_rename(ppu::PpuState& s);
 	DispatchResult handle_fs_rmdir(ppu::PpuState& s);
 	DispatchResult handle_fs_unlink(ppu::PpuState& s);
+	DispatchResult handle_fs_utime(ppu::PpuState& s);
+	DispatchResult handle_fs_access(ppu::PpuState& s);
+	DispatchResult handle_fs_fget_block_size(ppu::PpuState& s);
+	DispatchResult handle_fs_get_block_size(ppu::PpuState& s);
 
 	DispatchResult handle_mutex_create(ppu::PpuState& s);
 	DispatchResult handle_mutex_destroy(ppu::PpuState& s);
