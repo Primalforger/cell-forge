@@ -378,6 +378,11 @@ const SyscallEntry kSyscallTable[] = {
 	{805, "sys_fs_opendir", 2, true, "opens a directory for enumeration"},
 	{806, "sys_fs_readdir", 3, true, "reads the next directory entry"},
 	{807, "sys_fs_closedir", 1, true, "closes a directory descriptor"},
+	{808, "sys_fs_stat", 2, true, "queries file metadata by path"},
+	{809, "sys_fs_fstat", 2, true, "queries file metadata by descriptor"},
+	{818, "sys_fs_lseek", 4, true, "repositions a file descriptor"},
+	{831, "sys_fs_truncate", 2, true, "truncates or extends a file by path"},
+	{832, "sys_fs_ftruncate", 2, true, "truncates or extends a file by descriptor"},
 };
 
 static_assert(std::size(kSyscallTable) > 0, "empty syscall table");
@@ -501,6 +506,11 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysFsOpendir:               return {true, handle_fs_opendir(state)};
 	case kSysFsReaddir:               return {true, handle_fs_readdir(state)};
 	case kSysFsClosedir:              return {true, handle_fs_closedir(state)};
+	case kSysFsStat:                  return {true, handle_fs_stat(state)};
+	case kSysFsFstat:                 return {true, handle_fs_fstat(state)};
+	case kSysFsLseek:                 return {true, handle_fs_lseek(state)};
+	case kSysFsTruncate:              return {true, handle_fs_truncate(state)};
+	case kSysFsFtruncate:             return {true, handle_fs_ftruncate(state)};
 	case kSysMutexCreate:              return {true, handle_mutex_create(state)};
 	case kSysMutexDestroy:             return {true, handle_mutex_destroy(state)};
 	case kSysMutexLock:                return {true, handle_mutex_lock(state)};
@@ -3950,6 +3960,224 @@ DispatchResult PpuKernel::handle_fs_closedir(ppu::PpuState& s)
 		return DispatchResult::Continue;
 	}
 	fs_fds_[static_cast<std::size_t>(xi)].open = false;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+// ---- Slice P: file metadata and positioning (RPCS3 sys_fs.cpp) ----
+
+// Writes a 52-byte CellFsStat: mode/uid/gid (s32), then atime/mtime/ctime (s64,
+// 4-byte aligned), size and blksize (u64).
+static void write_fs_stat(ppu::PpuState& s, u32 ea, s32 mode, s32 uid, s32 gid,
+                          s64 atime, s64 mtime, s64 ctime, u64 size, u64 blksize)
+{
+	write_be_u32(s, ea + 0, static_cast<u32>(mode));
+	write_be_u32(s, ea + 4, static_cast<u32>(uid));
+	write_be_u32(s, ea + 8, static_cast<u32>(gid));
+	write_be_u64(s, ea + 12, static_cast<u64>(atime));
+	write_be_u64(s, ea + 20, static_cast<u64>(mtime));
+	write_be_u64(s, ea + 28, static_cast<u64>(ctime));
+	write_be_u64(s, ea + 36, size);
+	write_be_u64(s, ea + 44, blksize);
+}
+
+DispatchResult PpuKernel::handle_fs_stat(ppu::PpuState& s)
+{
+	// sys_fs_stat(path, CellFsStat* sb). The synthetic VFS has no timestamps:
+	// files and non-root directories report atime/mtime/ctime = 0 with uid/gid
+	// 0. Root mirrors RPCS3's admin mount (uid/gid/times = -1, size = 258).
+	const u32 path_ptr = static_cast<u32>(s.gpr[3]);
+	const u32 sb_ptr = static_cast<u32>(s.gpr[4]);
+
+	if (sb_ptr == 0 || !s.mem.valid(sb_ptr, kFsStatSize))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	std::string path;
+	if (!read_guest_cstr(s, path_ptr, path))
+	{
+		s.gpr[3] = (path_ptr == 0 || !s.mem.valid(path_ptr, 1)) ? kCellEfault : kCellEinval;
+		return DispatchResult::Continue;
+	}
+	while (path.size() > 1 && path.back() == '/')
+	{
+		path.pop_back();
+	}
+
+	if (path == "/")
+	{
+		write_fs_stat(s, sb_ptr, kFsSIfdir | 0711, -1, -1, -1, -1, -1, 258, kFsBlockSize);
+		s.gpr[3] = kCellOk;
+		return DispatchResult::Continue;
+	}
+	const s32 fi = find_fs_file(path);
+	if (fi >= 0)
+	{
+		const u64 size = fs_files_[static_cast<std::size_t>(fi)].data.size();
+		write_fs_stat(s, sb_ptr, kFsSIfreg | 0666, 0, 0, 0, 0, 0, size, kFsBlockSize);
+		s.gpr[3] = kCellOk;
+		return DispatchResult::Continue;
+	}
+	std::vector<KernelFsDirEntry> entries;
+	collect_fs_dir_entries(path, entries);
+	if (entries.size() > 2)
+	{
+		write_fs_stat(s, sb_ptr, kFsSIfdir | 0777, 0, 0, 0, 0, 0, kFsBlockSize,
+		              kFsBlockSize);
+		s.gpr[3] = kCellOk;
+		return DispatchResult::Continue;
+	}
+	s.gpr[3] = kCellEnoent;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_fs_fstat(ppu::PpuState& s)
+{
+	// sys_fs_fstat(fd, CellFsStat* sb): file descriptors only.
+	const u32 fd = static_cast<u32>(s.gpr[3]);
+	const u32 sb_ptr = static_cast<u32>(s.gpr[4]);
+
+	if (sb_ptr == 0 || !s.mem.valid(sb_ptr, kFsStatSize))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	const s32 xi = find_fs_fd(fd);
+	if (xi < 0 || fs_fds_[xi].is_dir)
+	{
+		s.gpr[3] = kCellEbadf;
+		return DispatchResult::Continue;
+	}
+	const u64 size = fs_files_[fs_fds_[xi].file].data.size();
+	write_fs_stat(s, sb_ptr, kFsSIfreg | 0666, 0, 0, 0, 0, 0, size, kFsBlockSize);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_fs_lseek(ppu::PpuState& s)
+{
+	// sys_fs_lseek(fd, offset, whence, u64* pos): SEEK_SET/CUR/END. A negative
+	// resulting position or a whence outside 0..2 is EINVAL; seeking past EOF
+	// is legal.
+	const u32 fd = static_cast<u32>(s.gpr[3]);
+	const s64 offset = static_cast<s64>(s.gpr[4]);
+	const s32 whence = static_cast<s32>(static_cast<u32>(s.gpr[5]));
+	const u32 pos_ptr = static_cast<u32>(s.gpr[6]);
+
+	if (pos_ptr == 0 || !s.mem.valid(pos_ptr, 8))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	const s32 xi = find_fs_fd(fd);
+	if (xi < 0 || fs_fds_[xi].is_dir)
+	{
+		s.gpr[3] = kCellEbadf;
+		return DispatchResult::Continue;
+	}
+	if (whence < kFsSeekSet || whence > kFsSeekEnd)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+
+	KernelFsFd& f = fs_fds_[static_cast<std::size_t>(xi)];
+	const u64 base = whence == kFsSeekSet ? 0
+	                 : whence == kFsSeekCur ? f.pos
+	                                        : fs_files_[f.file].data.size();
+	const u64 max_pos = 0x7fffffffffffffffull;
+	u64 result = 0;
+	if (offset < 0)
+	{
+		const u64 mag = static_cast<u64>(-(offset + 1)) + 1;
+		if (mag > base)
+		{
+			s.gpr[3] = kCellEinval;
+			return DispatchResult::Continue;
+		}
+		result = base - mag;
+	}
+	else
+	{
+		if (static_cast<u64>(offset) > max_pos - base)
+		{
+			s.gpr[3] = kCellEinval;
+			return DispatchResult::Continue;
+		}
+		result = base + static_cast<u64>(offset);
+	}
+	f.pos = result;
+	write_be_u64(s, pos_ptr, result);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_fs_truncate(ppu::PpuState& s)
+{
+	// sys_fs_truncate(path, size): a directory (including root) is EISDIR, an
+	// unknown path is ENOENT. Growth is zero-filled up to kFsMaxFileSize.
+	const u32 path_ptr = static_cast<u32>(s.gpr[3]);
+	const u64 size = s.gpr[4];
+
+	std::string path;
+	if (!read_guest_cstr(s, path_ptr, path))
+	{
+		s.gpr[3] = (path_ptr == 0 || !s.mem.valid(path_ptr, 1)) ? kCellEfault : kCellEinval;
+		return DispatchResult::Continue;
+	}
+	while (path.size() > 1 && path.back() == '/')
+	{
+		path.pop_back();
+	}
+	if (path == "/")
+	{
+		s.gpr[3] = kCellEisdir;
+		return DispatchResult::Continue;
+	}
+	const s32 fi = find_fs_file(path);
+	if (fi >= 0)
+	{
+		if (size > kFsMaxFileSize)
+		{
+			s.gpr[3] = kCellEinval;
+			return DispatchResult::Continue;
+		}
+		fs_files_[static_cast<std::size_t>(fi)].data.resize(static_cast<std::size_t>(size));
+		s.gpr[3] = kCellOk;
+		return DispatchResult::Continue;
+	}
+	std::vector<KernelFsDirEntry> entries;
+	collect_fs_dir_entries(path, entries);
+	if (entries.size() > 2)
+	{
+		s.gpr[3] = kCellEisdir;
+		return DispatchResult::Continue;
+	}
+	s.gpr[3] = kCellEnoent;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_fs_ftruncate(ppu::PpuState& s)
+{
+	// sys_fs_ftruncate(fd, size): requires write access, so an O_RDONLY fd is
+	// EBADF (as in RPCS3), as is an unknown or directory descriptor.
+	const u32 fd = static_cast<u32>(s.gpr[3]);
+	const u64 size = s.gpr[4];
+
+	const s32 xi = find_fs_fd(fd);
+	if (xi < 0 || fs_fds_[xi].is_dir ||
+	    (fs_fds_[xi].flags & kFsOAccmode) == kFsORdonly)
+	{
+		s.gpr[3] = kCellEbadf;
+		return DispatchResult::Continue;
+	}
+	if (size > kFsMaxFileSize)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	fs_files_[fs_fds_[xi].file].data.resize(static_cast<std::size_t>(size));
 	s.gpr[3] = kCellOk;
 	return DispatchResult::Continue;
 }

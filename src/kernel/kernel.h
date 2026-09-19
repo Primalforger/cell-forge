@@ -130,6 +130,11 @@ enum SyscallId : u32
 	kSysFsOpendir                 = 805,
 	kSysFsReaddir                 = 806,
 	kSysFsClosedir                = 807,
+	kSysFsStat                    = 808,
+	kSysFsFstat                   = 809,
+	kSysFsLseek                   = 818,
+	kSysFsTruncate                = 831,
+	kSysFsFtruncate               = 832,
 };
 
 // Cell PPE timebase frequency (79.8 MHz), constant on all PS3 hardware.
@@ -150,6 +155,7 @@ constexpr u32 kCellEtimedout = 0x8001000b; // operation timed out
 constexpr u32 kCellEfault   = 0x8001000d; // invalid memory access
 constexpr u32 kCellEstat    = 0x8001000f; // invalid target state
 constexpr u32 kCellEalign   = 0x80010010; // alignment is invalid
+constexpr u32 kCellEisdir   = 0x80010012; // target is a directory
 constexpr u32 kCellEcanceled = 0x80010013; // operation canceled
 constexpr u32 kCellEexist   = 0x80010014; // entry already exists
 constexpr u32 kCellEisconn  = 0x80010015; // event port already connected
@@ -264,6 +270,16 @@ constexpr u32 kFsDirentSize  = 258;  // sizeof(CellFsDirent)
 constexpr u8 kFsTypeUnknown   = 0;   // CELL_FS_TYPE_UNKNOWN
 constexpr u8 kFsTypeDirectory = 1;   // CELL_FS_TYPE_DIRECTORY
 constexpr u8 kFsTypeRegular   = 2;   // CELL_FS_TYPE_REGULAR
+
+// File metadata / seeking (slice P, RPCS3 `sys_fs.cpp` / `sys_fs.h`).
+constexpr u64 kFsBlockSize   = 512;       // mount block size (all RPCS3 mounts)
+constexpr u64 kFsMaxFileSize = 0x4000000; // 64 MiB in-memory growth cap -> EINVAL
+constexpr u32 kFsStatSize    = 52;        // sizeof(CellFsStat)
+constexpr s32 kFsSIfreg      = 0100000;   // CELL_FS_S_IFREG
+constexpr s32 kFsSIfdir      = 0040000;   // CELL_FS_S_IFDIR
+constexpr s32 kFsSeekSet     = 0;
+constexpr s32 kFsSeekCur     = 1;
+constexpr s32 kFsSeekEnd     = 2;
 
 // What happens to the calling thread after a syscall handler runs.
 enum class DispatchResult
@@ -618,7 +634,8 @@ const SyscallEntry* syscall_lookup(u32 id);
 // (sys_memory_allocate/free, containers, user memory size); slice M adds
 // sys_console_write; slice N adds the in-memory file subsystem
 // (sys_fs_open/read/write/close); slice O adds in-memory directory enumeration
-// (sys_fs_opendir/readdir/closedir). No host threads are used.
+// (sys_fs_opendir/readdir/closedir); slice P adds file metadata and positioning
+// (sys_fs_stat/fstat, lseek, truncate/ftruncate). No host threads are used.
 class PpuKernel
 {
 public:
@@ -736,6 +753,11 @@ private:
 	DispatchResult handle_fs_opendir(ppu::PpuState& s);
 	DispatchResult handle_fs_readdir(ppu::PpuState& s);
 	DispatchResult handle_fs_closedir(ppu::PpuState& s);
+	DispatchResult handle_fs_stat(ppu::PpuState& s);
+	DispatchResult handle_fs_fstat(ppu::PpuState& s);
+	DispatchResult handle_fs_lseek(ppu::PpuState& s);
+	DispatchResult handle_fs_truncate(ppu::PpuState& s);
+	DispatchResult handle_fs_ftruncate(ppu::PpuState& s);
 
 	DispatchResult handle_mutex_create(ppu::PpuState& s);
 	DispatchResult handle_mutex_destroy(ppu::PpuState& s);
