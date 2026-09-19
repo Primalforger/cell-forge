@@ -380,6 +380,11 @@ const SyscallEntry kSyscallTable[] = {
 	{807, "sys_fs_closedir", 1, true, "closes a directory descriptor"},
 	{808, "sys_fs_stat", 2, true, "queries file metadata by path"},
 	{809, "sys_fs_fstat", 2, true, "queries file metadata by descriptor"},
+	{810, "sys_fs_link", 2, true, "creates a hard link (no-op, as in RPCS3)"},
+	{811, "sys_fs_mkdir", 2, true, "creates a directory"},
+	{812, "sys_fs_rename", 2, true, "renames a file or directory"},
+	{813, "sys_fs_rmdir", 1, true, "removes an empty directory"},
+	{814, "sys_fs_unlink", 1, true, "removes a file"},
 	{818, "sys_fs_lseek", 4, true, "repositions a file descriptor"},
 	{831, "sys_fs_truncate", 2, true, "truncates or extends a file by path"},
 	{832, "sys_fs_ftruncate", 2, true, "truncates or extends a file by descriptor"},
@@ -511,6 +516,11 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysFsLseek:                 return {true, handle_fs_lseek(state)};
 	case kSysFsTruncate:              return {true, handle_fs_truncate(state)};
 	case kSysFsFtruncate:             return {true, handle_fs_ftruncate(state)};
+	case kSysFsLink:                  return {true, handle_fs_link(state)};
+	case kSysFsMkdir:                 return {true, handle_fs_mkdir(state)};
+	case kSysFsRename:                return {true, handle_fs_rename(state)};
+	case kSysFsRmdir:                 return {true, handle_fs_rmdir(state)};
+	case kSysFsUnlink:                return {true, handle_fs_unlink(state)};
 	case kSysMutexCreate:              return {true, handle_mutex_create(state)};
 	case kSysMutexDestroy:             return {true, handle_mutex_destroy(state)};
 	case kSysMutexLock:                return {true, handle_mutex_lock(state)};
@@ -3566,11 +3576,37 @@ static bool read_guest_cstr(ppu::PpuState& s, u32 addr, std::string& out)
 	return false; // unterminated within the cap
 }
 
+// Strips trailing separators, keeping at least the root "/" (slice Q).
+static std::string normalize_fs_path(std::string path)
+{
+	while (path.size() > 1 && path.back() == '/')
+	{
+		path.pop_back();
+	}
+	return path;
+}
+
+// Returns the parent directory of a normalized path: "" for a top-level name
+// and "/" for a direct child of root (slice Q).
+static std::string fs_parent_path(std::string_view path)
+{
+	const std::size_t slash = path.rfind('/');
+	if (slash == std::string_view::npos)
+	{
+		return "";
+	}
+	if (slash == 0)
+	{
+		return "/";
+	}
+	return std::string(path.substr(0, slash));
+}
+
 s32 PpuKernel::find_fs_file(std::string_view path) const
 {
 	for (std::size_t i = 0; i < fs_files_.size(); i++)
 	{
-		if (fs_files_[i].path == path)
+		if (fs_files_[i].alive && fs_files_[i].path == path)
 		{
 			return static_cast<s32>(i);
 		}
@@ -3590,9 +3626,69 @@ s32 PpuKernel::find_fs_fd(u32 id) const
 	return -1;
 }
 
+s32 PpuKernel::find_fs_dir_entry(std::string_view path) const
+{
+	for (std::size_t i = 0; i < fs_dir_paths_.size(); i++)
+	{
+		if (fs_dir_paths_[i] == path)
+		{
+			return static_cast<s32>(i);
+		}
+	}
+	return -1;
+}
+
+bool PpuKernel::fs_is_dir(std::string_view path) const
+{
+	if (path == "/")
+	{
+		return true;
+	}
+	if (find_fs_dir_entry(path) >= 0)
+	{
+		return true;
+	}
+	std::string prefix(path);
+	prefix.push_back('/');
+	for (const KernelFsFile& f : fs_files_)
+	{
+		if (f.alive && f.path.compare(0, prefix.size(), prefix) == 0)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+bool PpuKernel::fs_dir_has_children(std::string_view path) const
+{
+	if (path == "/")
+	{
+		return !fs_files_.empty() || !fs_dir_paths_.empty();
+	}
+	std::string prefix(path);
+	prefix.push_back('/');
+	for (const KernelFsFile& f : fs_files_)
+	{
+		if (f.alive && f.path.compare(0, prefix.size(), prefix) == 0)
+		{
+			return true;
+		}
+	}
+	for (const std::string& d : fs_dir_paths_)
+	{
+		if (d != path && d.compare(0, prefix.size(), prefix) == 0)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 void PpuKernel::reset_fs()
 {
 	fs_files_.clear();
+	fs_dir_paths_.clear();
 	fs_dirs_.clear();
 	fs_fds_.clear();
 	next_fd_ = 1;
@@ -3629,6 +3725,11 @@ DispatchResult PpuKernel::handle_fs_open(ppu::PpuState& s)
 	s32 fi = find_fs_file(path);
 	if (fi < 0)
 	{
+		if (fs_is_dir(path))
+		{
+			s.gpr[3] = kCellEisdir;
+			return DispatchResult::Continue;
+		}
 		if ((flags & kFsOCreat) == 0)
 		{
 			s.gpr[3] = kCellEnoent;
@@ -3806,8 +3907,28 @@ void PpuKernel::collect_fs_dir_entries(std::string_view path,
 		prefix.push_back('/');
 	}
 
+	auto add = [&out](std::string_view name, bool dir) {
+		if (name.empty())
+		{
+			return;
+		}
+		for (KernelFsDirEntry& e : out)
+		{
+			if (e.name == name)
+			{
+				e.directory = e.directory || dir;
+				return;
+			}
+		}
+		out.push_back(KernelFsDirEntry{std::string(name), dir});
+	};
+
 	for (const KernelFsFile& f : fs_files_)
 	{
+		if (!f.alive)
+		{
+			continue;
+		}
 		std::string_view rest;
 		if (prefix.empty())
 		{
@@ -3821,31 +3942,32 @@ void PpuKernel::collect_fs_dir_entries(std::string_view path,
 		{
 			continue;
 		}
-		if (rest.empty())
-		{
-			continue;
-		}
 		const std::size_t slash = rest.find('/');
 		const bool dir = slash != std::string_view::npos;
-		const std::string_view name = dir ? rest.substr(0, slash) : rest;
-		if (name.empty())
+		add(dir ? rest.substr(0, slash) : rest, dir);
+	}
+
+	// Directories created with sys_fs_mkdir appear even while empty.
+	for (const std::string& d : fs_dir_paths_)
+	{
+		std::string_view rest;
+		if (prefix.empty())
+		{
+			rest = d;
+		}
+		else if (d.compare(0, prefix.size(), prefix) == 0)
+		{
+			rest = std::string_view(d).substr(prefix.size());
+		}
+		else
 		{
 			continue;
 		}
-		bool dup = false;
-		for (KernelFsDirEntry& e : out)
+		if (rest.empty() || rest.find('/') != std::string_view::npos)
 		{
-			if (e.name == name)
-			{
-				e.directory = e.directory || dir;
-				dup = true;
-				break;
-			}
+			continue; // the directory itself or a deeper descendant
 		}
-		if (!dup)
-		{
-			out.push_back(KernelFsDirEntry{std::string(name), dir});
-		}
+		add(rest, true);
 	}
 
 	std::sort(out.begin() + 2, out.end(),
@@ -3874,23 +3996,20 @@ DispatchResult PpuKernel::handle_fs_opendir(ppu::PpuState& s)
 		s.gpr[3] = (path_ptr == 0 || !s.mem.valid(path_ptr, 1)) ? kCellEfault : kCellEinval;
 		return DispatchResult::Continue;
 	}
-	while (path.size() > 1 && path.back() == '/')
-	{
-		path.pop_back();
-	}
+	path = normalize_fs_path(std::move(path));
 	if (find_fs_file(path) >= 0)
 	{
 		s.gpr[3] = kCellEnotdir;
 		return DispatchResult::Continue;
 	}
-
-	std::vector<KernelFsDirEntry> entries;
-	collect_fs_dir_entries(path, entries);
-	if (entries.size() <= 2 && path != "/")
+	if (!fs_is_dir(path))
 	{
 		s.gpr[3] = kCellEnoent;
 		return DispatchResult::Continue;
 	}
+
+	std::vector<KernelFsDirEntry> entries;
+	collect_fs_dir_entries(path, entries);
 	if (fs_open_fd_count() >= kFsMaxOpenFds)
 	{
 		s.gpr[3] = kCellEmfile;
@@ -4000,10 +4119,7 @@ DispatchResult PpuKernel::handle_fs_stat(ppu::PpuState& s)
 		s.gpr[3] = (path_ptr == 0 || !s.mem.valid(path_ptr, 1)) ? kCellEfault : kCellEinval;
 		return DispatchResult::Continue;
 	}
-	while (path.size() > 1 && path.back() == '/')
-	{
-		path.pop_back();
-	}
+	path = normalize_fs_path(std::move(path));
 
 	if (path == "/")
 	{
@@ -4019,9 +4135,7 @@ DispatchResult PpuKernel::handle_fs_stat(ppu::PpuState& s)
 		s.gpr[3] = kCellOk;
 		return DispatchResult::Continue;
 	}
-	std::vector<KernelFsDirEntry> entries;
-	collect_fs_dir_entries(path, entries);
-	if (entries.size() > 2)
+	if (fs_is_dir(path))
 	{
 		write_fs_stat(s, sb_ptr, kFsSIfdir | 0777, 0, 0, 0, 0, 0, kFsBlockSize,
 		              kFsBlockSize);
@@ -4126,10 +4240,7 @@ DispatchResult PpuKernel::handle_fs_truncate(ppu::PpuState& s)
 		s.gpr[3] = (path_ptr == 0 || !s.mem.valid(path_ptr, 1)) ? kCellEfault : kCellEinval;
 		return DispatchResult::Continue;
 	}
-	while (path.size() > 1 && path.back() == '/')
-	{
-		path.pop_back();
-	}
+	path = normalize_fs_path(std::move(path));
 	if (path == "/")
 	{
 		s.gpr[3] = kCellEisdir;
@@ -4147,9 +4258,7 @@ DispatchResult PpuKernel::handle_fs_truncate(ppu::PpuState& s)
 		s.gpr[3] = kCellOk;
 		return DispatchResult::Continue;
 	}
-	std::vector<KernelFsDirEntry> entries;
-	collect_fs_dir_entries(path, entries);
-	if (entries.size() > 2)
+	if (fs_is_dir(path))
 	{
 		s.gpr[3] = kCellEisdir;
 		return DispatchResult::Continue;
@@ -4178,6 +4287,222 @@ DispatchResult PpuKernel::handle_fs_ftruncate(ppu::PpuState& s)
 		return DispatchResult::Continue;
 	}
 	fs_files_[fs_fds_[xi].file].data.resize(static_cast<std::size_t>(size));
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+// ---- Slice Q: path mutations (RPCS3 sys_fs.cpp) ----
+
+DispatchResult PpuKernel::handle_fs_link(ppu::PpuState& s)
+{
+	// sys_fs_link(from, to): RPCS3 leaves this a `todo` no-op that always
+	// returns CELL_OK, so CellForge mirrors that (the arguments are not read).
+	(void)s;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_fs_mkdir(ppu::PpuState& s)
+{
+	// sys_fs_mkdir(path, mode): root and an existing name are EEXIST, a missing
+	// parent is ENOENT, and a parent that is a file is ENOTDIR. `mode` only
+	// feeds permission bits, which the synthetic VFS does not track.
+	const u32 path_ptr = static_cast<u32>(s.gpr[3]);
+
+	std::string path;
+	if (!read_guest_cstr(s, path_ptr, path))
+	{
+		s.gpr[3] = (path_ptr == 0 || !s.mem.valid(path_ptr, 1)) ? kCellEfault : kCellEinval;
+		return DispatchResult::Continue;
+	}
+	path = normalize_fs_path(std::move(path));
+
+	if (path == "/" || find_fs_file(path) >= 0 || fs_is_dir(path))
+	{
+		s.gpr[3] = kCellEexist;
+		return DispatchResult::Continue;
+	}
+	const std::string parent = fs_parent_path(path);
+	if (!parent.empty() && parent != "/")
+	{
+		if (find_fs_file(parent) >= 0)
+		{
+			s.gpr[3] = kCellEnotdir;
+			return DispatchResult::Continue;
+		}
+		if (!fs_is_dir(parent))
+		{
+			s.gpr[3] = kCellEnoent;
+			return DispatchResult::Continue;
+		}
+	}
+	fs_dir_paths_.push_back(path);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_fs_rename(ppu::PpuState& s)
+{
+	// sys_fs_rename(from, to): root is EPERM, a missing source is ENOENT, an
+	// existing destination is EEXIST, a missing destination parent is ENOENT
+	// (ENOTDIR if that parent is a file), and moving a directory into its own
+	// subtree is EINVAL. Files and directory subtrees rename by path prefix.
+	const u32 from_ptr = static_cast<u32>(s.gpr[3]);
+	const u32 to_ptr = static_cast<u32>(s.gpr[4]);
+
+	std::string from;
+	std::string to;
+	if (!read_guest_cstr(s, from_ptr, from) || !read_guest_cstr(s, to_ptr, to))
+	{
+		const u32 bad = from.empty() ? from_ptr : to_ptr;
+		s.gpr[3] = (bad == 0 || !s.mem.valid(bad, 1)) ? kCellEfault : kCellEinval;
+		return DispatchResult::Continue;
+	}
+	from = normalize_fs_path(std::move(from));
+	to = normalize_fs_path(std::move(to));
+
+	if (from == "/" || to == "/")
+	{
+		s.gpr[3] = kCellEperm;
+		return DispatchResult::Continue;
+	}
+	const bool is_dir = fs_is_dir(from);
+	if (find_fs_file(from) < 0 && !is_dir)
+	{
+		s.gpr[3] = kCellEnoent;
+		return DispatchResult::Continue;
+	}
+	if (find_fs_file(to) >= 0 || fs_is_dir(to))
+	{
+		s.gpr[3] = kCellEexist;
+		return DispatchResult::Continue;
+	}
+	const std::string parent = fs_parent_path(to);
+	if (!parent.empty() && parent != "/")
+	{
+		if (find_fs_file(parent) >= 0)
+		{
+			s.gpr[3] = kCellEnotdir;
+			return DispatchResult::Continue;
+		}
+		if (!fs_is_dir(parent))
+		{
+			s.gpr[3] = kCellEnoent;
+			return DispatchResult::Continue;
+		}
+	}
+	std::string from_prefix(from);
+	from_prefix.push_back('/');
+	if (is_dir && to.compare(0, from_prefix.size(), from_prefix) == 0)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+
+	std::string to_prefix(to);
+	to_prefix.push_back('/');
+	for (KernelFsFile& f : fs_files_)
+	{
+		if (!f.alive)
+		{
+			continue;
+		}
+		if (f.path == from)
+		{
+			f.path = to;
+		}
+		else if (f.path.compare(0, from_prefix.size(), from_prefix) == 0)
+		{
+			f.path = to_prefix + f.path.substr(from_prefix.size());
+		}
+	}
+	for (std::string& d : fs_dir_paths_)
+	{
+		if (d == from)
+		{
+			d = to;
+		}
+		else if (d.compare(0, from_prefix.size(), from_prefix) == 0)
+		{
+			d = to_prefix + d.substr(from_prefix.size());
+		}
+	}
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_fs_rmdir(ppu::PpuState& s)
+{
+	// sys_fs_rmdir(path): root is EPERM, a file is ENOTDIR, a missing directory
+	// is ENOENT, and a directory with any child is ENOTEMPTY.
+	const u32 path_ptr = static_cast<u32>(s.gpr[3]);
+
+	std::string path;
+	if (!read_guest_cstr(s, path_ptr, path))
+	{
+		s.gpr[3] = (path_ptr == 0 || !s.mem.valid(path_ptr, 1)) ? kCellEfault : kCellEinval;
+		return DispatchResult::Continue;
+	}
+	path = normalize_fs_path(std::move(path));
+
+	if (path == "/")
+	{
+		s.gpr[3] = kCellEperm;
+		return DispatchResult::Continue;
+	}
+	if (find_fs_file(path) >= 0)
+	{
+		s.gpr[3] = kCellEnotdir;
+		return DispatchResult::Continue;
+	}
+	if (!fs_is_dir(path))
+	{
+		s.gpr[3] = kCellEnoent;
+		return DispatchResult::Continue;
+	}
+	if (fs_dir_has_children(path))
+	{
+		s.gpr[3] = kCellEnotempty;
+		return DispatchResult::Continue;
+	}
+	const s32 di = find_fs_dir_entry(path);
+	if (di < 0)
+	{
+		s.gpr[3] = kCellEnotdir; // an empty implicit directory cannot exist
+		return DispatchResult::Continue;
+	}
+	fs_dir_paths_.erase(fs_dir_paths_.begin() + di);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_fs_unlink(ppu::PpuState& s)
+{
+	// sys_fs_unlink(path): root and directories are EISDIR, a missing name is
+	// ENOENT. The file is tombstoned rather than erased so already-open
+	// descriptors keep reading it while the name is free for reuse.
+	const u32 path_ptr = static_cast<u32>(s.gpr[3]);
+
+	std::string path;
+	if (!read_guest_cstr(s, path_ptr, path))
+	{
+		s.gpr[3] = (path_ptr == 0 || !s.mem.valid(path_ptr, 1)) ? kCellEfault : kCellEinval;
+		return DispatchResult::Continue;
+	}
+	path = normalize_fs_path(std::move(path));
+
+	if (path == "/" || fs_is_dir(path))
+	{
+		s.gpr[3] = kCellEisdir;
+		return DispatchResult::Continue;
+	}
+	const s32 fi = find_fs_file(path);
+	if (fi < 0)
+	{
+		s.gpr[3] = kCellEnoent;
+		return DispatchResult::Continue;
+	}
+	fs_files_[static_cast<std::size_t>(fi)].alive = false;
 	s.gpr[3] = kCellOk;
 	return DispatchResult::Continue;
 }
@@ -4539,7 +4864,15 @@ u64 PpuKernel::mem_default_used() const
 
 std::size_t PpuKernel::fs_file_count() const
 {
-	return fs_files_.size();
+	std::size_t n = 0;
+	for (const KernelFsFile& f : fs_files_)
+	{
+		if (f.alive)
+		{
+			n++;
+		}
+	}
+	return n;
 }
 
 std::size_t PpuKernel::fs_open_fd_count() const
@@ -4566,6 +4899,11 @@ std::size_t PpuKernel::fs_dir_count() const
 		}
 	}
 	return n;
+}
+
+std::size_t PpuKernel::fs_dir_path_count() const
+{
+	return fs_dir_paths_.size();
 }
 
 u64 PpuKernel::guest_time() const

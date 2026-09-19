@@ -132,6 +132,11 @@ enum SyscallId : u32
 	kSysFsClosedir                = 807,
 	kSysFsStat                    = 808,
 	kSysFsFstat                   = 809,
+	kSysFsLink                    = 810,
+	kSysFsMkdir                   = 811,
+	kSysFsRename                  = 812,
+	kSysFsRmdir                   = 813,
+	kSysFsUnlink                  = 814,
 	kSysFsLseek                   = 818,
 	kSysFsTruncate                = 831,
 	kSysFsFtruncate               = 832,
@@ -163,6 +168,7 @@ constexpr u32 kCellEnotconn = 0x80010016; // event port not connected
 constexpr u32 kCellEbadf    = 0x8001002a; // invalid file descriptor
 constexpr u32 kCellEmfile   = 0x8001002c; // too many files open
 constexpr u32 kCellEnotdir  = 0x8001002e; // not a directory
+constexpr u32 kCellEnotempty = 0x80010036; // directory not empty
 
 // sys_mutex_attribute_t field values (RPCS3 `sys_sync.h` / guest layout).
 constexpr u32 kSyncProtocolFifo          = 1;
@@ -561,10 +567,13 @@ struct KernelMemContainer
 
 // One in-memory file (slice N). Content is shared by path across opens; the
 // byte offset lives on the fd so two opens have independent positions.
+// `alive` is cleared by sys_fs_unlink: the entry becomes a tombstone so open
+// descriptors keep reading it while the name is free for reuse.
 struct KernelFsFile
 {
 	std::string path;
 	std::vector<u8> data;
+	bool alive = true;
 };
 
 // One open file descriptor. `file` indexes `fs_files_` (file descriptors) and
@@ -635,7 +644,8 @@ const SyscallEntry* syscall_lookup(u32 id);
 // sys_console_write; slice N adds the in-memory file subsystem
 // (sys_fs_open/read/write/close); slice O adds in-memory directory enumeration
 // (sys_fs_opendir/readdir/closedir); slice P adds file metadata and positioning
-// (sys_fs_stat/fstat, lseek, truncate/ftruncate). No host threads are used.
+// (sys_fs_stat/fstat, lseek, truncate/ftruncate); slice Q adds path mutations
+// (sys_fs_mkdir/rmdir/unlink/rename/link). No host threads are used.
 class PpuKernel
 {
 public:
@@ -697,6 +707,7 @@ public:
 	std::size_t fs_file_count() const;    // distinct in-memory files
 	std::size_t fs_open_fd_count() const; // currently open descriptors
 	std::size_t fs_dir_count() const;     // currently open directory descriptors
+	std::size_t fs_dir_path_count() const; // explicitly created directories
 
 	// Virtual guest-system clock (nanoseconds) used by timers and usleep/sleep.
 	// Defaults to 0 and is reset by `run`; `set_step_time` optionally advances
@@ -758,6 +769,11 @@ private:
 	DispatchResult handle_fs_lseek(ppu::PpuState& s);
 	DispatchResult handle_fs_truncate(ppu::PpuState& s);
 	DispatchResult handle_fs_ftruncate(ppu::PpuState& s);
+	DispatchResult handle_fs_link(ppu::PpuState& s);
+	DispatchResult handle_fs_mkdir(ppu::PpuState& s);
+	DispatchResult handle_fs_rename(ppu::PpuState& s);
+	DispatchResult handle_fs_rmdir(ppu::PpuState& s);
+	DispatchResult handle_fs_unlink(ppu::PpuState& s);
 
 	DispatchResult handle_mutex_create(ppu::PpuState& s);
 	DispatchResult handle_mutex_destroy(ppu::PpuState& s);
@@ -882,6 +898,13 @@ private:
 	s32 find_fs_fd(u32 id) const;                  // open fd index, or -1
 	void reset_fs();                               // reset fs state (ctor + run)
 
+	// Path helpers (slice Q): a directory exists when it is root, was created
+	// with sys_fs_mkdir, or is implied by a stored file; `find_fs_dir_entry`
+	// locates an explicitly created directory, or -1.
+	bool fs_is_dir(std::string_view path) const;
+	s32 find_fs_dir_entry(std::string_view path) const;
+	bool fs_dir_has_children(std::string_view path) const;
+
 	// Directory helpers (slice O): collect the direct children of `path`
 	// (including "." and "..") from the flat file table, sorted by name.
 	void collect_fs_dir_entries(std::string_view path,
@@ -921,6 +944,7 @@ private:
 	std::vector<KernelMemContainer> mem_containers_; // user memory containers
 	u64 mem_default_used_ = 0;            // bytes charged to the default container
 	std::vector<KernelFsFile> fs_files_;  // in-memory files keyed by guest path
+	std::vector<std::string> fs_dir_paths_; // explicit directories (slice Q)
 	std::vector<KernelFsDir> fs_dirs_;    // directory handles (slice O)
 	std::vector<KernelFsFd> fs_fds_;      // fd table (open and closed entries)
 	u32 next_fd_ = 1;                     // id for the next open descriptor

@@ -239,6 +239,57 @@ void ftruncate_expect(PpuKernel& k, MemorySpace& mem, std::uint32_t fd, std::uin
 	EXPECT_EQ(c.gpr[3], expected_status);
 }
 
+std::uint32_t mkdir_status(PpuKernel& k, MemorySpace& mem, std::uint32_t path_ea,
+                           std::int32_t mode = 0700)
+{
+	PpuState c{mem};
+	c.gpr[3] = path_ea;
+	c.gpr[4] = static_cast<std::uint32_t>(mode);
+	setup_syscall(c, kSysFsMkdir);
+	EXPECT_TRUE(k.dispatch(c).handled);
+	return static_cast<std::uint32_t>(c.gpr[3]);
+}
+
+std::uint32_t rmdir_status(PpuKernel& k, MemorySpace& mem, std::uint32_t path_ea)
+{
+	PpuState c{mem};
+	c.gpr[3] = path_ea;
+	setup_syscall(c, kSysFsRmdir);
+	EXPECT_TRUE(k.dispatch(c).handled);
+	return static_cast<std::uint32_t>(c.gpr[3]);
+}
+
+std::uint32_t unlink_status(PpuKernel& k, MemorySpace& mem, std::uint32_t path_ea)
+{
+	PpuState c{mem};
+	c.gpr[3] = path_ea;
+	setup_syscall(c, kSysFsUnlink);
+	EXPECT_TRUE(k.dispatch(c).handled);
+	return static_cast<std::uint32_t>(c.gpr[3]);
+}
+
+std::uint32_t rename_status(PpuKernel& k, MemorySpace& mem, std::uint32_t from_ea,
+                            std::uint32_t to_ea)
+{
+	PpuState c{mem};
+	c.gpr[3] = from_ea;
+	c.gpr[4] = to_ea;
+	setup_syscall(c, kSysFsRename);
+	EXPECT_TRUE(k.dispatch(c).handled);
+	return static_cast<std::uint32_t>(c.gpr[3]);
+}
+
+std::uint32_t link_status(PpuKernel& k, MemorySpace& mem, std::uint32_t from_ea,
+                          std::uint32_t to_ea)
+{
+	PpuState c{mem};
+	c.gpr[3] = from_ea;
+	c.gpr[4] = to_ea;
+	setup_syscall(c, kSysFsLink);
+	EXPECT_TRUE(k.dispatch(c).handled);
+	return static_cast<std::uint32_t>(c.gpr[3]);
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -247,7 +298,7 @@ void ftruncate_expect(PpuKernel& k, MemorySpace& mem, std::uint32_t fd, std::uin
 
 TEST(SyscallTable, FsSyscallsRegisteredAndImplemented)
 {
-	for (const u32 id : {801u, 802u, 803u, 804u, 805u, 806u, 807u, 808u, 809u, 818u, 831u, 832u})
+	for (const u32 id : {801u, 802u, 803u, 804u, 805u, 806u, 807u, 808u, 809u, 810u, 811u, 812u, 813u, 814u, 818u, 831u, 832u})
 	{
 		const SyscallEntry* e = syscall_lookup(id);
 		ASSERT_TRUE(e != nullptr) << "missing entry for id " << id;
@@ -271,6 +322,16 @@ TEST(SyscallTable, FsSyscallsRegisteredAndImplemented)
 	EXPECT_EQ(syscall_lookup(808)->nargs, 2);
 	EXPECT_EQ(syscall_lookup(809)->name, "sys_fs_fstat");
 	EXPECT_EQ(syscall_lookup(809)->nargs, 2);
+	EXPECT_EQ(syscall_lookup(810)->name, "sys_fs_link");
+	EXPECT_EQ(syscall_lookup(810)->nargs, 2);
+	EXPECT_EQ(syscall_lookup(811)->name, "sys_fs_mkdir");
+	EXPECT_EQ(syscall_lookup(811)->nargs, 2);
+	EXPECT_EQ(syscall_lookup(812)->name, "sys_fs_rename");
+	EXPECT_EQ(syscall_lookup(812)->nargs, 2);
+	EXPECT_EQ(syscall_lookup(813)->name, "sys_fs_rmdir");
+	EXPECT_EQ(syscall_lookup(813)->nargs, 1);
+	EXPECT_EQ(syscall_lookup(814)->name, "sys_fs_unlink");
+	EXPECT_EQ(syscall_lookup(814)->nargs, 1);
 	EXPECT_EQ(syscall_lookup(818)->name, "sys_fs_lseek");
 	EXPECT_EQ(syscall_lookup(818)->nargs, 4);
 	EXPECT_EQ(syscall_lookup(831)->name, "sys_fs_truncate");
@@ -1361,4 +1422,233 @@ TEST(SyncRunFsMeta, TruncateThenSeekEnd)
 	EXPECT_EQ(rdu64(mem.raw() + 0x2010), 4ull);
 	EXPECT_EQ(rdu64(mem.raw() + 0x2040), static_cast<std::uint64_t>(kCellOk));
 	EXPECT_EQ(rdu64(mem.raw() + 0x2020), 2ull);
+}
+
+// ---------------------------------------------------------------------------
+// Slice Q: path mutations
+// ---------------------------------------------------------------------------
+
+TEST(DispatchFs, Mkdir)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	putstr(mem, 0x1000, "d1");
+	putstr(mem, 0x1004, "d1/sub");
+	putstr(mem, 0x1010, "file");
+	putstr(mem, 0x1020, "file/x");
+	putstr(mem, 0x1030, "nope/x");
+	putstr(mem, 0x1040, "/");
+
+	open_file(k, mem, 0x1010, kFsOCreat | kFsORdwr, 0x2000); // file "file"
+
+	EXPECT_EQ(mkdir_status(k, mem, 0x1000), kCellOk);
+	EXPECT_EQ(k.fs_dir_path_count(), 1u);
+	stat_expect(k, mem, 0x1000, 0x2100, kCellOk);
+	EXPECT_EQ(stat_at(mem, 0x2100).mode, static_cast<std::uint32_t>(kFsSIfdir | 0777));
+
+	// mkdir on itself, an existing file, root, and a file parent.
+	EXPECT_EQ(mkdir_status(k, mem, 0x1000), kCellEexist);
+	EXPECT_EQ(mkdir_status(k, mem, 0x1010), kCellEexist);
+	EXPECT_EQ(mkdir_status(k, mem, 0x1040), kCellEexist);
+	EXPECT_EQ(mkdir_status(k, mem, 0x1020), kCellEnotdir);
+
+	// A missing parent is ENOENT; a nested create under an existing dir is OK.
+	EXPECT_EQ(mkdir_status(k, mem, 0x1030), kCellEnoent);
+	EXPECT_EQ(mkdir_status(k, mem, 0x1004), kCellOk);
+	EXPECT_EQ(k.fs_dir_path_count(), 2u);
+
+	// The parent is now non-empty.
+	EXPECT_EQ(rmdir_status(k, mem, 0x1000), kCellEnotempty);
+
+	// Null path is EFAULT.
+	{
+		PpuState c{mem};
+		c.gpr[3] = 0;
+		c.gpr[4] = 0700;
+		setup_syscall(c, kSysFsMkdir);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		EXPECT_EQ(c.gpr[3], kCellEfault);
+	}
+}
+
+TEST(DispatchFs, Rmdir)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	putstr(mem, 0x1000, "d1");
+	putstr(mem, 0x1004, "f");
+	putstr(mem, 0x1008, "missing");
+	putstr(mem, 0x1010, "/");
+	putstr(mem, 0x1014, "d2");
+	putstr(mem, 0x1018, "d2/x");
+
+	open_file(k, mem, 0x1004, kFsOCreat | kFsORdwr, 0x2000); // file "f"
+
+	EXPECT_EQ(mkdir_status(k, mem, 0x1000), kCellOk);
+	EXPECT_EQ(rmdir_status(k, mem, 0x1000), kCellOk);
+	EXPECT_EQ(k.fs_dir_path_count(), 0u);
+	EXPECT_EQ(rmdir_status(k, mem, 0x1000), kCellEnoent); // already gone
+	EXPECT_EQ(rmdir_status(k, mem, 0x1004), kCellEnotdir);
+	EXPECT_EQ(rmdir_status(k, mem, 0x1008), kCellEnoent);
+	EXPECT_EQ(rmdir_status(k, mem, 0x1010), kCellEperm);
+
+	// A directory holding a file is ENOTEMPTY until the file is unlinked.
+	EXPECT_EQ(mkdir_status(k, mem, 0x1014), kCellOk);
+	open_file(k, mem, 0x1018, kFsOCreat | kFsORdwr, 0x2004);
+	EXPECT_EQ(rmdir_status(k, mem, 0x1014), kCellEnotempty);
+	EXPECT_EQ(unlink_status(k, mem, 0x1018), kCellOk);
+	EXPECT_EQ(rmdir_status(k, mem, 0x1014), kCellOk);
+
+	{
+		PpuState c{mem};
+		c.gpr[3] = 0;
+		setup_syscall(c, kSysFsRmdir);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		EXPECT_EQ(c.gpr[3], kCellEfault);
+	}
+}
+
+TEST(DispatchFs, Unlink)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	putstr(mem, 0x1000, "u.txt");
+	putstr(mem, 0x1020, "missing");
+	putstr(mem, 0x1040, "dir");
+	putstr(mem, 0x1060, "/");
+
+	const std::uint32_t fd = open_file(k, mem, 0x1000, kFsOCreat | kFsORdwr, 0x2000);
+	for (std::size_t i = 0; i < 5; i++)
+	{
+		mem.raw()[0x3000 + i] = "hello"[i];
+	}
+	write_at(k, mem, fd, 0x3000, 5, 0x2010);
+	EXPECT_EQ(k.fs_file_count(), 1u);
+
+	EXPECT_EQ(unlink_status(k, mem, 0x1000), kCellOk);
+	EXPECT_EQ(k.fs_file_count(), 0u);
+	stat_expect(k, mem, 0x1000, 0x2100, kCellEnoent);
+
+	// The tombstone keeps already-open descriptors readable (fstat size = 5).
+	{
+		PpuState c{mem};
+		c.gpr[3] = fd;
+		c.gpr[4] = 0x2100;
+		setup_syscall(c, kSysFsFstat);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		EXPECT_EQ(c.gpr[3], kCellOk);
+		EXPECT_EQ(stat_at(mem, 0x2100).size, 5u);
+	}
+
+	// Missing name, directories and root are rejected.
+	EXPECT_EQ(unlink_status(k, mem, 0x1020), kCellEnoent);
+	EXPECT_EQ(mkdir_status(k, mem, 0x1040), kCellOk);
+	EXPECT_EQ(unlink_status(k, mem, 0x1040), kCellEisdir);
+	EXPECT_EQ(unlink_status(k, mem, 0x1060), kCellEisdir);
+	putstr(mem, 0x1080, "dir/x");
+	EXPECT_EQ(unlink_status(k, mem, 0x1080), kCellEnoent); // never created
+
+	// The name is free for reuse.
+	const std::uint32_t fd2 = open_file(k, mem, 0x1000, kFsOCreat | kFsORdwr, 0x2004);
+	EXPECT_EQ(k.fs_file_count(), 1u);
+	ftruncate_expect(k, mem, fd2, 0, kCellOk);
+}
+
+TEST(DispatchFs, Rename)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	putstr(mem, 0x1000, "src.txt");
+	putstr(mem, 0x1020, "dst.txt");
+	putstr(mem, 0x1040, "other");
+	putstr(mem, 0x1060, "missing");
+	putstr(mem, 0x1080, "nope/x");
+	putstr(mem, 0x10a0, "/");
+	putstr(mem, 0x10c0, "d");
+	putstr(mem, 0x10e0, "e");
+	putstr(mem, 0x1100, "d/a");
+	putstr(mem, 0x1120, "e/inner");
+	putstr(mem, 0x1140, "file");
+
+	open_file(k, mem, 0x1140, kFsOCreat | kFsORdwr, 0x2000); // file "file"
+	const std::uint32_t fd = open_file(k, mem, 0x1000, kFsOCreat | kFsORdwr, 0x2004);
+	for (std::size_t i = 0; i < 2; i++)
+	{
+		mem.raw()[0x3000 + i] = "hi"[i];
+	}
+	write_at(k, mem, fd, 0x3000, 2, 0x2010);
+	open_file(k, mem, 0x1040, kFsOCreat | kFsORdwr, 0x2008); // file "other"
+
+	// Plain file rename carries content; the source name disappears.
+	EXPECT_EQ(rename_status(k, mem, 0x1000, 0x1020), kCellOk);
+	stat_expect(k, mem, 0x1000, 0x2100, kCellEnoent);
+	stat_expect(k, mem, 0x1020, 0x2100, kCellOk);
+	EXPECT_EQ(stat_at(mem, 0x2100).size, 2u);
+
+	// Existing destination, missing source, bad parent, root.
+	EXPECT_EQ(rename_status(k, mem, 0x1020, 0x1040), kCellEexist);
+	EXPECT_EQ(rename_status(k, mem, 0x1060, 0x1020), kCellEnoent);
+	EXPECT_EQ(rename_status(k, mem, 0x1020, 0x1080), kCellEnoent);
+	putstr(mem, 0x1160, "file/y");
+	EXPECT_EQ(rename_status(k, mem, 0x1020, 0x1160), kCellEnotdir);
+	EXPECT_EQ(rename_status(k, mem, 0x10a0, 0x1020), kCellEperm);
+
+	// Directory rename moves the subtree; moving into itself is EINVAL.
+	EXPECT_EQ(mkdir_status(k, mem, 0x10c0), kCellOk);
+	open_file(k, mem, 0x1100, kFsOCreat | kFsORdwr, 0x200c); // d/a
+	EXPECT_EQ(rename_status(k, mem, 0x10c0, 0x10e0), kCellOk);
+	stat_expect(k, mem, 0x10c0, 0x2100, kCellEnoent);
+	stat_expect(k, mem, 0x10e0, 0x2100, kCellOk);
+	EXPECT_EQ(stat_at(mem, 0x2100).mode, static_cast<std::uint32_t>(kFsSIfdir | 0777));
+	stat_expect(k, mem, 0x1100, 0x2100, kCellEnoent); // d/a moved with the dir
+	putstr(mem, 0x1180, "e/a");
+	stat_expect(k, mem, 0x1180, 0x2100, kCellOk);
+	EXPECT_EQ(rename_status(k, mem, 0x10e0, 0x1120), kCellEinval);
+
+	// link is an RPCS3 no-op that always succeeds.
+	const std::size_t files = k.fs_file_count();
+	EXPECT_EQ(link_status(k, mem, 0x1020, 0x1040), kCellOk);
+	EXPECT_EQ(k.fs_file_count(), files);
+}
+
+TEST(SyncRunFsMutate, RenameThenStat)
+{
+	MemorySpace mem;
+	putstr(mem, 0x1000, "r");
+	putstr(mem, 0x1004, "s");
+	putstr(mem, 0x1008, "abcd");
+
+	program(mem, 0x100, {
+		// open("r", O_CREAT|O_RDWR, &0x2000), write(fd, "abcd", 4, &0x2010)
+		li(3, 0x1000), li(4, kFsOCreat | kFsORdwr), li(5, 0x2000),
+		li(11, kSysFsOpen), sc_inst(), std_inst(3, 0, 0x2030),
+		lwz(3, 0, 0x2000), li(4, 0x1008), li(5, 4), li(6, 0x2010),
+		li(11, kSysFsWrite), sc_inst(), std_inst(3, 0, 0x2038),
+		// close(fd)
+		lwz(3, 0, 0x2000), li(11, kSysFsClose), sc_inst(), std_inst(3, 0, 0x2040),
+		// rename("r", "s")
+		li(3, 0x1000), li(4, 0x1004),
+		li(11, kSysFsRename), sc_inst(), std_inst(3, 0, 0x2048),
+		// stat("s", &0x2100)
+		li(3, 0x1004), li(4, 0x2100),
+		li(11, kSysFsStat), sc_inst(), std_inst(3, 0, 0x2050),
+		// exit with the low word of the reported size (4)
+		lwz(3, 0, 0x2128), li(11, kSysProcessExit), sc_inst(),
+	});
+	PpuState st{mem};
+	st.nia = 0x100;
+	PpuKernel k;
+
+	const KernelRunResult r = k.run(st, 128);
+	ASSERT_TRUE(r.exited);
+	EXPECT_FALSE(r.illegal);
+	EXPECT_EQ(r.exit_code, 4);
+	EXPECT_EQ(r.steps, 30u);
+
+	EXPECT_EQ(rdu64(mem.raw() + 0x2030), static_cast<std::uint64_t>(kCellOk));
+	EXPECT_EQ(rdu64(mem.raw() + 0x2010), 4ull);
+	EXPECT_EQ(rdu64(mem.raw() + 0x2048), static_cast<std::uint64_t>(kCellOk));
+	EXPECT_EQ(rdu64(mem.raw() + 0x2050), static_cast<std::uint64_t>(kCellOk));
+	EXPECT_EQ(stat_at(mem, 0x2100).size, 4u);
+	EXPECT_EQ(k.fs_file_count(), 1u);
 }
