@@ -28,6 +28,7 @@ add_executable(cellforge_tests
     kernel/kernel_interrupt_tests.cpp
     kernel/kernel_spu_tests.cpp
     kernel/kernel_process_tests.cpp
+    kernel/kernel_memory_tests.cpp
 )
 
 target_compile_definitions(cellforge_tests PRIVATE

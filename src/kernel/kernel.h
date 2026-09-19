@@ -115,6 +115,10 @@ enum SyscallId : u32
 	kSysSpuInitialize             = 169,
 	kSysIsolatedSpuCreateInterruptTag = 233,
 	kSysIsolatedSpuSetIntMask     = 234,
+	kSysMemoryContainerCreate     = 324,
+	kSysMemoryAllocate            = 348,
+	kSysMemoryFree                = 349,
+	kSysMemoryGetUserMemorySize   = 352,
 	kSysTtyRead                   = 402,
 	kSysTtyWrite                  = 403,
 };
@@ -129,6 +133,7 @@ constexpr u32 kCellEinval   = 0x80010002; // invalid argument
 constexpr u32 kCellEnosys   = 0x80010003; // feature not implemented
 constexpr u32 kCellEnomem   = 0x80010004; // out of memory / stack space
 constexpr u32 kCellEsrch    = 0x80010005; // no such thread/object
+constexpr u32 kCellEalign   = 0x80010006; // unaligned size / address
 constexpr u32 kCellEdeadlk  = 0x80010008; // resource (join/lock) would deadlock
 constexpr u32 kCellEperm    = 0x80010009; // operation not permitted
 constexpr u32 kCellEbusy    = 0x8001000a; // resource is busy
@@ -211,6 +216,17 @@ constexpr u32 kSysEventFlagObject         = 0x98; // event flag
 // user code below it is never clobbered.
 constexpr u32 kStackRegionStart = 0x0F000000u;
 constexpr u32 kStackRegionEnd   = 0x10000000u; // == main RAM size
+
+// User-memory subsystem (slice L, RPCS3 `sys_memory.cpp`): the default memory
+// container spans all of main RAM (RPCS3 inits it with `mem_size`); single
+// allocations are carved, `align`-aligned, out of a window below the stacks.
+constexpr u64 kDefaultUserMemorySize = kStackRegionEnd; // default container total
+constexpr u32 kMemContainerIdBase  = 0x3F000000u; // first user container id
+constexpr u32 kMemContainerMax     = 16;          // container table capacity
+constexpr u64 kSysMemPageSize64K   = 0x200ull;    // sys_memory_allocate flags
+constexpr u64 kSysMemPageSize1M    = 0x400ull;
+constexpr u32 kUserAllocStart      = 0x00200000u; // first allocatable address
+constexpr u32 kUserAllocEnd        = kStackRegionStart; // heap ceiling
 
 // What happens to the calling thread after a syscall handler runs.
 enum class DispatchResult
@@ -469,6 +485,27 @@ struct KernelSpu
 	u64 mask[2] = {0, 0};             // interrupt mask per class 0/2
 };
 
+// One live user-memory allocation handed out by sys_memory_allocate.
+struct KernelMemAlloc
+{
+	u32 addr = 0;
+	u32 size = 0;                     // bytes charged to the default container
+};
+
+// One free range in the user-memory heap (sorted ascending, coalesced).
+struct KernelMemRange
+{
+	u32 addr = 0;
+	u32 size = 0;
+};
+
+// One user memory container (ids 0x3F000000 + n, capacity kMemContainerMax).
+struct KernelMemContainer
+{
+	u32 id = 0;
+	u32 size = 0;                     // bytes reserved from the default container
+};
+
 // Summary of a kernel-driven PPU run (wraps ppu::PpuRunResult).
 struct KernelRunResult
 {
@@ -500,7 +537,9 @@ const SyscallEntry* syscall_lookup(u32 id);
 // adds event flags; slice H adds lightweight mutexes; slice I adds timers and
 // interrupt tags; slice J adds the raw/isolated spu subsystem syscalls; slice K
 // adds process & thread introspection (ppid / sdk-version / status / object
-// walks / priority / stack info). No host threads are used.
+// walks / priority / stack info); slice L adds the user-memory subsystem
+// (sys_memory_allocate/free, containers, user memory size). No host threads are
+// used.
 class PpuKernel
 {
 public:
@@ -554,6 +593,11 @@ public:
 	const KernelSpu& spu_at(std::size_t i) const;
 	bool spu_limits_set() const;   // sys_spu_initialize has run
 	u32 spu_max_raw() const;       // current max_raw limit from sys_spu_initialize
+	std::size_t mem_alloc_count() const; // live sys_memory_allocate blocks
+	const KernelMemAlloc& mem_alloc_at(std::size_t i) const;
+	std::size_t mem_container_count() const;
+	const KernelMemContainer& mem_container_at(std::size_t i) const;
+	u64 mem_default_used() const;  // bytes charged to the default container
 
 	// Virtual guest-system clock (nanoseconds) used by timers and usleep/sleep.
 	// Defaults to 0 and is reset by `run`; `set_step_time` optionally advances
@@ -597,6 +641,11 @@ private:
 	DispatchResult handle_process_get_id(ppu::PpuState& s);
 	DispatchResult handle_process_getppid(ppu::PpuState& s);
 	DispatchResult handle_process_get_sdk_version(ppu::PpuState& s);
+
+	DispatchResult handle_memory_container_create(ppu::PpuState& s);
+	DispatchResult handle_memory_allocate(ppu::PpuState& s);
+	DispatchResult handle_memory_free(ppu::PpuState& s);
+	DispatchResult handle_memory_get_user_memory_size(ppu::PpuState& s);
 
 	DispatchResult handle_mutex_create(ppu::PpuState& s);
 	DispatchResult handle_mutex_destroy(ppu::PpuState& s);
@@ -709,6 +758,13 @@ private:
 	void timer_fire_due(KernelTimer& t);                 // expire -> queue, reschedule
 	void fire_due_timers();                              // sweep all live timers
 
+	// User-memory heap helpers (slice L):
+	bool budget_take(u64 amount);      // reserve bytes from the default container
+	void budget_refund(u64 amount);    // release bytes back to the default container
+	u32 alloc_mem(u64 size, u32 align); // carve a `size`/`align` block, or 0
+	bool release_mem(u32 addr);        // free the block at `addr`, refund budget
+	void reset_memory();               // reset heap/budget state (ctor + run)
+
 	u32 pid_;
 	s32 exit_code_;
 	u32 process_sdk_version_ = 0; // SYS_PROCESS_PARAM sdk version (0 until a loader sets it)
@@ -738,6 +794,10 @@ private:
 	std::vector<KernelSpu> spus_;         // raw/isolated spu slots (id == index)
 	bool spu_initialized_ = false;        // sys_spu_initialize has run
 	u32 spu_max_raw_ = 0;                 // max_raw limit from sys_spu_initialize
+	std::vector<KernelMemAlloc> mem_allocs_;     // live sys_memory_allocate blocks
+	std::vector<KernelMemRange> mem_free_;       // free ranges (sorted, coalesced)
+	std::vector<KernelMemContainer> mem_containers_; // user memory containers
+	u64 mem_default_used_ = 0;            // bytes charged to the default container
 	u32 next_sync_id_ = 1;                // object id for the next sync object
 	u64 guest_time_ns_ = 0;               // virtual guest-system clock
 	u64 step_time_ns_ = 0;                // clock advance per guest instruction

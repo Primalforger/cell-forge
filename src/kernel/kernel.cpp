@@ -341,10 +341,10 @@ const SyscallEntry kSyscallTable[] = {
 	{169, "sys_spu_initialize", 2, true, "initializes the spu subsystem limits"},
 	{233, "sys_isolated_spu_create_interrupt_tag", 4, true, "interrupt tag for an isolated spu (ROOT context)"},
 	{234, "sys_isolated_spu_set_int_mask", 3, true, "sets an isolated spu interrupt class mask (ROOT context)"},
-	{324, "sys_memory_container_create", 3, false, "creates a memory container"},
-	{348, "sys_memory_allocate", 2, false, "allocates main memory"},
-	{349, "sys_memory_free", 1, false, "frees main memory"},
-	{352, "sys_memory_get_user_memory_size", 2, false, "queries user memory totals"},
+	{324, "sys_memory_container_create", 2, true, "creates a user memory container"},
+	{348, "sys_memory_allocate", 3, true, "allocates user memory"},
+	{349, "sys_memory_free", 1, true, "frees user memory"},
+	{352, "sys_memory_get_user_memory_size", 1, true, "queries user memory totals"},
 	{398, "sys_console_write", 4, false, "writes a diagnostic message to the console"},
 	{402, "sys_tty_read", 4, true, "reads from the TTY (no input available)"},
 	{403, "sys_tty_write", 4, true, "writes to the TTY (host stderr)"},
@@ -403,6 +403,16 @@ PpuKernel::PpuKernel()
 	  clock_(host_clock),
 	  console_(&std::cerr)
 {
+	reset_memory();
+}
+
+void PpuKernel::reset_memory()
+{
+	mem_allocs_.clear();
+	mem_free_.clear();
+	mem_free_.push_back(KernelMemRange{kUserAllocStart, kUserAllocEnd - kUserAllocStart});
+	mem_containers_.clear();
+	mem_default_used_ = kPrimaryStackSize; // primary stack reservation (RPCS3 take())
 }
 
 const SyscallEntry* PpuKernel::lookup(u32 id) const
@@ -453,6 +463,10 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysPpuThreadSetPriority:     return {true, handle_ppu_thread_set_priority(state)};
 	case kSysPpuThreadGetPriority:     return {true, handle_ppu_thread_get_priority(state)};
 	case kSysPpuThreadGetStackInformation: return {true, handle_ppu_thread_get_stack_information(state)};
+	case kSysMemoryContainerCreate:   return {true, handle_memory_container_create(state)};
+	case kSysMemoryAllocate:          return {true, handle_memory_allocate(state)};
+	case kSysMemoryFree:              return {true, handle_memory_free(state)};
+	case kSysMemoryGetUserMemorySize: return {true, handle_memory_get_user_memory_size(state)};
 	case kSysMutexCreate:              return {true, handle_mutex_create(state)};
 	case kSysMutexDestroy:             return {true, handle_mutex_destroy(state)};
 	case kSysMutexLock:                return {true, handle_mutex_lock(state)};
@@ -2806,6 +2820,106 @@ std::size_t PpuKernel::live_raw_spu_count() const
 	return n;
 }
 
+// ---- Slice L: user-memory heap helpers (RPCS3 lv2_memory_container) ----
+
+bool PpuKernel::budget_take(u64 amount)
+{
+	if (kDefaultUserMemorySize - mem_default_used_ < amount)
+	{
+		return false;
+	}
+	mem_default_used_ += amount;
+	return true;
+}
+
+void PpuKernel::budget_refund(u64 amount)
+{
+	mem_default_used_ -= amount;
+}
+
+u32 PpuKernel::alloc_mem(u64 size, u32 align)
+{
+	// First-fit over the sorted (coalesced) free-range list: carve the first
+	// range that can host an `align`-aligned block of `size` bytes.
+	if (size == 0 || size > static_cast<u64>(kUserAllocEnd) - kUserAllocStart)
+	{
+		return 0;
+	}
+	for (std::size_t i = 0; i < mem_free_.size(); i++)
+	{
+		const KernelMemRange& r = mem_free_[i];
+		const u64 cand = (static_cast<u64>(r.addr) + align - 1u) & ~(static_cast<u64>(align) - 1u);
+		if (cand + size > static_cast<u64>(r.addr) + r.size)
+		{
+			continue;
+		}
+		const std::size_t lo = static_cast<std::size_t>(cand - r.addr);
+		const std::size_t hi = static_cast<std::size_t>((static_cast<u64>(r.addr) + r.size) - (cand + size));
+		if (lo == 0 && hi == 0)
+		{
+			mem_free_.erase(mem_free_.begin() + static_cast<std::ptrdiff_t>(i));
+		}
+		else if (lo == 0)
+		{
+			mem_free_[i] = KernelMemRange{static_cast<u32>(cand + size), static_cast<u32>(hi)};
+		}
+		else if (hi == 0)
+		{
+			mem_free_[i] = KernelMemRange{r.addr, static_cast<u32>(lo)};
+		}
+		else
+		{
+			mem_free_[i] = KernelMemRange{r.addr, static_cast<u32>(lo)};
+			mem_free_.insert(mem_free_.begin() + static_cast<std::ptrdiff_t>(i + 1),
+			                 KernelMemRange{static_cast<u32>(cand + size), static_cast<u32>(hi)});
+		}
+		mem_allocs_.push_back(KernelMemAlloc{static_cast<u32>(cand), static_cast<u32>(size)});
+		return static_cast<u32>(cand);
+	}
+	return 0;
+}
+
+bool PpuKernel::release_mem(u32 addr)
+{
+	// Find the allocation by base address, refund its budget, and put its range
+	// back into the free list, coalescing with adjacent ranges.
+	std::size_t ai = 0;
+	for (; ai < mem_allocs_.size(); ai++)
+	{
+		if (mem_allocs_[ai].addr == addr)
+		{
+			break;
+		}
+	}
+	if (ai == mem_allocs_.size())
+	{
+		return false;
+	}
+	const u32 size = mem_allocs_[ai].size;
+	mem_allocs_.erase(mem_allocs_.begin() + static_cast<std::ptrdiff_t>(ai));
+	budget_refund(size);
+
+	std::size_t i = 0;
+	while (i < mem_free_.size() && mem_free_[i].addr < addr)
+	{
+		i++;
+	}
+	mem_free_.insert(mem_free_.begin() + static_cast<std::ptrdiff_t>(i), KernelMemRange{addr, size});
+	if (i > 0 && static_cast<u64>(mem_free_[i - 1].addr) + mem_free_[i - 1].size == mem_free_[i].addr)
+	{
+		mem_free_[i - 1].size += mem_free_[i].size;
+		mem_free_.erase(mem_free_.begin() + static_cast<std::ptrdiff_t>(i));
+		i--;
+	}
+	while (i + 1 < mem_free_.size() &&
+	       static_cast<u64>(mem_free_[i].addr) + mem_free_[i].size == mem_free_[i + 1].addr)
+	{
+		mem_free_[i].size += mem_free_[i + 1].size;
+		mem_free_.erase(mem_free_.begin() + static_cast<std::ptrdiff_t>(i + 1));
+	}
+	return true;
+}
+
 DispatchResult PpuKernel::handle_spu_initialize(ppu::PpuState& s)
 {
 	// sys_spu_initialize(u32 max_usable_spu, u32 max_raw_spu)
@@ -3254,6 +3368,133 @@ DispatchResult PpuKernel::handle_ppu_thread_get_stack_information(ppu::PpuState&
 	return DispatchResult::Continue;
 }
 
+// ---- Slice L: user memory (RPCS3 sys_memory.cpp) ----
+
+DispatchResult PpuKernel::handle_memory_container_create(ppu::PpuState& s)
+{
+	// sys_memory_container_create(u32* cid, u64 size): rounds `size` down to a
+	// 1 MiB multiple, reserves it from the default container, and returns a new
+	// container id (0x3F000000 + n).
+	const u32 cid_ptr = static_cast<u32>(s.gpr[3]);
+	if (cid_ptr == 0 || !s.mem.valid(cid_ptr, 4))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	u64 size = s.gpr[4] & ~0xfffffull; // round down to 1 MiB granularity
+	if (size == 0)
+	{
+		s.gpr[3] = kCellEnomem;
+		return DispatchResult::Continue;
+	}
+	if (!budget_take(size))
+	{
+		s.gpr[3] = kCellEnomem;
+		return DispatchResult::Continue;
+	}
+	// Container table full: RPCS3 idm::make fails after the budget is taken.
+	if (mem_containers_.size() >= kMemContainerMax)
+	{
+		budget_refund(size);
+		s.gpr[3] = kCellEagain;
+		return DispatchResult::Continue;
+	}
+	const u32 id = kMemContainerIdBase + static_cast<u32>(mem_containers_.size());
+	mem_containers_.push_back(KernelMemContainer{id, static_cast<u32>(size)});
+	write_be_u32(s, cid_ptr, id);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_memory_allocate(ppu::PpuState& s)
+{
+	// sys_memory_allocate(u64 size, u64 flags, u32* alloc_addr): 64K/1M-aligned
+	// user allocation charged to the default container. Ordering mirrors RPCS3:
+	// budget first, address-map second, the out-param last (a bad out-param
+	// still momentarily allocates and is freed via the normal path).
+	const u64 size = s.gpr[3];
+	const u64 flags = s.gpr[4];
+	const u32 addr_ptr = static_cast<u32>(s.gpr[5]);
+
+	if (size == 0)
+	{
+		s.gpr[3] = kCellEalign;
+		return DispatchResult::Continue;
+	}
+	const u32 align = flags == kSysMemPageSize1M ? 0x100000u :
+	                  flags == kSysMemPageSize64K ? 0x10000u :
+	                  flags == 0 ? 0x100000u : 0;
+	if (align == 0)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	if (size % align != 0)
+	{
+		s.gpr[3] = kCellEalign;
+		return DispatchResult::Continue;
+	}
+	if (!budget_take(size))
+	{
+		s.gpr[3] = kCellEnomem;
+		return DispatchResult::Continue;
+	}
+	const u32 addr = alloc_mem(size, align);
+	if (addr == 0)
+	{
+		budget_refund(size);
+		s.gpr[3] = kCellEnomem;
+		return DispatchResult::Continue;
+	}
+	if (addr_ptr == 0 || !s.mem.valid(addr_ptr, 4))
+	{
+		release_mem(addr); // full free path refunds the budget (RPCS3 sys_memory_free)
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	write_be_u32(s, addr_ptr, addr);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_memory_free(ppu::PpuState& s)
+{
+	// sys_memory_free(u32 addr): frees an allocation base and refunds its bytes
+	// to the default container. Unknown or mid-allocation addresses are EINVAL
+	// (RPCS3 asserts on an unregistered 64K page; EINVAL here).
+	const u32 addr = static_cast<u32>(s.gpr[3]);
+	if (!release_mem(addr))
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_memory_get_user_memory_size(ppu::PpuState& s)
+{
+	// sys_memory_get_user_memory_size(sys_memory_info_t* info): writes
+	// total = default container minus other containers (RPCS3 subtracts each
+	// created container's size) and available = default container minus use.
+	const u32 info_ptr = static_cast<u32>(s.gpr[3]);
+	if (info_ptr == 0 || !s.mem.valid(info_ptr, 8))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	u64 total = kDefaultUserMemorySize;
+	for (const KernelMemContainer& ct : mem_containers_)
+	{
+		total -= ct.size;
+	}
+	const u64 avail = kDefaultUserMemorySize - mem_default_used_;
+	write_be_u32(s, info_ptr, static_cast<u32>(total));
+	write_be_u32(s, info_ptr + 4, static_cast<u32>(avail));
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
 KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 {
 	KernelRunResult total;
@@ -3278,6 +3519,7 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 	spus_.clear();
 	spu_initialized_ = false;
 	spu_max_raw_ = 0;
+	reset_memory();
 	next_sync_id_ = 1;
 	guest_time_ns_ = 0;
 	process_sdk_version_ = 0;
@@ -3580,6 +3822,31 @@ bool PpuKernel::spu_limits_set() const
 u32 PpuKernel::spu_max_raw() const
 {
 	return spu_max_raw_;
+}
+
+std::size_t PpuKernel::mem_alloc_count() const
+{
+	return mem_allocs_.size();
+}
+
+const KernelMemAlloc& PpuKernel::mem_alloc_at(std::size_t i) const
+{
+	return mem_allocs_.at(i);
+}
+
+std::size_t PpuKernel::mem_container_count() const
+{
+	return mem_containers_.size();
+}
+
+const KernelMemContainer& PpuKernel::mem_container_at(std::size_t i) const
+{
+	return mem_containers_.at(i);
+}
+
+u64 PpuKernel::mem_default_used() const
+{
+	return mem_default_used_;
 }
 
 u64 PpuKernel::guest_time() const
