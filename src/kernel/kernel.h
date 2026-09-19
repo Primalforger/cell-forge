@@ -127,6 +127,9 @@ enum SyscallId : u32
 	kSysFsRead                    = 802,
 	kSysFsWrite                   = 803,
 	kSysFsClose                   = 804,
+	kSysFsOpendir                 = 805,
+	kSysFsReaddir                 = 806,
+	kSysFsClosedir                = 807,
 };
 
 // Cell PPE timebase frequency (79.8 MHz), constant on all PS3 hardware.
@@ -153,6 +156,7 @@ constexpr u32 kCellEisconn  = 0x80010015; // event port already connected
 constexpr u32 kCellEnotconn = 0x80010016; // event port not connected
 constexpr u32 kCellEbadf    = 0x8001002a; // invalid file descriptor
 constexpr u32 kCellEmfile   = 0x8001002c; // too many files open
+constexpr u32 kCellEnotdir  = 0x8001002e; // not a directory
 
 // sys_mutex_attribute_t field values (RPCS3 `sys_sync.h` / guest layout).
 constexpr u32 kSyncProtocolFifo          = 1;
@@ -252,6 +256,14 @@ constexpr s32 kFsOAppend  = 0x400;   // 0002000
 constexpr s32 kFsOUnk     = 0x40000; // 01000000 (RPCS3 accepts/ignores)
 constexpr u32 kFsMaxOpenFds = 64;    // open fd table capacity -> EMFILE
 constexpr u32 kFsPathMax    = 0x1000; // guest path (incl. NUL) search cap
+
+// Directory enumeration (slice O, RPCS3 `sys_fs.h`). CellFsDirent is a packed
+// 258-byte guest struct: d_type (u8), d_namlen (u8), d_name[256].
+constexpr u32 kFsMaxFileName = 255;  // CELL_FS_MAX_FS_FILE_NAME_LENGTH
+constexpr u32 kFsDirentSize  = 258;  // sizeof(CellFsDirent)
+constexpr u8 kFsTypeUnknown   = 0;   // CELL_FS_TYPE_UNKNOWN
+constexpr u8 kFsTypeDirectory = 1;   // CELL_FS_TYPE_DIRECTORY
+constexpr u8 kFsTypeRegular   = 2;   // CELL_FS_TYPE_REGULAR
 
 // What happens to the calling thread after a syscall handler runs.
 enum class DispatchResult
@@ -539,15 +551,36 @@ struct KernelFsFile
 	std::vector<u8> data;
 };
 
-// One open file descriptor. `file` indexes `fs_files_`, `pos` is the per-fd
-// byte offset, `flags` are the original CELL_FS_O_* bits.
+// One open file descriptor. `file` indexes `fs_files_` (file descriptors) and
+// `dir` indexes `fs_dirs_` (directory descriptors); `is_dir` selects which is
+// live. `pos` is the per-fd byte offset, `flags` the original CELL_FS_O_* bits.
 struct KernelFsFd
 {
 	u32 id = 0;
 	std::size_t file = 0;
+	std::size_t dir = 0;
 	s32 flags = 0;
 	u64 pos = 0;
+	bool is_dir = false;
 	bool open = false;
+};
+
+// One materialized directory entry (slice O). `directory` maps to
+// CELL_FS_TYPE_DIRECTORY vs CELL_FS_TYPE_REGULAR.
+struct KernelFsDirEntry
+{
+	std::string name;
+	bool directory = false;
+};
+
+// A directory handle snapshot (slice O). The in-memory VFS is flat, so
+// `entries` is captured at sys_fs_opendir time (".", "..", then children) and
+// `cursor` walks it across successive sys_fs_readdir calls.
+struct KernelFsDir
+{
+	std::string path;
+	std::vector<KernelFsDirEntry> entries;
+	std::size_t cursor = 0;
 };
 
 // Summary of a kernel-driven PPU run (wraps ppu::PpuRunResult).
@@ -584,7 +617,8 @@ const SyscallEntry* syscall_lookup(u32 id);
 // walks / priority / stack info); slice L adds the user-memory subsystem
 // (sys_memory_allocate/free, containers, user memory size); slice M adds
 // sys_console_write; slice N adds the in-memory file subsystem
-// (sys_fs_open/read/write/close). No host threads are used.
+// (sys_fs_open/read/write/close); slice O adds in-memory directory enumeration
+// (sys_fs_opendir/readdir/closedir). No host threads are used.
 class PpuKernel
 {
 public:
@@ -645,6 +679,7 @@ public:
 	u64 mem_default_used() const;  // bytes charged to the default container
 	std::size_t fs_file_count() const;    // distinct in-memory files
 	std::size_t fs_open_fd_count() const; // currently open descriptors
+	std::size_t fs_dir_count() const;     // currently open directory descriptors
 
 	// Virtual guest-system clock (nanoseconds) used by timers and usleep/sleep.
 	// Defaults to 0 and is reset by `run`; `set_step_time` optionally advances
@@ -698,6 +733,9 @@ private:
 	DispatchResult handle_fs_read(ppu::PpuState& s);
 	DispatchResult handle_fs_write(ppu::PpuState& s);
 	DispatchResult handle_fs_close(ppu::PpuState& s);
+	DispatchResult handle_fs_opendir(ppu::PpuState& s);
+	DispatchResult handle_fs_readdir(ppu::PpuState& s);
+	DispatchResult handle_fs_closedir(ppu::PpuState& s);
 
 	DispatchResult handle_mutex_create(ppu::PpuState& s);
 	DispatchResult handle_mutex_destroy(ppu::PpuState& s);
@@ -822,6 +860,11 @@ private:
 	s32 find_fs_fd(u32 id) const;                  // open fd index, or -1
 	void reset_fs();                               // reset fs state (ctor + run)
 
+	// Directory helpers (slice O): collect the direct children of `path`
+	// (including "." and "..") from the flat file table, sorted by name.
+	void collect_fs_dir_entries(std::string_view path,
+	                            std::vector<KernelFsDirEntry>& out) const;
+
 	u32 pid_;
 	s32 exit_code_;
 	u32 process_sdk_version_ = 0; // SYS_PROCESS_PARAM sdk version (0 until a loader sets it)
@@ -856,6 +899,7 @@ private:
 	std::vector<KernelMemContainer> mem_containers_; // user memory containers
 	u64 mem_default_used_ = 0;            // bytes charged to the default container
 	std::vector<KernelFsFile> fs_files_;  // in-memory files keyed by guest path
+	std::vector<KernelFsDir> fs_dirs_;    // directory handles (slice O)
 	std::vector<KernelFsFd> fs_fds_;      // fd table (open and closed entries)
 	u32 next_fd_ = 1;                     // id for the next open descriptor
 	u32 next_sync_id_ = 1;                // object id for the next sync object

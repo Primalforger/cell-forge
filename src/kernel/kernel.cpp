@@ -375,6 +375,9 @@ const SyscallEntry kSyscallTable[] = {
 	{802, "sys_fs_read", 5, true, "reads bytes from a file descriptor"},
 	{803, "sys_fs_write", 5, true, "writes bytes to a file descriptor"},
 	{804, "sys_fs_close", 1, true, "closes a file descriptor"},
+	{805, "sys_fs_opendir", 2, true, "opens a directory for enumeration"},
+	{806, "sys_fs_readdir", 3, true, "reads the next directory entry"},
+	{807, "sys_fs_closedir", 1, true, "closes a directory descriptor"},
 };
 
 static_assert(std::size(kSyscallTable) > 0, "empty syscall table");
@@ -495,6 +498,9 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysFsRead:                  return {true, handle_fs_read(state)};
 	case kSysFsWrite:                 return {true, handle_fs_write(state)};
 	case kSysFsClose:                 return {true, handle_fs_close(state)};
+	case kSysFsOpendir:               return {true, handle_fs_opendir(state)};
+	case kSysFsReaddir:               return {true, handle_fs_readdir(state)};
+	case kSysFsClosedir:              return {true, handle_fs_closedir(state)};
 	case kSysMutexCreate:              return {true, handle_mutex_create(state)};
 	case kSysMutexDestroy:             return {true, handle_mutex_destroy(state)};
 	case kSysMutexLock:                return {true, handle_mutex_lock(state)};
@@ -3577,6 +3583,7 @@ s32 PpuKernel::find_fs_fd(u32 id) const
 void PpuKernel::reset_fs()
 {
 	fs_files_.clear();
+	fs_dirs_.clear();
 	fs_fds_.clear();
 	next_fd_ = 1;
 }
@@ -3638,7 +3645,7 @@ DispatchResult PpuKernel::handle_fs_open(ppu::PpuState& s)
 	}
 
 	const u32 id = next_fd_++;
-	fs_fds_.push_back(KernelFsFd{id, static_cast<std::size_t>(fi), flags, 0, true});
+	fs_fds_.push_back(KernelFsFd{id, static_cast<std::size_t>(fi), 0, flags, 0, false, true});
 	write_be_u32(s, fd_ptr, id);
 	s.gpr[3] = kCellOk;
 	return DispatchResult::Continue;
@@ -3666,7 +3673,8 @@ DispatchResult PpuKernel::handle_fs_read(ppu::PpuState& s)
 		return DispatchResult::Continue;
 	}
 	const s32 xi = find_fs_fd(fd);
-	if (xi < 0 || (nbytes != 0 && (fs_fds_[xi].flags & kFsOWronly) != 0))
+	if (xi < 0 || fs_fds_[xi].is_dir ||
+	    (nbytes != 0 && (fs_fds_[xi].flags & kFsOWronly) != 0))
 	{
 		write_be_u64(s, nread_ptr, 0);
 		s.gpr[3] = kCellEbadf;
@@ -3720,7 +3728,8 @@ DispatchResult PpuKernel::handle_fs_write(ppu::PpuState& s)
 		return DispatchResult::Continue;
 	}
 	const s32 xi = find_fs_fd(fd);
-	if (xi < 0 || (nbytes != 0 && (fs_fds_[xi].flags & kFsOAccmode) == kFsORdonly))
+	if (xi < 0 || fs_fds_[xi].is_dir ||
+	    (nbytes != 0 && (fs_fds_[xi].flags & kFsOAccmode) == kFsORdonly))
 	{
 		write_be_u64(s, nwrite_ptr, 0);
 		s.gpr[3] = kCellEbadf;
@@ -3755,10 +3764,187 @@ DispatchResult PpuKernel::handle_fs_write(ppu::PpuState& s)
 
 DispatchResult PpuKernel::handle_fs_close(ppu::PpuState& s)
 {
-	// sys_fs_close(fd): unknown/closed fd is EBADF; file content persists.
+	// sys_fs_close(fd): unknown/closed fd is EBADF; a directory descriptor must
+	// be released with sys_fs_closedir. File content persists.
 	const u32 fd = static_cast<u32>(s.gpr[3]);
 	const s32 xi = find_fs_fd(fd);
-	if (xi < 0)
+	if (xi < 0 || fs_fds_[xi].is_dir)
+	{
+		s.gpr[3] = kCellEbadf;
+		return DispatchResult::Continue;
+	}
+	fs_fds_[static_cast<std::size_t>(xi)].open = false;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+// ---- Slice O: in-memory directory enumeration (RPCS3 sys_fs.cpp) ----
+
+void PpuKernel::collect_fs_dir_entries(std::string_view path,
+                                       std::vector<KernelFsDirEntry>& out) const
+{
+	out.clear();
+	out.push_back(KernelFsDirEntry{".", true});
+	out.push_back(KernelFsDirEntry{"..", true});
+
+	// A bare root "/" matches all top-level components; otherwise children must
+	// live directly under `path/`.
+	std::string prefix;
+	if (path != "/")
+	{
+		prefix.assign(path);
+		prefix.push_back('/');
+	}
+
+	for (const KernelFsFile& f : fs_files_)
+	{
+		std::string_view rest;
+		if (prefix.empty())
+		{
+			rest = f.path;
+		}
+		else if (f.path.compare(0, prefix.size(), prefix) == 0)
+		{
+			rest = std::string_view(f.path).substr(prefix.size());
+		}
+		else
+		{
+			continue;
+		}
+		if (rest.empty())
+		{
+			continue;
+		}
+		const std::size_t slash = rest.find('/');
+		const bool dir = slash != std::string_view::npos;
+		const std::string_view name = dir ? rest.substr(0, slash) : rest;
+		if (name.empty())
+		{
+			continue;
+		}
+		bool dup = false;
+		for (KernelFsDirEntry& e : out)
+		{
+			if (e.name == name)
+			{
+				e.directory = e.directory || dir;
+				dup = true;
+				break;
+			}
+		}
+		if (!dup)
+		{
+			out.push_back(KernelFsDirEntry{std::string(name), dir});
+		}
+	}
+
+	std::sort(out.begin() + 2, out.end(),
+	          [](const KernelFsDirEntry& a, const KernelFsDirEntry& b) {
+		          return a.name < b.name;
+	          });
+}
+
+DispatchResult PpuKernel::handle_fs_opendir(ppu::PpuState& s)
+{
+	// sys_fs_opendir(path, fd*): the flat in-memory VFS synthesizes a listing
+	// for any path that is a prefix of stored files. An exact file match is
+	// ENOTDIR; a path with no descendant files is ENOENT; a full fd table is
+	// EMFILE.
+	const u32 path_ptr = static_cast<u32>(s.gpr[3]);
+	const u32 fd_ptr = static_cast<u32>(s.gpr[4]);
+
+	if (fd_ptr == 0 || !s.mem.valid(fd_ptr, 4))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	std::string path;
+	if (!read_guest_cstr(s, path_ptr, path))
+	{
+		s.gpr[3] = (path_ptr == 0 || !s.mem.valid(path_ptr, 1)) ? kCellEfault : kCellEinval;
+		return DispatchResult::Continue;
+	}
+	while (path.size() > 1 && path.back() == '/')
+	{
+		path.pop_back();
+	}
+	if (find_fs_file(path) >= 0)
+	{
+		s.gpr[3] = kCellEnotdir;
+		return DispatchResult::Continue;
+	}
+
+	std::vector<KernelFsDirEntry> entries;
+	collect_fs_dir_entries(path, entries);
+	if (entries.size() <= 2 && path != "/")
+	{
+		s.gpr[3] = kCellEnoent;
+		return DispatchResult::Continue;
+	}
+	if (fs_open_fd_count() >= kFsMaxOpenFds)
+	{
+		s.gpr[3] = kCellEmfile;
+		return DispatchResult::Continue;
+	}
+
+	const u32 id = next_fd_++;
+	fs_dirs_.push_back(KernelFsDir{path, std::move(entries), 0});
+	fs_fds_.push_back(KernelFsFd{id, 0, fs_dirs_.size() - 1, kFsORdonly, 0, true, true});
+	write_be_u32(s, fd_ptr, id);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_fs_readdir(ppu::PpuState& s)
+{
+	// sys_fs_readdir(fd, CellFsDirent* dir, nread*): writes one entry and sets
+	// nread = sizeof(CellFsDirent) = 258. At end of listing it writes an
+	// all-zero entry with nread = 0 (RPCS3 zeroes only the first three fields
+	// on non-hdd1 mounts; CellForge zero-fills for determinism).
+	const u32 fd = static_cast<u32>(s.gpr[3]);
+	const u32 dir_ptr = static_cast<u32>(s.gpr[4]);
+	const u32 nread_ptr = static_cast<u32>(s.gpr[5]);
+
+	if (dir_ptr == 0 || nread_ptr == 0 || !s.mem.valid(dir_ptr, kFsDirentSize) ||
+	    !s.mem.valid(nread_ptr, 8))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	const s32 xi = find_fs_fd(fd);
+	if (xi < 0 || !fs_fds_[xi].is_dir)
+	{
+		s.gpr[3] = kCellEbadf;
+		return DispatchResult::Continue;
+	}
+
+	KernelFsDir& d = fs_dirs_[fs_fds_[xi].dir];
+	u8* out = s.mem.ptr(dir_ptr);
+	std::memset(out, 0, kFsDirentSize);
+	u64 nread = 0;
+	if (d.cursor < d.entries.size())
+	{
+		const KernelFsDirEntry& e = d.entries[d.cursor++];
+		out[0] = e.directory ? kFsTypeDirectory : kFsTypeRegular;
+		const std::size_t n = std::min<std::size_t>(e.name.size(), kFsMaxFileName);
+		out[1] = static_cast<u8>(n);
+		if (n != 0)
+		{
+			std::memcpy(out + 2, e.name.data(), n);
+		}
+		nread = kFsDirentSize;
+	}
+	write_be_u64(s, nread_ptr, nread);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_fs_closedir(ppu::PpuState& s)
+{
+	// sys_fs_closedir(fd): an unknown fd or a file descriptor is EBADF.
+	const u32 fd = static_cast<u32>(s.gpr[3]);
+	const s32 xi = find_fs_fd(fd);
+	if (xi < 0 || !fs_fds_[xi].is_dir)
 	{
 		s.gpr[3] = kCellEbadf;
 		return DispatchResult::Continue;
@@ -4134,6 +4320,19 @@ std::size_t PpuKernel::fs_open_fd_count() const
 	for (const KernelFsFd& f : fs_fds_)
 	{
 		if (f.open)
+		{
+			n++;
+		}
+	}
+	return n;
+}
+
+std::size_t PpuKernel::fs_dir_count() const
+{
+	std::size_t n = 0;
+	for (const KernelFsFd& f : fs_fds_)
+	{
+		if (f.open && f.is_dir)
 		{
 			n++;
 		}

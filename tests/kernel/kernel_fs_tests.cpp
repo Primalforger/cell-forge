@@ -92,6 +92,62 @@ void setup_syscall(PpuState& st, std::uint32_t id)
 	st.halted = true;
 }
 
+std::uint32_t lbz(std::uint32_t rt, std::uint32_t ra, std::int16_t ds)
+{
+	return (34u << 26) | (rt << 21) | (ra << 16) | (static_cast<std::uint32_t>(ds) & 0xffffu);
+}
+
+std::uint32_t open_file(PpuKernel& k, MemorySpace& mem, std::uint32_t path_ea,
+                        std::int32_t flags, std::uint32_t fd_ea)
+{
+	PpuState c{mem};
+	c.gpr[3] = path_ea;
+	c.gpr[4] = static_cast<std::uint32_t>(flags);
+	c.gpr[5] = fd_ea;
+	setup_syscall(c, kSysFsOpen);
+	EXPECT_TRUE(k.dispatch(c).handled);
+	EXPECT_EQ(c.gpr[3], kCellOk);
+	return rd32(mem.raw() + fd_ea);
+}
+
+std::uint32_t open_dir(PpuKernel& k, MemorySpace& mem, std::uint32_t path_ea,
+                       std::uint32_t fd_ea)
+{
+	PpuState c{mem};
+	c.gpr[3] = path_ea;
+	c.gpr[4] = fd_ea;
+	setup_syscall(c, kSysFsOpendir);
+	EXPECT_TRUE(k.dispatch(c).handled);
+	EXPECT_EQ(c.gpr[3], kCellOk);
+	return rd32(mem.raw() + fd_ea);
+}
+
+struct DirEntResult
+{
+	std::uint8_t type = 0;
+	std::uint8_t namlen = 0;
+	std::string name;
+	std::uint64_t nread = 0;
+};
+
+DirEntResult read_dir(PpuKernel& k, MemorySpace& mem, std::uint32_t fd,
+                      std::uint32_t dirent_ea, std::uint32_t nread_ea)
+{
+	PpuState c{mem};
+	c.gpr[3] = fd;
+	c.gpr[4] = dirent_ea;
+	c.gpr[5] = nread_ea;
+	setup_syscall(c, kSysFsReaddir);
+	EXPECT_TRUE(k.dispatch(c).handled);
+	EXPECT_EQ(c.gpr[3], kCellOk);
+	DirEntResult r;
+	r.type = mem.raw()[dirent_ea];
+	r.namlen = mem.raw()[dirent_ea + 1];
+	r.name.assign(reinterpret_cast<const char*>(mem.raw() + dirent_ea + 2), r.namlen);
+	r.nread = rdu64(mem.raw() + nread_ea);
+	return r;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -100,7 +156,7 @@ void setup_syscall(PpuState& st, std::uint32_t id)
 
 TEST(SyscallTable, FsSyscallsRegisteredAndImplemented)
 {
-	for (const u32 id : {801u, 802u, 803u, 804u})
+	for (const u32 id : {801u, 802u, 803u, 804u, 805u, 806u, 807u})
 	{
 		const SyscallEntry* e = syscall_lookup(id);
 		ASSERT_TRUE(e != nullptr) << "missing entry for id " << id;
@@ -114,6 +170,12 @@ TEST(SyscallTable, FsSyscallsRegisteredAndImplemented)
 	EXPECT_EQ(syscall_lookup(803)->nargs, 5);
 	EXPECT_EQ(syscall_lookup(804)->name, "sys_fs_close");
 	EXPECT_EQ(syscall_lookup(804)->nargs, 1);
+	EXPECT_EQ(syscall_lookup(805)->name, "sys_fs_opendir");
+	EXPECT_EQ(syscall_lookup(805)->nargs, 2);
+	EXPECT_EQ(syscall_lookup(806)->name, "sys_fs_readdir");
+	EXPECT_EQ(syscall_lookup(806)->nargs, 3);
+	EXPECT_EQ(syscall_lookup(807)->name, "sys_fs_closedir");
+	EXPECT_EQ(syscall_lookup(807)->nargs, 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -597,4 +659,294 @@ TEST(SyncRunFs, WriteReadRoundTrip)
 	EXPECT_EQ(std::memcmp(mem.raw() + 0x1008, "hi", 2), 0);
 	EXPECT_EQ(k.fs_file_count(), 1u);
 	EXPECT_EQ(k.fs_open_fd_count(), 1u);
+}
+
+// ---------------------------------------------------------------------------
+// Slice O: directory enumeration
+// ---------------------------------------------------------------------------
+
+TEST(DispatchFs, OpenDirEnumerate)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	putstr(mem, 0x1000, "dir/a.txt");
+	putstr(mem, 0x1010, "dir/b.txt");
+	putstr(mem, 0x1020, "dir/sub/c.txt");
+	putstr(mem, 0x1030, "top.txt");
+	putstr(mem, 0x1040, "dir");
+	putstr(mem, 0x1050, "dir/sub");
+	putstr(mem, 0x1060, "/");
+
+	open_file(k, mem, 0x1000, kFsOCreat | kFsORdwr, 0x2000);
+	open_file(k, mem, 0x1010, kFsOCreat | kFsORdwr, 0x2004);
+	open_file(k, mem, 0x1020, kFsOCreat | kFsORdwr, 0x2008);
+	open_file(k, mem, 0x1030, kFsOCreat | kFsORdwr, 0x200c);
+	EXPECT_EQ(k.fs_file_count(), 4u);
+
+	// Enumerate "dir": ".", "..", then sorted children.
+	const std::uint32_t d = open_dir(k, mem, 0x1040, 0x2010);
+	EXPECT_EQ(k.fs_dir_count(), 1u);
+
+	DirEntResult e = read_dir(k, mem, d, 0x2100, 0x2020);
+	EXPECT_EQ(e.type, kFsTypeDirectory);
+	EXPECT_EQ(e.namlen, 1u);
+	EXPECT_EQ(e.name, ".");
+	EXPECT_EQ(e.nread, kFsDirentSize);
+
+	e = read_dir(k, mem, d, 0x2100, 0x2020);
+	EXPECT_EQ(e.type, kFsTypeDirectory);
+	EXPECT_EQ(e.name, "..");
+
+	e = read_dir(k, mem, d, 0x2100, 0x2020);
+	EXPECT_EQ(e.type, kFsTypeRegular);
+	EXPECT_EQ(e.name, "a.txt");
+
+	e = read_dir(k, mem, d, 0x2100, 0x2020);
+	EXPECT_EQ(e.type, kFsTypeRegular);
+	EXPECT_EQ(e.name, "b.txt");
+
+	e = read_dir(k, mem, d, 0x2100, 0x2020);
+	EXPECT_EQ(e.type, kFsTypeDirectory);
+	EXPECT_EQ(e.name, "sub");
+
+	// Exhausted: a zeroed entry with nread = 0.
+	e = read_dir(k, mem, d, 0x2100, 0x2020);
+	EXPECT_EQ(e.nread, 0u);
+	EXPECT_EQ(e.type, 0u);
+	EXPECT_EQ(e.namlen, 0u);
+	EXPECT_EQ(e.name, "");
+
+	{
+		PpuState c{mem};
+		c.gpr[3] = d;
+		setup_syscall(c, kSysFsClosedir);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		EXPECT_EQ(c.gpr[3], kCellOk);
+	}
+	EXPECT_EQ(k.fs_dir_count(), 0u);
+	{
+		PpuState c{mem};
+		c.gpr[3] = d;
+		setup_syscall(c, kSysFsClosedir);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		EXPECT_EQ(c.gpr[3], kCellEbadf);
+	}
+
+	// A nested directory lists only its own children.
+	const std::uint32_t sub = open_dir(k, mem, 0x1050, 0x2014);
+	EXPECT_EQ(read_dir(k, mem, sub, 0x2100, 0x2020).name, ".");
+	EXPECT_EQ(read_dir(k, mem, sub, 0x2100, 0x2020).name, "..");
+	EXPECT_EQ(read_dir(k, mem, sub, 0x2100, 0x2020).name, "c.txt");
+
+	// Root lists top-level files and first-level directories.
+	const std::uint32_t root = open_dir(k, mem, 0x1060, 0x2018);
+	EXPECT_EQ(read_dir(k, mem, root, 0x2100, 0x2020).name, ".");
+	EXPECT_EQ(read_dir(k, mem, root, 0x2100, 0x2020).name, "..");
+	e = read_dir(k, mem, root, 0x2100, 0x2020);
+	EXPECT_EQ(e.type, kFsTypeDirectory);
+	EXPECT_EQ(e.name, "dir");
+	e = read_dir(k, mem, root, 0x2100, 0x2020);
+	EXPECT_EQ(e.type, kFsTypeRegular);
+	EXPECT_EQ(e.name, "top.txt");
+}
+
+TEST(DispatchFs, OpenDirErrors)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	putstr(mem, 0x1000, "d2/f");
+	putstr(mem, 0x1010, "d2");
+	putstr(mem, 0x1020, "missing");
+
+	const std::uint32_t file_fd = open_file(k, mem, 0x1000, kFsOCreat | kFsORdwr, 0x2000);
+	const std::uint32_t dir_fd = open_dir(k, mem, 0x1010, 0x2004);
+
+	// An exact file path and a non-existent path are rejected.
+	{
+		PpuState c{mem};
+		c.gpr[3] = 0x1000;
+		c.gpr[4] = 0x2008;
+		setup_syscall(c, kSysFsOpendir);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		EXPECT_EQ(c.gpr[3], kCellEnotdir);
+	}
+	{
+		PpuState c{mem};
+		c.gpr[3] = 0x1020;
+		c.gpr[4] = 0x2008;
+		setup_syscall(c, kSysFsOpendir);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		EXPECT_EQ(c.gpr[3], kCellEnoent);
+	}
+	// Faults: bad out-ptr / path pointer.
+	{
+		PpuState c{mem};
+		c.gpr[3] = 0x1010;
+		c.gpr[4] = 0;
+		setup_syscall(c, kSysFsOpendir);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		EXPECT_EQ(c.gpr[3], kCellEfault);
+	}
+	{
+		PpuState c{mem};
+		c.gpr[3] = 0;
+		c.gpr[4] = 0x2008;
+		setup_syscall(c, kSysFsOpendir);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		EXPECT_EQ(c.gpr[3], kCellEfault);
+	}
+	{
+		PpuState c{mem};
+		c.gpr[3] = 0x20000000;
+		c.gpr[4] = 0x2008;
+		setup_syscall(c, kSysFsOpendir);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		EXPECT_EQ(c.gpr[3], kCellEfault);
+	}
+	// readdir faults on a null out-param.
+	{
+		PpuState c{mem};
+		c.gpr[3] = dir_fd;
+		c.gpr[4] = 0;
+		c.gpr[5] = 0x2030;
+		setup_syscall(c, kSysFsReaddir);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		EXPECT_EQ(c.gpr[3], kCellEfault);
+	}
+	{
+		PpuState c{mem};
+		c.gpr[3] = dir_fd;
+		c.gpr[4] = 0x2100;
+		c.gpr[5] = 0;
+		setup_syscall(c, kSysFsReaddir);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		EXPECT_EQ(c.gpr[3], kCellEfault);
+	}
+	// readdir on a file fd / unknown fd is EBADF.
+	{
+		PpuState c{mem};
+		c.gpr[3] = file_fd;
+		c.gpr[4] = 0x2100;
+		c.gpr[5] = 0x2030;
+		setup_syscall(c, kSysFsReaddir);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		EXPECT_EQ(c.gpr[3], kCellEbadf);
+	}
+	{
+		PpuState c{mem};
+		c.gpr[3] = 99;
+		c.gpr[4] = 0x2100;
+		c.gpr[5] = 0x2030;
+		setup_syscall(c, kSysFsReaddir);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		EXPECT_EQ(c.gpr[3], kCellEbadf);
+	}
+	// closedir on a file fd / unknown fd is EBADF.
+	{
+		PpuState c{mem};
+		c.gpr[3] = file_fd;
+		setup_syscall(c, kSysFsClosedir);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		EXPECT_EQ(c.gpr[3], kCellEbadf);
+	}
+	{
+		PpuState c{mem};
+		c.gpr[3] = 99;
+		setup_syscall(c, kSysFsClosedir);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		EXPECT_EQ(c.gpr[3], kCellEbadf);
+	}
+	// File read/write/close on a directory fd is EBADF.
+	{
+		PpuState c{mem};
+		c.gpr[3] = dir_fd;
+		c.gpr[4] = 0x3000;
+		c.gpr[5] = 4;
+		c.gpr[6] = 0x2038;
+		setup_syscall(c, kSysFsRead);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		EXPECT_EQ(c.gpr[3], kCellEbadf);
+		EXPECT_EQ(rdu64(mem.raw() + 0x2038), 0ull);
+	}
+	{
+		PpuState c{mem};
+		c.gpr[3] = dir_fd;
+		c.gpr[4] = 0x3000;
+		c.gpr[5] = 4;
+		c.gpr[6] = 0x2040;
+		setup_syscall(c, kSysFsWrite);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		EXPECT_EQ(c.gpr[3], kCellEbadf);
+	}
+	{
+		PpuState c{mem};
+		c.gpr[3] = dir_fd;
+		setup_syscall(c, kSysFsClose);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		EXPECT_EQ(c.gpr[3], kCellEbadf);
+	}
+	// The directory fd still works after those rejected calls.
+	EXPECT_EQ(read_dir(k, mem, dir_fd, 0x2100, 0x2030).name, ".");
+}
+
+TEST(DispatchFs, OpenDirDescriptorLimit)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	putstr(mem, 0x1000, "dir/a.txt");
+	putstr(mem, 0x1010, "dir");
+
+	open_file(k, mem, 0x1000, kFsOCreat | kFsORdwr, 0x2000);
+	while (k.fs_open_fd_count() < kFsMaxOpenFds)
+	{
+		open_file(k, mem, 0x1000, kFsORdonly, 0x2004);
+	}
+	{
+		PpuState c{mem};
+		c.gpr[3] = 0x1010;
+		c.gpr[4] = 0x2008;
+		setup_syscall(c, kSysFsOpendir);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		EXPECT_EQ(c.gpr[3], kCellEmfile);
+	}
+}
+
+TEST(SyncRunDir, EnumerateFirstEntry)
+{
+	MemorySpace mem;
+	putstr(mem, 0x1000, "d/x");
+	putstr(mem, 0x1004, "d");
+
+	program(mem, 0x100, {
+		// open("d/x", O_CREAT|O_RDWR, &0x2000) then close
+		li(3, 0x1000), li(4, kFsOCreat | kFsORdwr), li(5, 0x2000),
+		li(11, kSysFsOpen), sc_inst(), std_inst(3, 0, 0x2030),
+		lwz(3, 0, 0x2000), li(11, kSysFsClose), sc_inst(), std_inst(3, 0, 0x2038),
+		// opendir("d", &0x2004)
+		li(3, 0x1004), li(4, 0x2004),
+		li(11, kSysFsOpendir), sc_inst(), std_inst(3, 0, 0x2040),
+		// readdir(fd, 0x2100, &0x2010)
+		lwz(3, 0, 0x2004), li(4, 0x2100), li(5, 0x2010),
+		li(11, kSysFsReaddir), sc_inst(), std_inst(3, 0, 0x2048),
+		// exit with the first entry's d_type (directory == 1)
+		lbz(3, 0, 0x2100), li(11, kSysProcessExit), sc_inst(),
+	});
+	PpuState st{mem};
+	st.nia = 0x100;
+	PpuKernel k;
+
+	const KernelRunResult r = k.run(st, 128);
+	ASSERT_TRUE(r.exited);
+	EXPECT_FALSE(r.illegal);
+	EXPECT_EQ(r.exit_code, 1);
+	EXPECT_EQ(r.steps, 24u);
+
+	EXPECT_EQ(rd32(mem.raw() + 0x2000), 1u);
+	EXPECT_EQ(rd32(mem.raw() + 0x2004), 2u);
+	EXPECT_EQ(rdu64(mem.raw() + 0x2010), static_cast<std::uint64_t>(kFsDirentSize));
+	EXPECT_EQ(mem.raw()[0x2100], kFsTypeDirectory);
+	EXPECT_EQ(mem.raw()[0x2101], 1u);
+	EXPECT_EQ(mem.raw()[0x2102], '.');
+	EXPECT_EQ(mem.raw()[0x2103], 0);
+	EXPECT_EQ(k.fs_dir_count(), 1u);
 }
