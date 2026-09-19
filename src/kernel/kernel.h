@@ -26,12 +26,21 @@ using s64 = std::int64_t;
 enum SyscallId : u32
 {
 	kSysProcessGetpid             = 1,
+	kSysProcessWaitForChild       = 2,
 	kSysProcessExit               = 3,
+	kSysProcessGetStatus          = 4,
+	kSysProcessGetNumberOfObject  = 12,
+	kSysProcessGetId              = 13,
+	kSysProcessGetppid            = 18,
+	kSysProcessGetSdkVersion      = 25,
 	kSysPpuThreadCreate           = 41,
 	kSysPpuThreadExit             = 42,
 	kSysPpuThreadYield            = 43,
 	kSysPpuThreadJoin             = 44,
 	kSysPpuThreadDetach           = 45,
+	kSysPpuThreadSetPriority      = 47,
+	kSysPpuThreadGetPriority      = 48,
+	kSysPpuThreadGetStackInformation = 49,
 	kSysTimerCreate               = 70,
 	kSysTimerDestroy              = 71,
 	kSysTimerGetInformation       = 72,
@@ -173,6 +182,29 @@ constexpr u32 kThreadPriorityMin     = 0;
 constexpr u32 kThreadPriorityMax     = 3071;
 constexpr u32 kDefaultThreadPriority = 100; // primary (root) thread priority
 constexpr u32 kMinStackSize          = 0x1000; // 4 KiB guest stack minimum
+constexpr u32 kPrimaryStackSize      = 0x10000; // primary thread stack (no SELF to read)
+
+// SYS_*_OBJECT type ids (RPCS3 `Emu/Cell/lv2/sys_process.h`), consumed by
+// sys_process_get_number_of_object (12) and sys_process_get_id (13).
+constexpr u32 kSysMemObject               = 0x08; // mem container
+constexpr u32 kSysIntrTagObject           = 0x0A; // interrupt tag
+constexpr u32 kSysIntrServiceHandleObject = 0x0B; // interrupt service handler
+constexpr u32 kSysEventPortObject         = 0x0E; // event port
+constexpr u32 kSysTimerObject             = 0x11; // timer
+constexpr u32 kSysTraceObject             = 0x21; // trace (RPCS3 throws on get_id)
+constexpr u32 kSysSpuImageObject          = 0x22; // spe image
+constexpr u32 kSysPrxObject               = 0x23; // ppu module
+constexpr u32 kSysSpuPortObject           = 0x24; // spu port (get_id rejects)
+constexpr u32 kSysOverlayObject           = 0x25; // overlay
+constexpr u32 kSysFsFdObject              = 0x73; // file descriptor
+constexpr u32 kSysMutexObject             = 0x85; // mutex
+constexpr u32 kSysCondObject              = 0x86; // cond
+constexpr u32 kSysRwlockObject            = 0x88; // rwlock
+constexpr u32 kSysEventQueueObject        = 0x8D; // event queue
+constexpr u32 kSysLwmutexObject           = 0x95; // lwmutex
+constexpr u32 kSysSemaObject              = 0x96; // semaphore
+constexpr u32 kSysLwcondObject            = 0x97; // lwcond
+constexpr u32 kSysEventFlagObject         = 0x98; // event flag
 
 // Guest stack region: a dedicated 16 MiB window at the top of main RAM,
 // allocated downward (high addresses first) by sys_ppu_thread_create so
@@ -466,8 +498,9 @@ const SyscallEntry* syscall_lookup(u32 id);
 // joins; slice C adds LV2 mutex/cond wait queues; slice D adds semaphores;
 // slice E adds read/write locks; slice F adds event queues and ports; slice G
 // adds event flags; slice H adds lightweight mutexes; slice I adds timers and
-// interrupt tags; slice J adds the raw/isolated spu subsystem syscalls. No host
-// threads are used.
+// interrupt tags; slice J adds the raw/isolated spu subsystem syscalls; slice K
+// adds process & thread introspection (ppid / sdk-version / status / object
+// walks / priority / stack info). No host threads are used.
 class PpuKernel
 {
 public:
@@ -535,6 +568,11 @@ public:
 	s32 exit_code() const;
 	void set_exit_code(s32 code);
 
+	// SDK version backing sys_process_get_sdk_version. Defaults to 0 (a plain
+	// ELF has no SELF to source it from); a future loader may call the setter.
+	u32 process_sdk_version() const;
+	void set_process_sdk_version(u32 v);
+
 	// Clock used by sys_time_get_current_time (defaults to the host clock).
 	void set_clock(NowFn fn);
 	NowFn clock() const;
@@ -549,6 +587,16 @@ private:
 	DispatchResult handle_ppu_thread_yield(ppu::PpuState& s);
 	DispatchResult handle_ppu_thread_join(ppu::PpuState& s);
 	DispatchResult handle_ppu_thread_detach(ppu::PpuState& s);
+	DispatchResult handle_ppu_thread_set_priority(ppu::PpuState& s);
+	DispatchResult handle_ppu_thread_get_priority(ppu::PpuState& s);
+	DispatchResult handle_ppu_thread_get_stack_information(ppu::PpuState& s);
+
+	DispatchResult handle_process_wait_for_child(ppu::PpuState& s);
+	DispatchResult handle_process_get_status(ppu::PpuState& s);
+	DispatchResult handle_process_get_number_of_object(ppu::PpuState& s);
+	DispatchResult handle_process_get_id(ppu::PpuState& s);
+	DispatchResult handle_process_getppid(ppu::PpuState& s);
+	DispatchResult handle_process_get_sdk_version(ppu::PpuState& s);
 
 	DispatchResult handle_mutex_create(ppu::PpuState& s);
 	DispatchResult handle_mutex_destroy(ppu::PpuState& s);
@@ -663,6 +711,7 @@ private:
 
 	u32 pid_;
 	s32 exit_code_;
+	u32 process_sdk_version_ = 0; // SYS_PROCESS_PARAM sdk version (0 until a loader sets it)
 	NowFn clock_;
 	std::ostream* console_;
 

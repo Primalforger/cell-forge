@@ -87,6 +87,30 @@ u32 read_be_u32(ppu::PpuState& s, u32 ea)
 	return (u32{p[0]} << 24) | (u32{p[1]} << 16) | (u32{p[2]} << 8) | u32{p[3]};
 }
 
+// Object-introspection helpers for sys_process_get_number_of_object/get_id.
+// The sync-object tables keep destroyed entries (alive = false), so only live
+// entries count; dead slots never reuse ids, so a scan yields ascending ids
+// exactly like RPCS3's idm `std::set`. Works on any Kernel* vector.
+template <typename T>
+u32 alive_like(const std::vector<T>& v)
+{
+	u32 n = 0;
+	for (const T& e : v)
+	{
+		if (e.alive) n++;
+	}
+	return n;
+}
+
+template <typename T>
+void collect_alive_ids(const std::vector<T>& v, std::vector<u32>& out)
+{
+	for (const T& e : v)
+	{
+		if (e.alive) out.push_back(e.id);
+	}
+}
+
 u64 read_be_u64(ppu::PpuState& s, u32 ea)
 {
 	const u8* p = s.mem.cptr(ea);
@@ -228,21 +252,21 @@ DispatchResult syscall_tty_write(PpuKernel& k, ppu::PpuState& s)
 // signal instead of "unknown syscall") and grow per milestone.
 const SyscallEntry kSyscallTable[] = {
 	{1, "sys_process_getpid", 0, true, "returns the caller process id"},
-	{2, "sys_process_wait_for_child", 2, false, "waits for a spawned child process"},
+	{2, "sys_process_wait_for_child", 3, true, "waits for a spawned child process"},
 	{3, "sys_process_exit", 1, true, "terminates the process with a status code"},
-	{4, "sys_process_get_status", 1, false, "queries process status"},
-	{12, "sys_process_get_number_of_object", 2, false, "counts objects of a given type"},
-	{13, "sys_process_get_id", 4, false, "lists object ids of a given type"},
-	{18, "sys_process_getppid", 0, false, "returns the parent process id"},
-	{25, "sys_process_get_sdk_version", 2, false, "queries the SDK version"},
+	{4, "sys_process_get_status", 1, true, "queries process status"},
+	{12, "sys_process_get_number_of_object", 2, true, "counts live objects of a given SYS_*_OBJECT type"},
+	{13, "sys_process_get_id", 4, true, "lists live object ids of a given type"},
+	{18, "sys_process_getppid", 0, true, "returns the parent process id"},
+	{25, "sys_process_get_sdk_version", 2, true, "queries the SDK version"},
 	{41, "sys_ppu_thread_create", 7, true, "creates a virtual PPU thread"},
 	{42, "sys_ppu_thread_exit", 1, true, "exits the current thread"},
 	{43, "sys_ppu_thread_yield", 0, true, "yields the current thread"},
 	{44, "sys_ppu_thread_join", 2, true, "waits for a thread to exit"},
 	{45, "sys_ppu_thread_detach", 1, true, "detaches a thread"},
-	{47, "sys_ppu_thread_set_priority", 2, false, "sets thread priority"},
-	{48, "sys_ppu_thread_get_priority", 2, false, "queries thread priority"},
-	{49, "sys_ppu_thread_get_stack_information", 2, false, "queries thread stack info"},
+	{47, "sys_ppu_thread_set_priority", 2, true, "sets thread priority"},
+	{48, "sys_ppu_thread_get_priority", 2, true, "queries thread priority"},
+	{49, "sys_ppu_thread_get_stack_information", 1, true, "queries current thread stack info"},
 	{70, "sys_timer_create", 1, true, "creates a timer object"},
 	{71, "sys_timer_destroy", 1, true, "destroys a timer object"},
 	{72, "sys_timer_get_information", 2, true, "reads timer state/expiry/period"},
@@ -414,12 +438,21 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	switch (id)
 	{
 	case kSysProcessGetpid:            return {true, syscall_process_getpid(*this, state)};
+	case kSysProcessWaitForChild:      return {true, handle_process_wait_for_child(state)};
 	case kSysProcessExit:              return {true, syscall_process_exit(*this, state)};
+	case kSysProcessGetStatus:         return {true, handle_process_get_status(state)};
+	case kSysProcessGetNumberOfObject: return {true, handle_process_get_number_of_object(state)};
+	case kSysProcessGetId:             return {true, handle_process_get_id(state)};
+	case kSysProcessGetppid:           return {true, handle_process_getppid(state)};
+	case kSysProcessGetSdkVersion:     return {true, handle_process_get_sdk_version(state)};
 	case kSysPpuThreadCreate:          return {true, handle_ppu_thread_create(state)};
 	case kSysPpuThreadExit:            return {true, handle_ppu_thread_exit(state)};
 	case kSysPpuThreadYield:           return {true, handle_ppu_thread_yield(state)};
 	case kSysPpuThreadJoin:            return {true, handle_ppu_thread_join(state)};
 	case kSysPpuThreadDetach:          return {true, handle_ppu_thread_detach(state)};
+	case kSysPpuThreadSetPriority:     return {true, handle_ppu_thread_set_priority(state)};
+	case kSysPpuThreadGetPriority:     return {true, handle_ppu_thread_get_priority(state)};
+	case kSysPpuThreadGetStackInformation: return {true, handle_ppu_thread_get_stack_information(state)};
 	case kSysMutexCreate:              return {true, handle_mutex_create(state)};
 	case kSysMutexDestroy:             return {true, handle_mutex_destroy(state)};
 	case kSysMutexLock:                return {true, handle_mutex_lock(state)};
@@ -3014,6 +3047,213 @@ DispatchResult PpuKernel::handle_isolated_spu_set_int_mask(ppu::PpuState& s)
 	return DispatchResult::Continue;
 }
 
+// ---- Slice K: process & thread introspection (RPCS3 sys_process.cpp) ----
+
+DispatchResult PpuKernel::handle_process_getppid(ppu::PpuState& s)
+{
+	// sys_process_getppid() -> u32. There are no child-spawn mechanisms, so the
+	// parent process id is always 0 (RPCS3's TODO stub returns 0).
+	s.gpr[3] = 0;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_process_get_sdk_version(ppu::PpuState& s)
+{
+	// sys_process_get_sdk_version(u32 pid, s32* sdk_version): writes the
+	// process SDK version; `pid` is accepted but ignored (RPCS3 does the same).
+	const u32 version_ea = static_cast<u32>(s.gpr[4]);
+	if (version_ea == 0 || !s.mem.valid(version_ea, 4))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	write_be_u32(s, version_ea, process_sdk_version_);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_process_wait_for_child(ppu::PpuState& s)
+{
+	// sys_process_wait_for_child(u32 pid, u64* status, u32 unk): no child
+	// processes can be spawned, so a wait completes immediately (RPCS3 TODO).
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_process_get_status(ppu::PpuState& s)
+{
+	// sys_process_get_status(u64 unk): process is always running.
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_process_get_number_of_object(ppu::PpuState& s)
+{
+	// sys_process_get_number_of_object(u32 object, u32* nump): counts live
+	// objects of a SYS_*_OBJECT type. Types CellForge does not model report 0
+	// (RPCS3 counts empty idm sets), unknown types are EINVAL.
+	const u32 nump = static_cast<u32>(s.gpr[4]);
+	if (nump == 0 || !s.mem.valid(nump, 4))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	u32 n = 0;
+	switch (s.gpr[3])
+	{
+	case kSysMutexObject:             n = alive_like(mutexes_); break;
+	case kSysCondObject:              n = alive_like(conds_); break;
+	case kSysRwlockObject:            n = alive_like(rwlocks_); break;
+	case kSysIntrTagObject:           n = alive_like(int_tags_); break;
+	case kSysIntrServiceHandleObject: n = alive_like(int_servs_); break;
+	case kSysEventQueueObject:        n = alive_like(event_queues_); break;
+	case kSysEventPortObject:         n = alive_like(event_ports_); break;
+	case kSysLwmutexObject:           n = alive_like(lwmutexes_); break;
+	case kSysTimerObject:             n = alive_like(timers_); break;
+	case kSysSemaObject:              n = alive_like(semaphores_); break;
+	case kSysEventFlagObject:         n = alive_like(event_flags_); break;
+	case kSysMemObject:               // memory container
+	case kSysTraceObject:             // trace
+	case kSysSpuImageObject:          // spu image
+	case kSysPrxObject:               // ppu module
+	case kSysSpuPortObject:           // spu port
+	case kSysOverlayObject:           // overlay
+	case kSysFsFdObject:              // file descriptor
+	case kSysLwcondObject:            // lwcond (unimplemented in CellForge)
+		break;
+	default:
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	write_be_u32(s, nump, n);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_process_get_id(ppu::PpuState& s)
+{
+	// sys_process_get_id(u32 object, u32* buffer, u32 size, u32* set_size):
+	// writes up to `size` live object ids (ascending) to `buffer` and reports
+	// how many (RPCS3 `process_get_id`). SYS_SPUPORT_OBJECT is rejected before
+	// the table walk; SYS_TRACE_OBJECT throws in RPCS3, mapped to EINVAL here.
+	const u32 object = static_cast<u32>(s.gpr[3]);
+	if (object == kSysSpuPortObject || object == kSysTraceObject)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	const u32 buffer = static_cast<u32>(s.gpr[4]);
+	const u32 size = static_cast<u32>(s.gpr[5]);
+	const u32 set_size = static_cast<u32>(s.gpr[6]);
+
+	std::vector<u32> ids;
+	switch (object)
+	{
+	case kSysMutexObject:             collect_alive_ids(mutexes_, ids); break;
+	case kSysCondObject:              collect_alive_ids(conds_, ids); break;
+	case kSysRwlockObject:            collect_alive_ids(rwlocks_, ids); break;
+	case kSysIntrTagObject:           collect_alive_ids(int_tags_, ids); break;
+	case kSysIntrServiceHandleObject: collect_alive_ids(int_servs_, ids); break;
+	case kSysEventQueueObject:        collect_alive_ids(event_queues_, ids); break;
+	case kSysEventPortObject:         collect_alive_ids(event_ports_, ids); break;
+	case kSysLwmutexObject:           collect_alive_ids(lwmutexes_, ids); break;
+	case kSysTimerObject:             collect_alive_ids(timers_, ids); break;
+	case kSysSemaObject:              collect_alive_ids(semaphores_, ids); break;
+	case kSysEventFlagObject:         collect_alive_ids(event_flags_, ids); break;
+	case kSysMemObject:               // non-modeled tables are empty
+	case kSysSpuImageObject:
+	case kSysPrxObject:
+	case kSysOverlayObject:
+	case kSysFsFdObject:
+	case kSysLwcondObject:
+		break;
+	default:
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+
+	// RPCS3 caps the copy at `max(size, 1)` (negative/zero -> one entry).
+	const u32 limit = static_cast<u32>(std::max<s32>(static_cast<s32>(size), 1));
+	const u32 written = (ids.size() < limit) ? static_cast<u32>(ids.size()) : limit;
+	if (set_size == 0 || !s.mem.valid(set_size, 4))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	if (written != 0 && (buffer == 0 || !s.mem.valid(buffer, written * 4u)))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	for (u32 i = 0; i < written; i++)
+	{
+		write_be_u32(s, buffer + i * 4u, ids[i]);
+	}
+	write_be_u32(s, set_size, written);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_ppu_thread_set_priority(ppu::PpuState& s)
+{
+	// sys_ppu_thread_set_priority(u32 thread_id, s32 prio): RPCS3 rejects
+	// priorities outside [0, 3071] (the debug-context floor of -512 does not
+	// apply here). The scheduler rescans `ready_` each pick, so mutating the
+	// stored priority reorders runnable threads on the next slice.
+	const s32 prio = static_cast<s32>(s.gpr[4]);
+	if (prio < kThreadPriorityMin || prio > kThreadPriorityMax)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	const s32 idx = find_thread(static_cast<u32>(s.gpr[3]));
+	if (idx < 0 || threads_[static_cast<std::size_t>(idx)].exited)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	threads_[static_cast<std::size_t>(idx)].priority = static_cast<u32>(prio);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_ppu_thread_get_priority(ppu::PpuState& s)
+{
+	// sys_ppu_thread_get_priority(u32 thread_id, s32* priop).
+	const u32 priop = static_cast<u32>(s.gpr[4]);
+	if (priop == 0 || !s.mem.valid(priop, 4))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	const s32 idx = find_thread(static_cast<u32>(s.gpr[3]));
+	if (idx < 0 || threads_[static_cast<std::size_t>(idx)].exited)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	write_be_u32(s, priop, threads_[static_cast<std::size_t>(idx)].priority);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_ppu_thread_get_stack_information(ppu::PpuState& s)
+{
+	// sys_ppu_thread_get_stack_information(sys_ppu_thread_stack_t* sp): writes
+	// { u32 pst_addr; u32 pst_size; } for the CALLING thread (no id argument).
+	const u32 sp = static_cast<u32>(s.gpr[3]);
+	if (sp == 0 || !s.mem.valid(sp, 8))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	const PpuVirtualThread& t = threads_[current_];
+	write_be_u32(s, sp, static_cast<u32>(t.stack_base));
+	write_be_u32(s, sp + 4, static_cast<u32>(t.stack_size));
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
 KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 {
 	KernelRunResult total;
@@ -3040,12 +3280,19 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 	spu_max_raw_ = 0;
 	next_sync_id_ = 1;
 	guest_time_ns_ = 0;
+	process_sdk_version_ = 0;
 
 	PpuVirtualThread primary{state.mem};
 	copy_state(primary.ctx, state);
 	primary.id = 0;
 	primary.priority = kDefaultThreadPriority;
 	primary.primary = true;
+	// The primary thread owns the top slice of the guest stack region (no SELF
+	// process params to read, so the size is a fixed CellForge default).
+	primary.stack_base = kStackRegionEnd - kPrimaryStackSize;
+	primary.stack_size = kPrimaryStackSize;
+	primary.ctx.gpr[1] = kStackRegionEnd;
+	stack_cur_ = primary.stack_base;
 	threads_.push_back(std::move(primary));
 	ready_.push_back(0);
 
@@ -3173,6 +3420,16 @@ s32 PpuKernel::exit_code() const
 void PpuKernel::set_exit_code(s32 code)
 {
 	exit_code_ = code;
+}
+
+u32 PpuKernel::process_sdk_version() const
+{
+	return process_sdk_version_;
+}
+
+void PpuKernel::set_process_sdk_version(u32 v)
+{
+	process_sdk_version_ = v;
 }
 
 void PpuKernel::set_quantum(u64 steps)

@@ -111,14 +111,14 @@ TEST(SyscallTable, SortedAscendingById)
 
 TEST(SyscallTable, UnimplementedStubsRegistered)
 {
-	const SyscallEntry* e = syscall_lookup(2);
+	const SyscallEntry* e = syscall_lookup(324);
 	ASSERT_TRUE(e != nullptr);
-	EXPECT_EQ(e->name, "sys_process_wait_for_child");
+	EXPECT_EQ(e->name, "sys_memory_container_create");
 	EXPECT_FALSE(e->implemented);
 
-	e = syscall_lookup(48);
+	e = syscall_lookup(349);
 	ASSERT_TRUE(e != nullptr);
-	EXPECT_EQ(e->name, "sys_ppu_thread_get_priority");
+	EXPECT_EQ(e->name, "sys_memory_free");
 	EXPECT_FALSE(e->implemented);
 
 	e = syscall_lookup(348);
@@ -352,7 +352,7 @@ TEST(Run, UnknownSyscallHalts)
 TEST(Run, UnimplementedSyscallHalts)
 {
 	MemorySpace mem;
-	program(mem, 0x100, {li(11, 48), sc_inst()}); // sys_ppu_thread_get_priority stub
+	program(mem, 0x100, {li(11, 348), sc_inst()}); // sys_memory_allocate stub
 	PpuState st{mem};
 	st.nia = 0x100;
 	PpuKernel k;
@@ -360,7 +360,7 @@ TEST(Run, UnimplementedSyscallHalts)
 	const KernelRunResult r = k.run(st, 64);
 	EXPECT_TRUE(r.halted);
 	EXPECT_TRUE(r.unhandled_syscall);
-	EXPECT_EQ(r.syscall_id, 48u);
+	EXPECT_EQ(r.syscall_id, 348u);
 }
 
 TEST(Run, ResumesAfterGetpidAndExits)
