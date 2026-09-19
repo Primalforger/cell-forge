@@ -371,10 +371,10 @@ const SyscallEntry kSyscallTable[] = {
 	{402, "sys_tty_read", 4, true, "reads from the TTY (no input available)"},
 	{403, "sys_tty_write", 4, true, "writes to the TTY (host stderr)"},
 	{480, "sys_prx_load_module", 3, false, "loads a PRX module"},
-	{801, "sys_fs_open", 4, false, "opens a filesystem object"},
-	{802, "sys_fs_read", 5, false, "reads bytes from a file descriptor"},
-	{803, "sys_fs_write", 5, false, "writes bytes to a file descriptor"},
-	{804, "sys_fs_close", 1, false, "closes a file descriptor"},
+	{801, "sys_fs_open", 6, true, "opens a filesystem object"},
+	{802, "sys_fs_read", 5, true, "reads bytes from a file descriptor"},
+	{803, "sys_fs_write", 5, true, "writes bytes to a file descriptor"},
+	{804, "sys_fs_close", 1, true, "closes a file descriptor"},
 };
 
 static_assert(std::size(kSyscallTable) > 0, "empty syscall table");
@@ -426,6 +426,7 @@ PpuKernel::PpuKernel()
 	  console_(&std::cerr)
 {
 	reset_memory();
+	reset_fs();
 }
 
 void PpuKernel::reset_memory()
@@ -490,6 +491,10 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysMemoryFree:              return {true, handle_memory_free(state)};
 	case kSysMemoryGetUserMemorySize: return {true, handle_memory_get_user_memory_size(state)};
 	case kSysConsoleWrite:            return {true, syscall_console_write(*this, state)};
+	case kSysFsOpen:                  return {true, handle_fs_open(state)};
+	case kSysFsRead:                  return {true, handle_fs_read(state)};
+	case kSysFsWrite:                 return {true, handle_fs_write(state)};
+	case kSysFsClose:                 return {true, handle_fs_close(state)};
 	case kSysMutexCreate:              return {true, handle_mutex_create(state)};
 	case kSysMutexDestroy:             return {true, handle_mutex_destroy(state)};
 	case kSysMutexLock:                return {true, handle_mutex_lock(state)};
@@ -3518,6 +3523,251 @@ DispatchResult PpuKernel::handle_memory_get_user_memory_size(ppu::PpuState& s)
 	return DispatchResult::Continue;
 }
 
+// ---- Slice N: in-memory file subsystem (RPCS3 sys_fs.cpp) ----
+
+// Reads a NUL-terminated guest string into `out`, bounded by kFsPathMax.
+// Returns false for an unreadable range, an empty path, or no terminator.
+static bool read_guest_cstr(ppu::PpuState& s, u32 addr, std::string& out)
+{
+	out.clear();
+	if (addr == 0)
+	{
+		return false;
+	}
+	for (u32 i = 0; i < kFsPathMax; i++)
+	{
+		if (!s.mem.valid(addr + i, 1))
+		{
+			return false;
+		}
+		const char c = static_cast<char>(*s.mem.cptr(addr + i));
+		if (c == '\0')
+		{
+			return !out.empty();
+		}
+		out.push_back(c);
+	}
+	return false; // unterminated within the cap
+}
+
+s32 PpuKernel::find_fs_file(std::string_view path) const
+{
+	for (std::size_t i = 0; i < fs_files_.size(); i++)
+	{
+		if (fs_files_[i].path == path)
+		{
+			return static_cast<s32>(i);
+		}
+	}
+	return -1;
+}
+
+s32 PpuKernel::find_fs_fd(u32 id) const
+{
+	for (std::size_t i = 0; i < fs_fds_.size(); i++)
+	{
+		if (fs_fds_[i].open && fs_fds_[i].id == id)
+		{
+			return static_cast<s32>(i);
+		}
+	}
+	return -1;
+}
+
+void PpuKernel::reset_fs()
+{
+	fs_files_.clear();
+	fs_fds_.clear();
+	next_fd_ = 1;
+}
+
+DispatchResult PpuKernel::handle_fs_open(ppu::PpuState& s)
+{
+	// sys_fs_open(path, flags, fd*, mode, arg, size): the in-memory model maps
+	// the guest path directly. `mode`/`arg`/`size` are only meaningful for
+	// sdata/edata files, which are out of scope here.
+	const u32 path_ptr = static_cast<u32>(s.gpr[3]);
+	const s32 flags = static_cast<s32>(static_cast<u32>(s.gpr[4]));
+	const u32 fd_ptr = static_cast<u32>(s.gpr[5]);
+
+	if (fd_ptr == 0 || !s.mem.valid(fd_ptr, 4))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	std::string path;
+	if (!read_guest_cstr(s, path_ptr, path))
+	{
+		s.gpr[3] = (path_ptr == 0 || !s.mem.valid(path_ptr, 1)) ? kCellEfault : kCellEinval;
+		return DispatchResult::Continue;
+	}
+	// Unknown flag bits and the reserved access mode (0000003) are EINVAL.
+	const s32 known = kFsOAccmode | kFsOCreat | kFsOExcl | kFsOTrunc | kFsOAppend | kFsOUnk;
+	if ((flags & ~known) != 0 || (flags & kFsOAccmode) == kFsOAccmode)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+
+	s32 fi = find_fs_file(path);
+	if (fi < 0)
+	{
+		if ((flags & kFsOCreat) == 0)
+		{
+			s.gpr[3] = kCellEnoent;
+			return DispatchResult::Continue;
+		}
+		fs_files_.push_back(KernelFsFile{path, {}});
+		fi = static_cast<s32>(fs_files_.size() - 1);
+	}
+	else if ((flags & kFsOCreat) != 0 && (flags & kFsOExcl) != 0)
+	{
+		s.gpr[3] = kCellEexist;
+		return DispatchResult::Continue;
+	}
+
+	if ((flags & kFsOTrunc) != 0)
+	{
+		fs_files_[static_cast<std::size_t>(fi)].data.clear();
+	}
+
+	if (fs_open_fd_count() >= kFsMaxOpenFds)
+	{
+		s.gpr[3] = kCellEmfile;
+		return DispatchResult::Continue;
+	}
+
+	const u32 id = next_fd_++;
+	fs_fds_.push_back(KernelFsFd{id, static_cast<std::size_t>(fi), flags, 0, true});
+	write_be_u32(s, fd_ptr, id);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_fs_read(ppu::PpuState& s)
+{
+	// sys_fs_read(fd, buf, nbytes, nread*). Mirrors RPCS3's checks: the nread
+	// out-param is EFAULT if missing, a null buf writes nread=0 then EFAULT, and
+	// an unknown fd or a write-only descriptor is EBADF (nread best-effort 0).
+	const u32 fd = static_cast<u32>(s.gpr[3]);
+	const u32 buf = static_cast<u32>(s.gpr[4]);
+	const u64 nbytes = s.gpr[5];
+	const u32 nread_ptr = static_cast<u32>(s.gpr[6]);
+
+	if (nread_ptr == 0 || !s.mem.valid(nread_ptr, 8))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	if (buf == 0)
+	{
+		write_be_u64(s, nread_ptr, 0);
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	const s32 xi = find_fs_fd(fd);
+	if (xi < 0 || (nbytes != 0 && (fs_fds_[xi].flags & kFsOWronly) != 0))
+	{
+		write_be_u64(s, nread_ptr, 0);
+		s.gpr[3] = kCellEbadf;
+		return DispatchResult::Continue;
+	}
+	if (nbytes == 0)
+	{
+		write_be_u64(s, nread_ptr, 0);
+		s.gpr[3] = kCellOk;
+		return DispatchResult::Continue;
+	}
+	if (nbytes > 0xFFFFFFFFull || !s.mem.valid(buf, static_cast<u32>(nbytes)))
+	{
+		write_be_u64(s, nread_ptr, 0);
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+
+	KernelFsFd& f = fs_fds_[static_cast<std::size_t>(xi)];
+	const std::vector<u8>& data = fs_files_[f.file].data;
+	const u64 remaining = data.size() - f.pos;
+	const u32 n = static_cast<u32>(std::min<u64>(nbytes, remaining));
+	if (n != 0)
+	{
+		std::memcpy(s.mem.ptr(buf), data.data() + f.pos, n);
+	}
+	f.pos += n;
+	write_be_u64(s, nread_ptr, n);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_fs_write(ppu::PpuState& s)
+{
+	// sys_fs_write(fd, buf, nbytes, nwrite*). An unknown fd or a read-only
+	// descriptor is EBADF; O_APPEND seeks to the current end before writing.
+	const u32 fd = static_cast<u32>(s.gpr[3]);
+	const u32 buf = static_cast<u32>(s.gpr[4]);
+	const u64 nbytes = s.gpr[5];
+	const u32 nwrite_ptr = static_cast<u32>(s.gpr[6]);
+
+	if (nwrite_ptr == 0 || !s.mem.valid(nwrite_ptr, 8))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	if (buf == 0)
+	{
+		write_be_u64(s, nwrite_ptr, 0);
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	const s32 xi = find_fs_fd(fd);
+	if (xi < 0 || (nbytes != 0 && (fs_fds_[xi].flags & kFsOAccmode) == kFsORdonly))
+	{
+		write_be_u64(s, nwrite_ptr, 0);
+		s.gpr[3] = kCellEbadf;
+		return DispatchResult::Continue;
+	}
+	if (nbytes == 0)
+	{
+		write_be_u64(s, nwrite_ptr, 0);
+		s.gpr[3] = kCellOk;
+		return DispatchResult::Continue;
+	}
+	if (nbytes > 0xFFFFFFFFull || !s.mem.valid(buf, static_cast<u32>(nbytes)))
+	{
+		write_be_u64(s, nwrite_ptr, 0);
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+
+	KernelFsFd& f = fs_fds_[static_cast<std::size_t>(xi)];
+	KernelFsFile& file = fs_files_[f.file];
+	if ((f.flags & kFsOAppend) != 0)
+	{
+		f.pos = file.data.size();
+	}
+	file.data.resize(f.pos + nbytes);
+	std::memcpy(file.data.data() + f.pos, s.mem.cptr(buf), static_cast<std::size_t>(nbytes));
+	f.pos += nbytes;
+	write_be_u64(s, nwrite_ptr, nbytes);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_fs_close(ppu::PpuState& s)
+{
+	// sys_fs_close(fd): unknown/closed fd is EBADF; file content persists.
+	const u32 fd = static_cast<u32>(s.gpr[3]);
+	const s32 xi = find_fs_fd(fd);
+	if (xi < 0)
+	{
+		s.gpr[3] = kCellEbadf;
+		return DispatchResult::Continue;
+	}
+	fs_fds_[static_cast<std::size_t>(xi)].open = false;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
 KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 {
 	KernelRunResult total;
@@ -3543,6 +3793,7 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 	spu_initialized_ = false;
 	spu_max_raw_ = 0;
 	reset_memory();
+	reset_fs();
 	next_sync_id_ = 1;
 	guest_time_ns_ = 0;
 	process_sdk_version_ = 0;
@@ -3870,6 +4121,24 @@ const KernelMemContainer& PpuKernel::mem_container_at(std::size_t i) const
 u64 PpuKernel::mem_default_used() const
 {
 	return mem_default_used_;
+}
+
+std::size_t PpuKernel::fs_file_count() const
+{
+	return fs_files_.size();
+}
+
+std::size_t PpuKernel::fs_open_fd_count() const
+{
+	std::size_t n = 0;
+	for (const KernelFsFd& f : fs_fds_)
+	{
+		if (f.open)
+		{
+			n++;
+		}
+	}
+	return n;
 }
 
 u64 PpuKernel::guest_time() const

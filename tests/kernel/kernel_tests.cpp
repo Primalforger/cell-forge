@@ -115,16 +115,6 @@ TEST(SyscallTable, UnimplementedStubsRegistered)
 	ASSERT_TRUE(e != nullptr);
 	EXPECT_EQ(e->name, "sys_prx_load_module");
 	EXPECT_FALSE(e->implemented);
-
-	e = syscall_lookup(801);
-	ASSERT_TRUE(e != nullptr);
-	EXPECT_EQ(e->name, "sys_fs_open");
-	EXPECT_FALSE(e->implemented);
-
-	e = syscall_lookup(803);
-	ASSERT_TRUE(e != nullptr);
-	EXPECT_EQ(e->name, "sys_fs_write");
-	EXPECT_FALSE(e->implemented);
 }
 
 // ---------------------------------------------------------------------------

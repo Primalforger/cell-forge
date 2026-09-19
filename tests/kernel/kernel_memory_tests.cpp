@@ -132,6 +132,7 @@ TEST(DispatchMemory, AllocateSemantics)
 		setup_syscall(c, kSysMemoryAllocate);
 		ASSERT_TRUE(k.dispatch(c).handled);
 		EXPECT_EQ(c.gpr[3], kCellEalign);
+		EXPECT_EQ(c.gpr[3], 0x80010010u); // CELL_EALIGN (0x80010006 is CELL_ENOENT)
 	}
 	// Unknown flags -> EINVAL.
 	{

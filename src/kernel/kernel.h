@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iosfwd>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -122,6 +123,10 @@ enum SyscallId : u32
 	kSysConsoleWrite              = 398,
 	kSysTtyRead                   = 402,
 	kSysTtyWrite                  = 403,
+	kSysFsOpen                    = 801,
+	kSysFsRead                    = 802,
+	kSysFsWrite                   = 803,
+	kSysFsClose                   = 804,
 };
 
 // Cell PPE timebase frequency (79.8 MHz), constant on all PS3 hardware.
@@ -134,16 +139,20 @@ constexpr u32 kCellEinval   = 0x80010002; // invalid argument
 constexpr u32 kCellEnosys   = 0x80010003; // feature not implemented
 constexpr u32 kCellEnomem   = 0x80010004; // out of memory / stack space
 constexpr u32 kCellEsrch    = 0x80010005; // no such thread/object
-constexpr u32 kCellEalign   = 0x80010006; // unaligned size / address
+constexpr u32 kCellEnoent   = 0x80010006; // file does not exist
 constexpr u32 kCellEdeadlk  = 0x80010008; // resource (join/lock) would deadlock
 constexpr u32 kCellEperm    = 0x80010009; // operation not permitted
 constexpr u32 kCellEbusy    = 0x8001000a; // resource is busy
 constexpr u32 kCellEtimedout = 0x8001000b; // operation timed out
 constexpr u32 kCellEfault   = 0x8001000d; // invalid memory access
 constexpr u32 kCellEstat    = 0x8001000f; // invalid target state
+constexpr u32 kCellEalign   = 0x80010010; // alignment is invalid
 constexpr u32 kCellEcanceled = 0x80010013; // operation canceled
+constexpr u32 kCellEexist   = 0x80010014; // entry already exists
 constexpr u32 kCellEisconn  = 0x80010015; // event port already connected
 constexpr u32 kCellEnotconn = 0x80010016; // event port not connected
+constexpr u32 kCellEbadf    = 0x8001002a; // invalid file descriptor
+constexpr u32 kCellEmfile   = 0x8001002c; // too many files open
 
 // sys_mutex_attribute_t field values (RPCS3 `sys_sync.h` / guest layout).
 constexpr u32 kSyncProtocolFifo          = 1;
@@ -228,6 +237,21 @@ constexpr u64 kSysMemPageSize64K   = 0x200ull;    // sys_memory_allocate flags
 constexpr u64 kSysMemPageSize1M    = 0x400ull;
 constexpr u32 kUserAllocStart      = 0x00200000u; // first allocatable address
 constexpr u32 kUserAllocEnd        = kStackRegionStart; // heap ceiling
+
+// File subsystem (slice N, RPCS3 `sys_fs.cpp`/`sys_fs.h`). CELL_FS_O_* are
+// octal flags; the hex below is the exact value. The model keeps files in a
+// deterministic in-kernel map (no host disk), with a per-fd byte offset.
+constexpr s32 kFsORdonly  = 0x00;    // 0000000
+constexpr s32 kFsOWronly  = 0x01;    // 0000001
+constexpr s32 kFsORdwr    = 0x02;    // 0000002
+constexpr s32 kFsOAccmode = 0x03;    // 0000003
+constexpr s32 kFsOCreat   = 0x40;    // 0000100
+constexpr s32 kFsOExcl    = 0x80;    // 0000200
+constexpr s32 kFsOTrunc   = 0x200;   // 0001000
+constexpr s32 kFsOAppend  = 0x400;   // 0002000
+constexpr s32 kFsOUnk     = 0x40000; // 01000000 (RPCS3 accepts/ignores)
+constexpr u32 kFsMaxOpenFds = 64;    // open fd table capacity -> EMFILE
+constexpr u32 kFsPathMax    = 0x1000; // guest path (incl. NUL) search cap
 
 // What happens to the calling thread after a syscall handler runs.
 enum class DispatchResult
@@ -507,6 +531,25 @@ struct KernelMemContainer
 	u32 size = 0;                     // bytes reserved from the default container
 };
 
+// One in-memory file (slice N). Content is shared by path across opens; the
+// byte offset lives on the fd so two opens have independent positions.
+struct KernelFsFile
+{
+	std::string path;
+	std::vector<u8> data;
+};
+
+// One open file descriptor. `file` indexes `fs_files_`, `pos` is the per-fd
+// byte offset, `flags` are the original CELL_FS_O_* bits.
+struct KernelFsFd
+{
+	u32 id = 0;
+	std::size_t file = 0;
+	s32 flags = 0;
+	u64 pos = 0;
+	bool open = false;
+};
+
 // Summary of a kernel-driven PPU run (wraps ppu::PpuRunResult).
 struct KernelRunResult
 {
@@ -540,7 +583,8 @@ const SyscallEntry* syscall_lookup(u32 id);
 // adds process & thread introspection (ppid / sdk-version / status / object
 // walks / priority / stack info); slice L adds the user-memory subsystem
 // (sys_memory_allocate/free, containers, user memory size); slice M adds
-// sys_console_write. No host threads are used.
+// sys_console_write; slice N adds the in-memory file subsystem
+// (sys_fs_open/read/write/close). No host threads are used.
 class PpuKernel
 {
 public:
@@ -599,6 +643,8 @@ public:
 	std::size_t mem_container_count() const;
 	const KernelMemContainer& mem_container_at(std::size_t i) const;
 	u64 mem_default_used() const;  // bytes charged to the default container
+	std::size_t fs_file_count() const;    // distinct in-memory files
+	std::size_t fs_open_fd_count() const; // currently open descriptors
 
 	// Virtual guest-system clock (nanoseconds) used by timers and usleep/sleep.
 	// Defaults to 0 and is reset by `run`; `set_step_time` optionally advances
@@ -647,6 +693,11 @@ private:
 	DispatchResult handle_memory_allocate(ppu::PpuState& s);
 	DispatchResult handle_memory_free(ppu::PpuState& s);
 	DispatchResult handle_memory_get_user_memory_size(ppu::PpuState& s);
+
+	DispatchResult handle_fs_open(ppu::PpuState& s);
+	DispatchResult handle_fs_read(ppu::PpuState& s);
+	DispatchResult handle_fs_write(ppu::PpuState& s);
+	DispatchResult handle_fs_close(ppu::PpuState& s);
 
 	DispatchResult handle_mutex_create(ppu::PpuState& s);
 	DispatchResult handle_mutex_destroy(ppu::PpuState& s);
@@ -766,6 +817,11 @@ private:
 	bool release_mem(u32 addr);        // free the block at `addr`, refund budget
 	void reset_memory();               // reset heap/budget state (ctor + run)
 
+	// File subsystem helpers (slice N):
+	s32 find_fs_file(std::string_view path) const; // index into `fs_files_`, or -1
+	s32 find_fs_fd(u32 id) const;                  // open fd index, or -1
+	void reset_fs();                               // reset fs state (ctor + run)
+
 	u32 pid_;
 	s32 exit_code_;
 	u32 process_sdk_version_ = 0; // SYS_PROCESS_PARAM sdk version (0 until a loader sets it)
@@ -799,6 +855,9 @@ private:
 	std::vector<KernelMemRange> mem_free_;       // free ranges (sorted, coalesced)
 	std::vector<KernelMemContainer> mem_containers_; // user memory containers
 	u64 mem_default_used_ = 0;            // bytes charged to the default container
+	std::vector<KernelFsFile> fs_files_;  // in-memory files keyed by guest path
+	std::vector<KernelFsFd> fs_fds_;      // fd table (open and closed entries)
+	u32 next_fd_ = 1;                     // id for the next open descriptor
 	u32 next_sync_id_ = 1;                // object id for the next sync object
 	u64 guest_time_ns_ = 0;               // virtual guest-system clock
 	u64 step_time_ns_ = 0;                // clock advance per guest instruction
