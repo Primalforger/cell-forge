@@ -119,6 +119,7 @@ enum SyscallId : u32
 	kSysMemoryAllocate            = 348,
 	kSysMemoryFree                = 349,
 	kSysMemoryGetUserMemorySize   = 352,
+	kSysConsoleWrite              = 398,
 	kSysTtyRead                   = 402,
 	kSysTtyWrite                  = 403,
 };
@@ -538,8 +539,8 @@ const SyscallEntry* syscall_lookup(u32 id);
 // interrupt tags; slice J adds the raw/isolated spu subsystem syscalls; slice K
 // adds process & thread introspection (ppid / sdk-version / status / object
 // walks / priority / stack info); slice L adds the user-memory subsystem
-// (sys_memory_allocate/free, containers, user memory size). No host threads are
-// used.
+// (sys_memory_allocate/free, containers, user memory size); slice M adds
+// sys_console_write. No host threads are used.
 class PpuKernel
 {
 public:

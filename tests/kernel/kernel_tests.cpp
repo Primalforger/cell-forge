@@ -111,9 +111,9 @@ TEST(SyscallTable, SortedAscendingById)
 
 TEST(SyscallTable, UnimplementedStubsRegistered)
 {
-	const SyscallEntry* e = syscall_lookup(398);
+	const SyscallEntry* e = syscall_lookup(480);
 	ASSERT_TRUE(e != nullptr);
-	EXPECT_EQ(e->name, "sys_console_write");
+	EXPECT_EQ(e->name, "sys_prx_load_module");
 	EXPECT_FALSE(e->implemented);
 
 	e = syscall_lookup(801);
@@ -121,9 +121,9 @@ TEST(SyscallTable, UnimplementedStubsRegistered)
 	EXPECT_EQ(e->name, "sys_fs_open");
 	EXPECT_FALSE(e->implemented);
 
-	e = syscall_lookup(480);
+	e = syscall_lookup(803);
 	ASSERT_TRUE(e != nullptr);
-	EXPECT_EQ(e->name, "sys_prx_load_module");
+	EXPECT_EQ(e->name, "sys_fs_write");
 	EXPECT_FALSE(e->implemented);
 }
 
@@ -352,7 +352,7 @@ TEST(Run, UnknownSyscallHalts)
 TEST(Run, UnimplementedSyscallHalts)
 {
 	MemorySpace mem;
-	program(mem, 0x100, {li(11, 398), sc_inst()}); // sys_console_write stub
+	program(mem, 0x100, {li(11, 480), sc_inst()}); // sys_prx_load_module stub
 	PpuState st{mem};
 	st.nia = 0x100;
 	PpuKernel k;
@@ -360,7 +360,7 @@ TEST(Run, UnimplementedSyscallHalts)
 	const KernelRunResult r = k.run(st, 64);
 	EXPECT_TRUE(r.halted);
 	EXPECT_TRUE(r.unhandled_syscall);
-	EXPECT_EQ(r.syscall_id, 398u);
+	EXPECT_EQ(r.syscall_id, 480u);
 }
 
 TEST(Run, ResumesAfterGetpidAndExits)

@@ -245,6 +245,28 @@ DispatchResult syscall_tty_write(PpuKernel& k, ppu::PpuState& s)
 	return DispatchResult::Continue;
 }
 
+DispatchResult syscall_console_write(PpuKernel& k, ppu::PpuState& s)
+{
+	// sys_console_write(cptr<char> buf, u32 len): RPCS3 leaves this as a `.todo`
+	// no-op that returns CELL_OK without touching memory; CellForge forwards the
+	// raw guest bytes to the same console sink as sys_tty_write (default
+	// stderr). Since the buffer really is read here, an out-of-range buffer with
+	// len != 0 faults, and len == 0 never touches the buffer.
+	const u32 buf = static_cast<u32>(s.gpr[3]);
+	const u32 len = static_cast<u32>(s.gpr[4]);
+	if (len != 0 && !s.mem.valid(buf, len))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	if (std::ostream* out = k.console(); out != nullptr && len != 0)
+	{
+		out->write(reinterpret_cast<const char*>(s.mem.cptr(buf)), len);
+	}
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
 // ---- LV2 syscall registry -------------------------------------------------
 
 // Entries are sorted ascending by id. Unimplemented entries are registered for
@@ -345,7 +367,7 @@ const SyscallEntry kSyscallTable[] = {
 	{348, "sys_memory_allocate", 3, true, "allocates user memory"},
 	{349, "sys_memory_free", 1, true, "frees user memory"},
 	{352, "sys_memory_get_user_memory_size", 1, true, "queries user memory totals"},
-	{398, "sys_console_write", 4, false, "writes a diagnostic message to the console"},
+	{398, "sys_console_write", 2, true, "writes a diagnostic message to the console"},
 	{402, "sys_tty_read", 4, true, "reads from the TTY (no input available)"},
 	{403, "sys_tty_write", 4, true, "writes to the TTY (host stderr)"},
 	{480, "sys_prx_load_module", 3, false, "loads a PRX module"},
@@ -467,6 +489,7 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysMemoryAllocate:          return {true, handle_memory_allocate(state)};
 	case kSysMemoryFree:              return {true, handle_memory_free(state)};
 	case kSysMemoryGetUserMemorySize: return {true, handle_memory_get_user_memory_size(state)};
+	case kSysConsoleWrite:            return {true, syscall_console_write(*this, state)};
 	case kSysMutexCreate:              return {true, handle_mutex_create(state)};
 	case kSysMutexDestroy:             return {true, handle_mutex_destroy(state)};
 	case kSysMutexLock:                return {true, handle_mutex_lock(state)};
