@@ -120,6 +120,12 @@ enum SyscallId : u32
 	kSysMemoryAllocate            = 348,
 	kSysMemoryFree                = 349,
 	kSysMemoryGetUserMemorySize   = 352,
+	kSysPrxGetModuleIdByAddress   = 461,
+	kSysPrxLoadModuleByFd         = 463,
+	kSysPrxLoadModuleOnMemcontainerByFd = 464,
+	kSysPrxLoadModuleList         = 465,
+	kSysPrxLoadModuleListOnMemcontainer = 466,
+	kSysPrxGetPpuGuid             = 467,
 	kSysPrxLoadModule             = 480,
 	kSysPrxStartModule            = 481,
 	kSysPrxStopModule             = 482,
@@ -127,6 +133,7 @@ enum SyscallId : u32
 	kSysPrxGetModuleList          = 494,
 	kSysPrxGetModuleInfo          = 495,
 	kSysPrxGetModuleIdByName      = 496,
+	kSysPrxLoadModuleOnMemcontainer = 497,
 	kSysPrxStart                  = 498,
 	kSysPrxStop                   = 499,
 	kSysConsoleWrite              = 398,
@@ -748,6 +755,9 @@ const SyscallEntry* syscall_lookup(u32 id);
 // slice U adds the PRX lifecycle and introspection (start/stop/unload module
 // with RPCS3's two-phase protocol, module list/info/name lookup, and the
 // no-arg _sys_prx_start/_sys_prx_stop no-ops).
+// Slice V completes the load surface: from-fd / memcontainer / list-of-paths
+// variants (all sharing one register+flag-check core) plus the address->id
+// lookup and the ppu-guid TODO no-op.
 // No host threads are used.
 class PpuKernel
 {
@@ -888,6 +898,13 @@ private:
 	DispatchResult handle_fs_fcntl(ppu::PpuState& s);
 
 	DispatchResult handle_prx_load_module(ppu::PpuState& s);
+	DispatchResult handle_prx_get_module_id_by_address(ppu::PpuState& s);
+	DispatchResult handle_prx_load_module_by_fd(ppu::PpuState& s);
+	DispatchResult handle_prx_load_module_on_memcontainer_by_fd(ppu::PpuState& s);
+	DispatchResult handle_prx_load_module_list(ppu::PpuState& s);
+	DispatchResult handle_prx_load_module_list_on_memcontainer(ppu::PpuState& s);
+	DispatchResult handle_prx_get_ppu_guid(ppu::PpuState& s);
+	DispatchResult handle_prx_load_module_on_memcontainer(ppu::PpuState& s);
 	DispatchResult handle_prx_start_module(ppu::PpuState& s);
 	DispatchResult handle_prx_stop_module(ppu::PpuState& s);
 	DispatchResult handle_prx_unload_module(ppu::PpuState& s);
@@ -1022,6 +1039,15 @@ private:
 
 	// PRX module helpers (slice T):
 	void reset_prx();                             // reset module registry (ctor + run)
+
+	// PRX load core (slice V): validates `flags` (RPCS3 prx_load_module), then
+	// resolves `path` against the synthetic VFS and registers a module whose
+	// name is the basename, returning its id. A positive error code is returned
+	// on failure, so callers spot success by the high bits being clear. When
+	// `require_file` is false the VFS existence checks are skipped -- the caller
+	// (load-by-fd with a possibly offset-suffixed view path) already proved the
+	// backing file exists through an open descriptor.
+	u32 prx_register_module(const std::string& path, u64 flags, bool require_file = true);
 
 	// Path helpers (slice Q): a directory exists when it is root, was created
 	// with sys_fs_mkdir, or is implied by a stored file; `find_fs_dir_entry`

@@ -205,6 +205,104 @@ std::uint32_t prx_object_count(PpuKernel& k, MemorySpace& mem, std::uint32_t out
 	return rd32(mem.raw() + out_ea);
 }
 
+std::uint32_t open_dir(PpuKernel& k, MemorySpace& mem, std::uint32_t path_ea,
+                       std::uint32_t fd_ea)
+{
+	PpuState c{mem};
+	c.gpr[3] = path_ea;
+	c.gpr[4] = fd_ea;
+	setup_syscall(c, kSysFsOpendir);
+	EXPECT_TRUE(k.dispatch(c).handled);
+	EXPECT_EQ(c.gpr[3], kCellOk);
+	return rd32(mem.raw() + fd_ea);
+}
+
+std::uint32_t get_module_id_by_address(PpuKernel& k, MemorySpace& mem, std::uint32_t addr)
+{
+	PpuState c{mem};
+	c.gpr[3] = addr;
+	setup_syscall(c, kSysPrxGetModuleIdByAddress);
+	EXPECT_TRUE(k.dispatch(c).handled);
+	return static_cast<std::uint32_t>(c.gpr[3]);
+}
+
+std::uint32_t load_module_by_fd(PpuKernel& k, MemorySpace& mem, std::uint32_t fd,
+                                std::uint64_t offset, std::uint64_t flags)
+{
+	PpuState c{mem};
+	c.gpr[3] = fd;
+	c.gpr[4] = offset;
+	c.gpr[5] = flags;
+	setup_syscall(c, kSysPrxLoadModuleByFd);
+	EXPECT_TRUE(k.dispatch(c).handled);
+	return static_cast<std::uint32_t>(c.gpr[3]);
+}
+
+std::uint32_t load_module_on_memcontainer_by_fd(PpuKernel& k, MemorySpace& mem,
+                                                std::uint32_t fd, std::uint64_t offset,
+                                                std::uint64_t mem_ct, std::uint64_t flags)
+{
+	PpuState c{mem};
+	c.gpr[3] = fd;
+	c.gpr[4] = offset;
+	c.gpr[5] = mem_ct;
+	c.gpr[6] = flags;
+	setup_syscall(c, kSysPrxLoadModuleOnMemcontainerByFd);
+	EXPECT_TRUE(k.dispatch(c).handled);
+	return static_cast<std::uint32_t>(c.gpr[3]);
+}
+
+std::uint32_t load_module_on_memcontainer(PpuKernel& k, MemorySpace& mem,
+                                          std::uint32_t path_ea, std::uint64_t mem_ct,
+                                          std::uint64_t flags)
+{
+	PpuState c{mem};
+	c.gpr[3] = path_ea;
+	c.gpr[4] = mem_ct;
+	c.gpr[5] = flags;
+	setup_syscall(c, kSysPrxLoadModuleOnMemcontainer);
+	EXPECT_TRUE(k.dispatch(c).handled);
+	return static_cast<std::uint32_t>(c.gpr[3]);
+}
+
+std::uint32_t load_module_list(PpuKernel& k, MemorySpace& mem, std::int32_t count,
+                               std::uint32_t path_list, std::uint64_t flags,
+                               std::uint32_t id_list)
+{
+	PpuState c{mem};
+	c.gpr[3] = static_cast<std::uint32_t>(count);
+	c.gpr[4] = path_list;
+	c.gpr[5] = flags;
+	c.gpr[7] = id_list;
+	setup_syscall(c, kSysPrxLoadModuleList);
+	EXPECT_TRUE(k.dispatch(c).handled);
+	return static_cast<std::uint32_t>(c.gpr[3]);
+}
+
+std::uint32_t load_module_list_on_memcontainer(PpuKernel& k, MemorySpace& mem,
+                                               std::int32_t count, std::uint32_t path_list,
+                                               std::uint64_t mem_ct, std::uint64_t flags,
+                                               std::uint32_t id_list)
+{
+	PpuState c{mem};
+	c.gpr[3] = static_cast<std::uint32_t>(count);
+	c.gpr[4] = path_list;
+	c.gpr[5] = mem_ct;
+	c.gpr[6] = flags;
+	c.gpr[8] = id_list;
+	setup_syscall(c, kSysPrxLoadModuleListOnMemcontainer);
+	EXPECT_TRUE(k.dispatch(c).handled);
+	return static_cast<std::uint32_t>(c.gpr[3]);
+}
+
+std::uint32_t get_ppu_guid(PpuKernel& k, MemorySpace& mem)
+{
+	PpuState c{mem};
+	setup_syscall(c, kSysPrxGetPpuGuid);
+	EXPECT_TRUE(k.dispatch(c).handled);
+	return static_cast<std::uint32_t>(c.gpr[3]);
+}
+
 } // namespace
 
 TEST(SyscallTable, PrxSyscallRegisteredAndImplemented)
@@ -748,4 +846,321 @@ TEST(DispatchPrx, StartStopNoArgHelpers)
 	setup_syscall(stop, kSysPrxStop);
 	EXPECT_TRUE(k.dispatch(stop).handled);
 	EXPECT_EQ(stop.gpr[3], kCellOk);
+}
+
+TEST(SyscallTable, PrxLoadVariantsRegisteredAndImplemented)
+{
+	struct Entry
+	{
+		SyscallId id;
+		const char* name;
+		unsigned nargs;
+	};
+
+	const Entry entries[] = {
+		{kSysPrxGetModuleIdByAddress, "_sys_prx_get_module_id_by_address", 1},
+		{kSysPrxLoadModuleByFd, "_sys_prx_load_module_by_fd", 4},
+		{kSysPrxLoadModuleOnMemcontainerByFd, "_sys_prx_load_module_on_memcontainer_by_fd", 5},
+		{kSysPrxLoadModuleList, "_sys_prx_load_module_list", 5},
+		{kSysPrxLoadModuleListOnMemcontainer, "_sys_prx_load_module_list_on_memcontainer", 6},
+		{kSysPrxGetPpuGuid, "sys_prx_get_ppu_guid", 0},
+		{kSysPrxLoadModuleOnMemcontainer, "_sys_prx_load_module_on_memcontainer", 4},
+	};
+
+	for (const Entry& e : entries)
+	{
+		const SyscallEntry* found = syscall_lookup(e.id);
+		SCOPED_TRACE(e.name);
+		ASSERT_TRUE(found != nullptr) << "missing entry for syscall " << e.id;
+		EXPECT_TRUE(found->implemented);
+		EXPECT_EQ(found->name, e.name);
+		EXPECT_EQ(found->nargs, e.nargs);
+	}
+}
+
+TEST(DispatchPrx, GetModuleIdByAddress)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	putstr(mem, 0x1000, "m.sprx");
+	(void)open_file(k, mem, 0x1000, kFsOCreat | kFsORdwr, 0x2000);
+	(void)load_module(k, mem, 0x1000, 0, 0);
+
+	// CellForge registers segment-less HLE modules, so no address can ever map
+	// back to a module (RPCS3 returns UNKNOWN_MODULE for an uncovered address).
+	EXPECT_EQ(get_module_id_by_address(k, mem, 0), kCellPrxErrorUnknownModule);
+	EXPECT_EQ(get_module_id_by_address(k, mem, 0x10000), kCellPrxErrorUnknownModule);
+	EXPECT_EQ(get_module_id_by_address(k, mem, 0x3f00000), kCellPrxErrorUnknownModule);
+	EXPECT_EQ(k.prx_module_count(), 1u);
+}
+
+TEST(DispatchPrx, LoadModuleByFd)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	putstr(mem, 0x1000, "/m/mod.sprx");
+	const std::uint32_t fd = open_file(k, mem, 0x1000, kFsOCreat | kFsORdwr, 0x2000);
+
+	// offset 0 loads the descriptor's file with basename + recorded path.
+	EXPECT_EQ(load_module_by_fd(k, mem, fd, 0, 0), kPrxModuleIdBase);
+	ASSERT_EQ(k.prx_module_count(), 1u);
+	EXPECT_EQ(k.prx_module_at(0).name, "mod.sprx");
+	EXPECT_EQ(k.prx_module_at(0).path, "/m/mod.sprx");
+
+	// A nonzero offset names the module "<name>_x<offset>" (RPCS3 file view).
+	EXPECT_EQ(load_module_by_fd(k, mem, fd, 0x14e, 0), kPrxModuleIdBase + 1);
+	ASSERT_EQ(k.prx_module_count(), 2u);
+	EXPECT_EQ(k.prx_module_at(1).name, "mod.sprx_x14e");
+	EXPECT_EQ(k.prx_module_at(1).path, "/m/mod.sprx_x14e");
+
+	// Suffix hex is lowercase with no leading zeros (offset 0xabc -> "abc").
+	EXPECT_EQ(load_module_by_fd(k, mem, fd, 0xabc, 0), kPrxModuleIdBase + 2);
+	ASSERT_EQ(k.prx_module_count(), 3u);
+	EXPECT_EQ(k.prx_module_at(2).name, "mod.sprx_xabc");
+	EXPECT_EQ(k.prx_module_at(2).path, "/m/mod.sprx_xabc");
+
+	// Missing or unknown descriptors are EBADF.
+	EXPECT_EQ(load_module_by_fd(k, mem, fd + 100, 0, 0), kCellEbadf);
+	EXPECT_EQ(load_module_by_fd(k, mem, 0, 0, 0), kCellEbadf);
+
+	// A directory descriptor is not a file -> EBADF.
+	putstr(mem, 0x1040, "/d");
+	EXPECT_EQ(mkdir_status(k, mem, 0x1040), kCellOk);
+	const std::uint32_t dir_fd = open_dir(k, mem, 0x1040, 0x2010);
+	EXPECT_EQ(load_module_by_fd(k, mem, dir_fd, 0, 0), kCellEbadf);
+	EXPECT_EQ(k.prx_module_count(), 3u);
+
+	// Flags still validated (same as load_module): invalid bits EINVAL,
+	// fixed-address alone ENOSYS.
+	EXPECT_EQ(load_module_by_fd(k, mem, fd, 0, 0x10), kCellEinval);
+	EXPECT_EQ(load_module_by_fd(k, mem, fd, 0, kSysPrxLoadModuleFlagsFixedAddr), kCellEnosys);
+	EXPECT_EQ(k.prx_module_count(), 3u);
+}
+
+TEST(DispatchPrx, LoadModuleOnMemcontainer)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	putstr(mem, 0x1000, "c.sprx");
+	(void)open_file(k, mem, 0x1000, kFsOCreat | kFsORdwr, 0x2000);
+
+	// mem_ct is ignored; the module registers from path with flags from r5.
+	EXPECT_EQ(load_module_on_memcontainer(k, mem, 0x1000, 0xdeadbeef, 0), kPrxModuleIdBase);
+	ASSERT_EQ(k.prx_module_count(), 1u);
+	EXPECT_EQ(k.prx_module_at(0).name, "c.sprx");
+
+	// Flags still validated; the container argument never matters.
+	EXPECT_EQ(load_module_on_memcontainer(k, mem, 0x1000, 1, 0x10), kCellEinval);
+	EXPECT_EQ(load_module_on_memcontainer(k, mem, 0x1000, 2, kSysPrxLoadModuleFlagsFixedAddr),
+	          kCellEnosys);
+	EXPECT_EQ(k.prx_module_count(), 1u);
+
+	// The shared load checks still apply: missing file ENOENT, empty path
+	// EINVAL, null pointer EFAULT.
+	putstr(mem, 0x1020, "nope.sprx");
+	EXPECT_EQ(load_module_on_memcontainer(k, mem, 0x1020, 3, 0), kCellEnoent);
+	putstr(mem, 0x1040, "");
+	EXPECT_EQ(load_module_on_memcontainer(k, mem, 0x1040, 4, 0), kCellEinval);
+	EXPECT_EQ(load_module_on_memcontainer(k, mem, 0, 5, 0), kCellEfault);
+}
+
+TEST(DispatchPrx, LoadModuleOnMemcontainerByFd)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	putstr(mem, 0x1000, "/dz/mod.sprx");
+	const std::uint32_t fd = open_file(k, mem, 0x1000, kFsOCreat | kFsORdwr, 0x2000);
+
+	// mem_ct (r5) is ignored; flags come from r6.
+	EXPECT_EQ(load_module_on_memcontainer_by_fd(k, mem, fd, 0, 0x9, 0), kPrxModuleIdBase);
+	ASSERT_EQ(k.prx_module_count(), 1u);
+	EXPECT_EQ(k.prx_module_at(0).name, "mod.sprx");
+
+	// Offset views and errors behave exactly like the by_fd variant.
+	EXPECT_EQ(load_module_on_memcontainer_by_fd(k, mem, fd, 0x2, 0xde, 0), kPrxModuleIdBase + 1);
+	ASSERT_EQ(k.prx_module_count(), 2u);
+	EXPECT_EQ(k.prx_module_at(1).name, "mod.sprx_x2");
+
+	EXPECT_EQ(load_module_on_memcontainer_by_fd(k, mem, fd + 5, 0, 0, 0), kCellEbadf);
+	EXPECT_EQ(load_module_on_memcontainer_by_fd(k, mem, fd, 0, 0, 0x10), kCellEinval);
+	EXPECT_EQ(load_module_on_memcontainer_by_fd(k, mem, fd, 0x2, 0, kSysPrxLoadModuleFlagsFixedAddr),
+	          kCellEnosys);
+	EXPECT_EQ(k.prx_module_count(), 2u);
+}
+
+TEST(DispatchPrx, LoadModuleList)
+{
+	MemorySpace mem;
+	PpuKernel k;
+
+	putstr(mem, 0x1000, "a.sprx");
+	putstr(mem, 0x1020, "b.sprx");
+	putstr(mem, 0x1040, "c.sprx");
+	(void)open_file(k, mem, 0x1000, kFsOCreat | kFsORdwr, 0x2000);
+	(void)open_file(k, mem, 0x1020, kFsOCreat | kFsORdwr, 0x2004);
+	(void)open_file(k, mem, 0x1040, kFsOCreat | kFsORdwr, 0x2008);
+
+	put32(mem.raw() + 0x3000, 0x1100);
+	put32(mem.raw() + 0x3004, 0x1120);
+	put32(mem.raw() + 0x3008, 0x1140);
+	putstr(mem, 0x1100, "a.sprx");
+	putstr(mem, 0x1120, "b.sprx");
+	putstr(mem, 0x1140, "c.sprx");
+
+	// Invalid flags leave the id list untouched (EINVAL / ENOSYS).
+	put32(mem.raw() + 0x3100, 0xaabbccdd);
+	EXPECT_EQ(load_module_list(k, mem, 3, 0x3000, 0x10, 0x3100), kCellEinval);
+	EXPECT_EQ(load_module_list(k, mem, 3, 0x3000, kSysPrxLoadModuleFlagsFixedAddr, 0x3100),
+	          kCellEnosys);
+	EXPECT_EQ(rd32(mem.raw() + 0x3100), 0xaabbccddu);
+	EXPECT_EQ(k.prx_module_count(), 0u);
+
+	// Non-positive counts load nothing.
+	EXPECT_EQ(load_module_list(k, mem, 0, 0x3000, 0, 0x3100), kCellOk);
+	EXPECT_EQ(load_module_list(k, mem, -1, 0x3000, 0, 0x3100), kCellOk);
+	EXPECT_EQ(k.prx_module_count(), 0u);
+
+	// Unreadable id list faults.
+	EXPECT_EQ(load_module_list(k, mem, 3, 0x3000, 0, 0x7ffffff0), kCellEfault);
+
+	// Happy path: ids written in order.
+	EXPECT_EQ(load_module_list(k, mem, 3, 0x3000, 0, 0x3200), kCellOk);
+	EXPECT_EQ(rd32(mem.raw() + 0x3200), kPrxModuleIdBase);
+	EXPECT_EQ(rd32(mem.raw() + 0x3204), kPrxModuleIdBase + 1);
+	EXPECT_EQ(rd32(mem.raw() + 0x3208), kPrxModuleIdBase + 2);
+	ASSERT_EQ(k.prx_module_count(), 3u);
+	EXPECT_EQ(k.prx_module_at(0).name, "a.sprx");
+	EXPECT_EQ(k.prx_module_at(1).name, "b.sprx");
+	EXPECT_EQ(k.prx_module_at(2).name, "c.sprx");
+}
+
+TEST(DispatchPrx, LoadModuleListRollback)
+{
+	MemorySpace mem;
+	PpuKernel k;
+
+	putstr(mem, 0x1000, "a.sprx");
+	putstr(mem, 0x1020, "b.sprx");
+	putstr(mem, 0x1040, "c.sprx");
+	(void)open_file(k, mem, 0x1000, kFsOCreat | kFsORdwr, 0x2000);
+	(void)open_file(k, mem, 0x1020, kFsOCreat | kFsORdwr, 0x2004);
+	(void)open_file(k, mem, 0x1040, kFsOCreat | kFsORdwr, 0x2008);
+
+	auto list = [&](std::uint32_t pl_ea, std::uint32_t il_ea,
+	                const char* p1, const char* p2, const char* p3) {
+		putstr(mem, 0x1100, p1);
+		putstr(mem, 0x1120, p2);
+		putstr(mem, 0x1140, p3);
+		put32(mem.raw() + pl_ea, 0x1100);
+		put32(mem.raw() + pl_ea + 4, 0x1120);
+		put32(mem.raw() + pl_ea + 8, 0x1140);
+	};
+
+	// Unloaded records stay in the table as tombstones, so liveness (not
+	// prx_module_count) is what rollback must restore.
+	// [a.sprx, /missing.sprx, c.sprx]: the missing path fails, the module
+	// loaded before it is rolled back, and the whole id list turns to -1.
+	list(0x3000, 0x3200, "a.sprx", "/missing.sprx", "c.sprx");
+	EXPECT_EQ(load_module_list(k, mem, 3, 0x3000, 0, 0x3200), kCellEnoent);
+	EXPECT_EQ(prx_object_count(k, mem, 0x3300), 0u);
+	EXPECT_FALSE(k.prx_module_at(0).alive);
+	EXPECT_EQ(rd32(mem.raw() + 0x3200), 0xffffffffu);
+	EXPECT_EQ(rd32(mem.raw() + 0x3204), 0xffffffffu);
+	EXPECT_EQ(rd32(mem.raw() + 0x3208), 0xffffffffu);
+
+	// An empty path string midway (EINVAL) also rolls back.
+	list(0x3010, 0x3210, "a.sprx", "", "c.sprx");
+	EXPECT_EQ(load_module_list(k, mem, 3, 0x3010, 0, 0x3210), kCellEinval);
+	EXPECT_EQ(prx_object_count(k, mem, 0x3304), 0u);
+	EXPECT_FALSE(k.prx_module_at(1).alive);
+	EXPECT_EQ(rd32(mem.raw() + 0x3210), 0xffffffffu);
+
+	// A null path pointer in the list (EFAULT) rolls back too.
+	putstr(mem, 0x1100, "a.sprx");
+	putstr(mem, 0x1120, "b.sprx");
+	put32(mem.raw() + 0x3020, 0x1100);
+	put32(mem.raw() + 0x3024, 0);
+	put32(mem.raw() + 0x3028, 0x1120);
+	EXPECT_EQ(load_module_list(k, mem, 3, 0x3020, 0, 0x3220), kCellEfault);
+	EXPECT_EQ(prx_object_count(k, mem, 0x3308), 0u);
+	EXPECT_FALSE(k.prx_module_at(2).alive);
+	EXPECT_FALSE(k.prx_module_at(3).alive);
+	EXPECT_EQ(rd32(mem.raw() + 0x3220), 0xffffffffu);
+
+	// A clean list still loads; ids continue from the register counter past the
+	// rolled-back attempts (each failed attempt registered exactly one module
+	// before stopping at its failing element).
+	list(0x3030, 0x3230, "a.sprx", "b.sprx", "c.sprx");
+	EXPECT_EQ(load_module_list(k, mem, 3, 0x3030, 0, 0x3230), kCellOk);
+	EXPECT_EQ(rd32(mem.raw() + 0x3230), kPrxModuleIdBase + 3);
+	EXPECT_EQ(rd32(mem.raw() + 0x3234), kPrxModuleIdBase + 4);
+	EXPECT_EQ(rd32(mem.raw() + 0x3238), kPrxModuleIdBase + 5);
+	ASSERT_EQ(k.prx_module_count(), 6u);
+	EXPECT_EQ(k.prx_module_at(0).name, "a.sprx");
+	EXPECT_EQ(k.prx_module_at(1).name, "a.sprx");
+	EXPECT_EQ(k.prx_module_at(2).name, "a.sprx");
+	EXPECT_EQ(k.prx_module_at(3).name, "a.sprx");
+	EXPECT_EQ(k.prx_module_at(4).name, "b.sprx");
+	EXPECT_EQ(k.prx_module_at(5).name, "c.sprx");
+	EXPECT_EQ(prx_object_count(k, mem, 0x330c), 3u);
+	for (std::size_t i = 0; i < 6; i++)
+	{
+		EXPECT_EQ(k.prx_module_at(i).alive, i >= 3) << "index " << i;
+	}
+}
+
+TEST(DispatchPrx, LoadModuleListOnMemcontainer)
+{
+	MemorySpace mem;
+	PpuKernel k;
+
+	putstr(mem, 0x1000, "a.sprx");
+	putstr(mem, 0x1020, "b.sprx");
+	(void)open_file(k, mem, 0x1000, kFsOCreat | kFsORdwr, 0x2000);
+	(void)open_file(k, mem, 0x1020, kFsOCreat | kFsORdwr, 0x2004);
+
+	put32(mem.raw() + 0x3000, 0x1100);
+	put32(mem.raw() + 0x3004, 0x1120);
+	putstr(mem, 0x1100, "a.sprx");
+	putstr(mem, 0x1120, "b.sprx");
+
+	// mem_ct (r5) is ignored; flags from r6; id_list from r8.
+	EXPECT_EQ(load_module_list_on_memcontainer(k, mem, 2, 0x3000, 0x7, 0, 0x3200), kCellOk);
+	EXPECT_EQ(rd32(mem.raw() + 0x3200), kPrxModuleIdBase);
+	EXPECT_EQ(rd32(mem.raw() + 0x3204), kPrxModuleIdBase + 1);
+	ASSERT_EQ(k.prx_module_count(), 2u);
+
+	// Flags validated (EINVAL / ENOSYS) with the id list untouched.
+	put32(mem.raw() + 0x3210, 0x11223344);
+	EXPECT_EQ(load_module_list_on_memcontainer(k, mem, 2, 0x3000, 0x7, 0x10, 0x3210),
+	          kCellEinval);
+	EXPECT_EQ(load_module_list_on_memcontainer(k, mem, 2, 0x3000, 0x7,
+	                                           kSysPrxLoadModuleFlagsFixedAddr, 0x3210),
+	          kCellEnosys);
+	EXPECT_EQ(rd32(mem.raw() + 0x3210), 0x11223344u);
+	EXPECT_EQ(k.prx_module_count(), 2u);
+
+	// Rollback still applies through the memcontainer delegate.
+	putstr(mem, 0x1140, "/missing.sprx");
+	put32(mem.raw() + 0x3008, 0x1140);
+	EXPECT_EQ(load_module_list_on_memcontainer(k, mem, 3, 0x3000, 0x7, 0, 0x3220),
+	          kCellEnoent);
+	EXPECT_EQ(rd32(mem.raw() + 0x3220), 0xffffffffu);
+	EXPECT_EQ(rd32(mem.raw() + 0x3224), 0xffffffffu);
+	EXPECT_EQ(rd32(mem.raw() + 0x3228), 0xffffffffu);
+
+	// Only the two modules from the earlier successful list stay live.
+	ASSERT_EQ(k.prx_module_count(), 4u);
+	EXPECT_TRUE(k.prx_module_at(0).alive);
+	EXPECT_TRUE(k.prx_module_at(1).alive);
+	EXPECT_FALSE(k.prx_module_at(2).alive);
+	EXPECT_FALSE(k.prx_module_at(3).alive);
+	EXPECT_EQ(prx_object_count(k, mem, 0x3300), 2u);
+}
+
+TEST(DispatchPrx, GetPpuGuid)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	EXPECT_EQ(get_ppu_guid(k, mem), kCellOk);
 }

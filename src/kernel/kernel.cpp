@@ -370,6 +370,12 @@ const SyscallEntry kSyscallTable[] = {
 	{398, "sys_console_write", 2, true, "writes a diagnostic message to the console"},
 	{402, "sys_tty_read", 4, true, "reads from the TTY (no input available)"},
 	{403, "sys_tty_write", 4, true, "writes to the TTY (host stderr)"},
+	{461, "_sys_prx_get_module_id_by_address", 1, true, "returns the module covering an address (no segments: UNKNOWN_MODULE)"},
+	{463, "_sys_prx_load_module_by_fd", 4, true, "registers a module from an open descriptor (offset view)"},
+	{464, "_sys_prx_load_module_on_memcontainer_by_fd", 5, true, "registers a module from a descriptor (memcontainer ignored)"},
+	{465, "_sys_prx_load_module_list", 5, true, "registers a list of modules, rolling back on failure"},
+	{466, "_sys_prx_load_module_list_on_memcontainer", 6, true, "registers a module list (memcontainer ignored)"},
+	{467, "sys_prx_get_ppu_guid", 0, true, "returns the ppu guid (RPCS3 todo, returns OK)"},
 	{480, "sys_prx_load_module", 3, true, "registers a module from a VFS file and returns its id"},
 	{481, "_sys_prx_start_module", 3, true, "starts a loaded module (two-phase cmd protocol)"},
 	{482, "_sys_prx_stop_module", 3, true, "stops a started module (two-phase cmd protocol)"},
@@ -377,6 +383,7 @@ const SyscallEntry kSyscallTable[] = {
 	{494, "_sys_prx_get_module_list", 2, true, "lists loaded module ids into an option struct"},
 	{495, "_sys_prx_get_module_info", 3, true, "fills a module info struct by id"},
 	{496, "_sys_prx_get_module_id_by_name", 3, true, "resolves a module id from its name"},
+	{497, "_sys_prx_load_module_on_memcontainer", 4, true, "registers a module (memcontainer ignored)"},
 	{498, "_sys_prx_start", 0, true, "no-arg start helper (RPCS3 todo, returns OK)"},
 	{499, "_sys_prx_stop", 0, true, "no-arg stop helper (RPCS3 todo, returns OK)"},
 	{800, "sys_fs_test", 6, true, "copies a descriptor's name into a guest buffer"},
@@ -520,6 +527,12 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysMemoryAllocate:          return {true, handle_memory_allocate(state)};
 	case kSysMemoryFree:              return {true, handle_memory_free(state)};
 	case kSysMemoryGetUserMemorySize: return {true, handle_memory_get_user_memory_size(state)};
+	case kSysPrxGetModuleIdByAddress: return {true, handle_prx_get_module_id_by_address(state)};
+	case kSysPrxLoadModuleByFd:       return {true, handle_prx_load_module_by_fd(state)};
+	case kSysPrxLoadModuleOnMemcontainerByFd: return {true, handle_prx_load_module_on_memcontainer_by_fd(state)};
+	case kSysPrxLoadModuleList:       return {true, handle_prx_load_module_list(state)};
+	case kSysPrxLoadModuleListOnMemcontainer: return {true, handle_prx_load_module_list_on_memcontainer(state)};
+	case kSysPrxGetPpuGuid:           return {true, handle_prx_get_ppu_guid(state)};
 	case kSysPrxLoadModule:           return {true, handle_prx_load_module(state)};
 	case kSysPrxStartModule:          return {true, handle_prx_start_module(state)};
 	case kSysPrxStopModule:           return {true, handle_prx_stop_module(state)};
@@ -527,6 +540,7 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysPrxGetModuleList:        return {true, handle_prx_get_module_list(state)};
 	case kSysPrxGetModuleInfo:        return {true, handle_prx_get_module_info(state)};
 	case kSysPrxGetModuleIdByName:    return {true, handle_prx_get_module_id_by_name(state)};
+	case kSysPrxLoadModuleOnMemcontainer: return {true, handle_prx_load_module_on_memcontainer(state)};
 	case kSysPrxStart:                return {true, handle_prx_start(state)};
 	case kSysPrxStop:                 return {true, handle_prx_stop(state)};
 	case kSysConsoleWrite:            return {true, syscall_console_write(*this, state)};
@@ -4913,7 +4927,9 @@ DispatchResult PpuKernel::handle_prx_load_module(ppu::PpuState& s)
 	// returned. RPCS3 validates flags first (any bit outside FIXEDADDR is
 	// EINVAL; FIXEDADDR without a fixed-address segment is ENOSYS) and the file
 	// open gets the last word (a directory is EISDIR, a missing file ENOENT).
-	// `pOpt` is ignored, exactly as RPCS3 passes it `/*pOpt*/`.
+	// `pOpt` is ignored, exactly as RPCS3 passes it `/*pOpt*/`. The registration
+	// itself is the shared `prx_register_module` core used by the slice V
+	// by_fd / list / memcontainer variants.
 	const u32 path_ptr = static_cast<u32>(s.gpr[3]);
 	const u64 flags = s.gpr[4];
 
@@ -4935,15 +4951,41 @@ DispatchResult PpuKernel::handle_prx_load_module(ppu::PpuState& s)
 		s.gpr[3] = (path_ptr == 0 || !s.mem.valid(path_ptr, 1)) ? kCellEfault : kCellEinval;
 		return DispatchResult::Continue;
 	}
-	if (fs_is_dir(path))
+
+	s.gpr[3] = prx_register_module(path, flags);
+	return DispatchResult::Continue;
+}
+
+// PRX load core shared by sys_prx_load_module and the from-fd / memcontainer /
+// list variants (RPCS3 `prx_load_module`): flags and the path get the same
+// checks as the standalone handler, then a module with the path's basename is
+// registered. Callers supply an already-read path; `prx_register_module`
+// returns the new id, or a positive error code (0x8001xxxx) whose sign bit is
+// set -- ids never reach that range, so a caller writes it straight to r3.
+// `require_file` controls the synthetic-VFS existence checks: load-by-fd
+// supplies an offset-suffixed view path that never exists as a file, so it
+// proves existence through the open descriptor instead.
+u32 PpuKernel::prx_register_module(const std::string& path, u64 flags, bool require_file)
+{
+	if (flags != 0)
 	{
-		s.gpr[3] = kCellEisdir;
-		return DispatchResult::Continue;
+		if ((flags & kSysPrxLoadModuleFlagsInvalidMask) != 0)
+		{
+			return kCellEinval;
+		}
+		// Fixed-address allocation needs a PPC segment CellForge never sets.
+		return kCellEnosys;
 	}
-	if (find_fs_file(path) < 0)
+	if (require_file)
 	{
-		s.gpr[3] = kCellEnoent;
-		return DispatchResult::Continue;
+		if (fs_is_dir(path))
+		{
+			return kCellEisdir;
+		}
+		if (find_fs_file(path) < 0)
+		{
+			return kCellEnoent;
+		}
 	}
 
 	std::string name = path;
@@ -4955,8 +4997,7 @@ DispatchResult PpuKernel::handle_prx_load_module(ppu::PpuState& s)
 
 	const u32 id = next_prx_id_++;
 	prx_modules_.push_back(KernelPrxModule{id, std::move(name), std::move(path)});
-	s.gpr[3] = id;
-	return DispatchResult::Continue;
+	return id;
 }
 
 // ---- Slice U: PRX module lifecycle and introspection (RPCS3 sys_prx.cpp) ----
@@ -4982,6 +5023,34 @@ static s32 find_prx_index(const std::vector<KernelPrxModule>& mods, u32 id)
 		}
 	}
 	return -1;
+}
+
+// RPCS3 names the module backed by a file-view at `offset` "<name>_x%x"
+// (lowercase hex, no leading zeros), e.g. "lib.sprx_14e"; `offset` 0 keeps the
+// plain descriptor path. Reconstructs the same suffix without host formatting.
+static std::string prx_path_with_offset(const std::string& base, u64 offset)
+{
+	std::string path = base;
+	if (offset == 0)
+	{
+		return path;
+	}
+	path += "_x";
+	char buf[16];
+	std::size_t n = 0;
+	u64 remaining = offset;
+	do
+	{
+		const u64 digit = remaining & 0xf;
+		buf[n++] = static_cast<char>(digit < 10 ? '0' + digit : 'a' + digit - 10);
+		remaining >>= 4;
+	}
+	while (remaining != 0);
+	while (n != 0)
+	{
+		path += buf[--n];
+	}
+	return path;
 }
 
 DispatchResult PpuKernel::handle_prx_start_module(ppu::PpuState& s)
@@ -5354,6 +5423,174 @@ DispatchResult PpuKernel::handle_prx_stop(ppu::PpuState& s)
 	(void)s;
 	s.gpr[3] = kCellOk;
 	return DispatchResult::Continue;
+}
+
+// ---- Slice V: PRX load variants, address->id lookup, ppu guid (RPCS3
+// sys_prx.cpp) ----
+//
+// _sys_prx_load_module_by_fd / _on_memcontainer_by_fd resolve the descriptor
+// first (EBADF) and otherwise register the module exactly like load_module;
+// the RPCS3 "file view" naming (<name>_x<offset>) is preserved for a nonzero
+// offset. The memcontainer variants are exact RPCS3 delegates that drop the
+// container argument (CellForge modules never allocate). _load_module_list
+// validates flags first (leaving the id list untouched on EINVAL/ENOSYS) and
+// rolls back every previously loaded module, filling the whole id list with
+// -1, when any element fails. id_by_address reports UNKNOWN_MODULE for every
+// address because CellForge registers segment-less HLE modules. The no-arg
+// sys_prx_get_ppu_guid is an RPCS3 TODO no-op returning OK.
+
+DispatchResult PpuKernel::handle_prx_get_module_id_by_address(ppu::PpuState& s)
+{
+	// _sys_prx_get_module_id_by_address(addr): returns the id of the module
+	// whose segments cover `addr`. CellForge registers HLE modules with no
+	// segments, so the walk RPCS3 performs can never match and UNKNOWN_MODULE
+	// is returned for every address -- the same result RPCS3 produces for an
+	// unaddressable (or uncovered) address.
+	const u32 addr = static_cast<u32>(s.gpr[3]);
+	(void)addr;
+	s.gpr[3] = kCellPrxErrorUnknownModule;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_prx_load_module_by_fd(ppu::PpuState& s)
+{
+	// _sys_prx_load_module_by_fd(fd, offset, flags, pOpt): RPCS3 resolves the
+	// descriptor before anything else (CELL_EBADF when it is missing or not a
+	// file), then delegates to the shared load core with the descriptor's path,
+	// suffixed "_x<offset>" when a nonzero view offset is requested. The
+	// suffixed view is a subrange of the open file, so the shared core skips
+	// its synthetic-VFS existence check (require_file = false).
+	const u32 fd = static_cast<u32>(s.gpr[3]);
+	const u64 offset = s.gpr[4];
+	const u64 flags = s.gpr[5];
+
+	const s32 xi = find_fs_fd(fd);
+	if (xi < 0 || fs_fds_[static_cast<std::size_t>(xi)].is_dir)
+	{
+		s.gpr[3] = kCellEbadf;
+		return DispatchResult::Continue;
+	}
+
+	const std::string& base = fs_files_[fs_fds_[static_cast<std::size_t>(xi)].file].path;
+	s.gpr[3] = prx_register_module(prx_path_with_offset(base, offset), flags, false);
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_prx_load_module_on_memcontainer_by_fd(ppu::PpuState& s)
+{
+	// _sys_prx_load_module_on_memcontainer_by_fd(fd, offset, mem_ct, flags,
+	// pOpt): RPCS3 ignores the container and forwards straight to by_fd, so the
+	// handler re-aligns flags into the by_fd slot and delegates.
+	s.gpr[5] = s.gpr[6]; // flags
+	return handle_prx_load_module_by_fd(s);
+}
+
+DispatchResult PpuKernel::handle_prx_load_module_list(ppu::PpuState& s)
+{
+	// _sys_prx_load_module_list(count, path_list, flags, pOpt, id_list):
+	// RPCS3 validates flags up front and returns EINVAL/ENOSYS without touching
+	// the id list, then loads each path. On the first failure it rolls back
+	// every module loaded so far (the RPCS3 _sys_prx_unload_module sweep) and
+	// fills the whole id list with -1 before returning that error.
+	const s32 count = static_cast<s32>(s.gpr[3]);
+	const u32 path_list = static_cast<u32>(s.gpr[4]);
+	const u64 flags = s.gpr[5];
+	const u32 id_list = static_cast<u32>(s.gpr[7]);
+
+	if (flags != 0)
+	{
+		if ((flags & kSysPrxLoadModuleFlagsInvalidMask) != 0)
+		{
+			s.gpr[3] = kCellEinval;
+			return DispatchResult::Continue;
+		}
+		// Fixed-address allocation needs a PPC segment CellForge never sets.
+		s.gpr[3] = kCellEnosys;
+		return DispatchResult::Continue;
+	}
+
+	if (count <= 0)
+	{
+		s.gpr[3] = kCellOk;
+		return DispatchResult::Continue;
+	}
+
+	// Both arrays must live in guest memory for the whole list (a rollback also
+	// needs to rewrite every id_list entry).
+	const u32 bytes = 4u * static_cast<u32>(count);
+	if (!s.mem.valid(path_list, bytes) || !s.mem.valid(id_list, bytes))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+
+	for (s32 i = 0; i < count; i++)
+	{
+		const u32 path_ptr = read_be_u32(s, path_list + 4u * static_cast<u32>(i));
+		std::string path;
+		u32 result;
+		if (!read_guest_cstr(s, path_ptr, path))
+		{
+			result = (path_ptr == 0 || !s.mem.valid(path_ptr, 1)) ? kCellEfault : kCellEinval;
+		}
+		else
+		{
+			result = prx_register_module(path, flags);
+		}
+
+		if ((result & 0x80000000u) != 0)
+		{
+			// Roll back the modules registered by earlier list entries.
+			for (s32 j = 0; j < i; j++)
+			{
+				ppu::PpuState u{s.mem};
+				u.gpr[3] = read_be_u32(s, id_list + 4u * static_cast<u32>(j));
+				u.gpr[4] = 0;
+				u.gpr[5] = 0;
+				handle_prx_unload_module(u);
+			}
+			// RPCS3 memset(id_list, -1, count * 4).
+			for (s32 j = 0; j < count; j++)
+			{
+				write_be_u32(s, id_list + 4u * static_cast<u32>(j), 0xffffffffu);
+			}
+			s.gpr[3] = result;
+			return DispatchResult::Continue;
+		}
+
+		write_be_u32(s, id_list + 4u * static_cast<u32>(i), result);
+	}
+
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_prx_load_module_list_on_memcontainer(ppu::PpuState& s)
+{
+	// _sys_prx_load_module_list_on_memcontainer(count, path_list, mem_ct,
+	// flags, pOpt, id_list): RPCS3 ignores the container and forwards to the
+	// list loader, so flags and id_list are re-aligned ("flags" into r5,
+	// "id_list" from r8 into r7) and delegation handles the rest.
+	s.gpr[5] = s.gpr[6]; // flags
+	s.gpr[7] = s.gpr[8]; // id_list
+	return handle_prx_load_module_list(s);
+}
+
+DispatchResult PpuKernel::handle_prx_get_ppu_guid(ppu::PpuState& s)
+{
+	// sys_prx_get_ppu_guid(): no arguments; RPCS3 TODO no-op returning OK.
+	(void)s;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_prx_load_module_on_memcontainer(ppu::PpuState& s)
+{
+	// _sys_prx_load_module_on_memcontainer(path, mem_ct, flags, pOpt): same as
+	// load_module; RPCS3 ignores the container and forwards straight to
+	// prx_load_module. Re-align flags into the shared handler's slot.
+	s.gpr[4] = s.gpr[5]; // flags
+	return handle_prx_load_module(s);
 }
 
 KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
