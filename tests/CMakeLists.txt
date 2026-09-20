@@ -31,6 +31,7 @@ add_executable(cellforge_tests
     kernel/kernel_memory_tests.cpp
     kernel/kernel_console_tests.cpp
     kernel/kernel_fs_tests.cpp
+    kernel/kernel_prx_tests.cpp
 )
 
 target_compile_definitions(cellforge_tests PRIVATE

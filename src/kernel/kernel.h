@@ -120,6 +120,7 @@ enum SyscallId : u32
 	kSysMemoryAllocate            = 348,
 	kSysMemoryFree                = 349,
 	kSysMemoryGetUserMemorySize   = 352,
+	kSysPrxLoadModule             = 480,
 	kSysConsoleWrite              = 398,
 	kSysTtyRead                   = 402,
 	kSysTtyWrite                  = 403,
@@ -316,6 +317,14 @@ constexpr s32 kFsSIfdir      = 0040000;   // CELL_FS_S_IFDIR
 constexpr s32 kFsSeekSet     = 0;
 constexpr s32 kFsSeekCur     = 1;
 constexpr s32 kFsSeekEnd     = 2;
+
+// PRX module registry (slice T, RPCS3 `sys_prx.h` / `sys_prx.cpp`). CellForge
+// has no firmware and no SPRX relocator, so every load takes RPCS3's HLE
+// branch: a module record is created from the guest path and its id returned.
+// Ids come from RPCS3's `lv2_prx::id_base` and count upward like its idm.
+constexpr u32 kPrxModuleIdBase = 0x23000000u; // first module id
+constexpr u64 kSysPrxLoadModuleFlagsFixedAddr = 0x1ull; // SYS_PRX_LOAD_MODULE_FLAGS_FIXEDADDR
+constexpr u64 kSysPrxLoadModuleFlagsInvalidMask = ~kSysPrxLoadModuleFlagsFixedAddr;
 
 // What happens to the calling thread after a syscall handler runs.
 enum class DispatchResult
@@ -638,6 +647,17 @@ struct KernelFsDir
 	std::size_t cursor = 0;
 };
 
+// One loaded PRX module (slice T). `name` is the basename and `path` the full
+// guest path from the synthetic VFS. Modules are never unloaded in this slice,
+// so `alive` stays true (keeps the object-introspection helpers uniform).
+struct KernelPrxModule
+{
+	u32 id = 0;
+	std::string name;
+	std::string path;
+	bool alive = true;
+};
+
 // Summary of a kernel-driven PPU run (wraps ppu::PpuRunResult).
 struct KernelRunResult
 {
@@ -677,7 +697,9 @@ const SyscallEntry* syscall_lookup(u32 id);
 // (sys_fs_stat/fstat, lseek, truncate/ftruncate); slice Q adds path mutations
 // (sys_fs_mkdir/rmdir/unlink/rename/link); slice R adds access/utime and block
 // size queries (sys_fs_get_block_size/fget_block_size); slice S adds sys_fs_test
-// (descriptor name) plus descriptor sync (fsync/fdatasync) and an fcntl subset.
+// (descriptor name) plus descriptor sync (fsync/fdatasync) and an fcntl subset;
+// slice T adds sys_prx_load_module, a module-id registry fed by the same
+// synthetic VFS (HLE-style registration, matching RPCS3's hle_load branch).
 // No host threads are used.
 class PpuKernel
 {
@@ -741,6 +763,8 @@ public:
 	std::size_t fs_open_fd_count() const; // currently open descriptors
 	std::size_t fs_dir_count() const;     // currently open directory descriptors
 	std::size_t fs_dir_path_count() const; // explicitly created directories
+	std::size_t prx_module_count() const; // loaded PRX modules
+	const KernelPrxModule& prx_module_at(std::size_t i) const;
 
 	// Virtual guest-system clock (nanoseconds) used by timers and usleep/sleep.
 	// Defaults to 0 and is reset by `run`; `set_step_time` optionally advances
@@ -814,6 +838,8 @@ private:
 	DispatchResult handle_fs_test(ppu::PpuState& s);
 	DispatchResult handle_fs_fsync(ppu::PpuState& s);
 	DispatchResult handle_fs_fcntl(ppu::PpuState& s);
+
+	DispatchResult handle_prx_load_module(ppu::PpuState& s);
 
 	DispatchResult handle_mutex_create(ppu::PpuState& s);
 	DispatchResult handle_mutex_destroy(ppu::PpuState& s);
@@ -938,6 +964,9 @@ private:
 	s32 find_fs_fd(u32 id) const;                  // open fd index, or -1
 	void reset_fs();                               // reset fs state (ctor + run)
 
+	// PRX module helpers (slice T):
+	void reset_prx();                             // reset module registry (ctor + run)
+
 	// Path helpers (slice Q): a directory exists when it is root, was created
 	// with sys_fs_mkdir, or is implied by a stored file; `find_fs_dir_entry`
 	// locates an explicitly created directory, or -1.
@@ -988,6 +1017,8 @@ private:
 	std::vector<KernelFsDir> fs_dirs_;    // directory handles (slice O)
 	std::vector<KernelFsFd> fs_fds_;      // fd table (open and closed entries)
 	u32 next_fd_ = 1;                     // id for the next open descriptor
+	std::vector<KernelPrxModule> prx_modules_; // loaded PRX modules (slice T)
+	u32 next_prx_id_ = kPrxModuleIdBase;  // id for the next loaded module
 	u32 next_sync_id_ = 1;                // object id for the next sync object
 	u64 guest_time_ns_ = 0;               // virtual guest-system clock
 	u64 step_time_ns_ = 0;                // clock advance per guest instruction

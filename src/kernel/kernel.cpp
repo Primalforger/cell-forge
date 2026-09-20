@@ -370,7 +370,7 @@ const SyscallEntry kSyscallTable[] = {
 	{398, "sys_console_write", 2, true, "writes a diagnostic message to the console"},
 	{402, "sys_tty_read", 4, true, "reads from the TTY (no input available)"},
 	{403, "sys_tty_write", 4, true, "writes to the TTY (host stderr)"},
-	{480, "sys_prx_load_module", 3, false, "loads a PRX module"},
+	{480, "sys_prx_load_module", 3, true, "registers a module from a VFS file and returns its id"},
 	{800, "sys_fs_test", 6, true, "copies a descriptor's name into a guest buffer"},
 	{801, "sys_fs_open", 6, true, "opens a filesystem object"},
 	{802, "sys_fs_read", 5, true, "reads bytes from a file descriptor"},
@@ -448,6 +448,7 @@ PpuKernel::PpuKernel()
 {
 	reset_memory();
 	reset_fs();
+	reset_prx();
 }
 
 void PpuKernel::reset_memory()
@@ -511,6 +512,7 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysMemoryAllocate:          return {true, handle_memory_allocate(state)};
 	case kSysMemoryFree:              return {true, handle_memory_free(state)};
 	case kSysMemoryGetUserMemorySize: return {true, handle_memory_get_user_memory_size(state)};
+	case kSysPrxLoadModule:           return {true, handle_prx_load_module(state)};
 	case kSysConsoleWrite:            return {true, syscall_console_write(*this, state)};
 	case kSysFsTest:                  return {true, handle_fs_test(state)};
 	case kSysFsOpen:                  return {true, handle_fs_open(state)};
@@ -3296,10 +3298,10 @@ DispatchResult PpuKernel::handle_process_get_number_of_object(ppu::PpuState& s)
 	case kSysTimerObject:             n = alive_like(timers_); break;
 	case kSysSemaObject:              n = alive_like(semaphores_); break;
 	case kSysEventFlagObject:         n = alive_like(event_flags_); break;
+	case kSysPrxObject:               n = alive_like(prx_modules_); break;
 	case kSysMemObject:               // memory container
 	case kSysTraceObject:             // trace
 	case kSysSpuImageObject:          // spu image
-	case kSysPrxObject:               // ppu module
 	case kSysSpuPortObject:           // spu port
 	case kSysOverlayObject:           // overlay
 	case kSysFsFdObject:              // file descriptor
@@ -3344,9 +3346,9 @@ DispatchResult PpuKernel::handle_process_get_id(ppu::PpuState& s)
 	case kSysTimerObject:             collect_alive_ids(timers_, ids); break;
 	case kSysSemaObject:              collect_alive_ids(semaphores_, ids); break;
 	case kSysEventFlagObject:         collect_alive_ids(event_flags_, ids); break;
+	case kSysPrxObject:               collect_alive_ids(prx_modules_, ids); break;
 	case kSysMemObject:               // non-modeled tables are empty
 	case kSysSpuImageObject:
-	case kSysPrxObject:
 	case kSysOverlayObject:
 	case kSysFsFdObject:
 	case kSysLwcondObject:
@@ -4841,6 +4843,79 @@ DispatchResult PpuKernel::handle_fs_fcntl(ppu::PpuState& s)
 	}
 }
 
+// ---- Slice T: PRX module registry (RPCS3 sys_prx.cpp) ----
+
+void PpuKernel::reset_prx()
+{
+	prx_modules_.clear();
+	next_prx_id_ = kPrxModuleIdBase;
+}
+
+std::size_t PpuKernel::prx_module_count() const
+{
+	return prx_modules_.size();
+}
+
+const KernelPrxModule& PpuKernel::prx_module_at(std::size_t i) const
+{
+	return prx_modules_[i];
+}
+
+DispatchResult PpuKernel::handle_prx_load_module(ppu::PpuState& s)
+{
+	// sys_prx_load_module(path, flags, pOpt): registers a module backed by an
+	// existing synthetic-VFS file and returns its id. CellForge has no firmware
+	// and no SPRX relocator, so every load mirrors RPCS3's HLE branch
+	// (hle_load): a module record is created from the name/path and its id
+	// returned. RPCS3 validates flags first (any bit outside FIXEDADDR is
+	// EINVAL; FIXEDADDR without a fixed-address segment is ENOSYS) and the file
+	// open gets the last word (a directory is EISDIR, a missing file ENOENT).
+	// `pOpt` is ignored, exactly as RPCS3 passes it `/*pOpt*/`.
+	const u32 path_ptr = static_cast<u32>(s.gpr[3]);
+	const u64 flags = s.gpr[4];
+
+	if (flags != 0)
+	{
+		if ((flags & kSysPrxLoadModuleFlagsInvalidMask) != 0)
+		{
+			s.gpr[3] = kCellEinval;
+			return DispatchResult::Continue;
+		}
+		// Fixed-address allocation needs a PPC segment CellForge never sets.
+		s.gpr[3] = kCellEnosys;
+		return DispatchResult::Continue;
+	}
+
+	std::string path;
+	if (!read_guest_cstr(s, path_ptr, path))
+	{
+		s.gpr[3] = (path_ptr == 0 || !s.mem.valid(path_ptr, 1)) ? kCellEfault : kCellEinval;
+		return DispatchResult::Continue;
+	}
+	if (fs_is_dir(path))
+	{
+		s.gpr[3] = kCellEisdir;
+		return DispatchResult::Continue;
+	}
+	if (find_fs_file(path) < 0)
+	{
+		s.gpr[3] = kCellEnoent;
+		return DispatchResult::Continue;
+	}
+
+	std::string name = path;
+	const std::size_t slash = name.rfind('/');
+	if (slash != std::string::npos)
+	{
+		name.erase(0, slash + 1);
+	}
+
+	const u32 id = next_prx_id_++;
+	prx_modules_.push_back(KernelPrxModule{id, std::move(name), std::move(path)});
+	s.gpr[3] = id;
+	return DispatchResult::Continue;
+}
+
 KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 {
 	KernelRunResult total;
@@ -4867,6 +4942,7 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 	spu_max_raw_ = 0;
 	reset_memory();
 	reset_fs();
+	reset_prx();
 	next_sync_id_ = 1;
 	guest_time_ns_ = 0;
 	process_sdk_version_ = 0;

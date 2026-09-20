@@ -109,12 +109,17 @@ TEST(SyscallTable, SortedAscendingById)
 	}
 }
 
-TEST(SyscallTable, UnimplementedStubsRegistered)
+TEST(SyscallTable, AllRegisteredEntriesImplemented)
 {
-	const SyscallEntry* e = syscall_lookup(480);
-	ASSERT_TRUE(e != nullptr);
-	EXPECT_EQ(e->name, "sys_prx_load_module");
-	EXPECT_FALSE(e->implemented);
+	// Every registered syscall is now implemented (slice T finished the last
+	// stub, sys_prx_load_module). Unknown ids return nullptr.
+	for (std::size_t i = 0; i < syscall_table_size(); i++)
+	{
+		EXPECT_TRUE(syscall_table()[i].implemented) << "stub remains at id "
+		                                            << syscall_table()[i].id;
+	}
+	EXPECT_EQ(syscall_lookup(480)->name, "sys_prx_load_module");
+	EXPECT_TRUE(syscall_lookup(480)->implemented);
 }
 
 // ---------------------------------------------------------------------------
@@ -337,20 +342,6 @@ TEST(Run, UnknownSyscallHalts)
 	EXPECT_FALSE(r.illegal);
 	EXPECT_EQ(r.syscall_id, 0x270fu);
 	EXPECT_EQ(r.steps, 2u);
-}
-
-TEST(Run, UnimplementedSyscallHalts)
-{
-	MemorySpace mem;
-	program(mem, 0x100, {li(11, 480), sc_inst()}); // sys_prx_load_module stub
-	PpuState st{mem};
-	st.nia = 0x100;
-	PpuKernel k;
-
-	const KernelRunResult r = k.run(st, 64);
-	EXPECT_TRUE(r.halted);
-	EXPECT_TRUE(r.unhandled_syscall);
-	EXPECT_EQ(r.syscall_id, 480u);
 }
 
 TEST(Run, ResumesAfterGetpidAndExits)
