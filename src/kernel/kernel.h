@@ -123,6 +123,7 @@ enum SyscallId : u32
 	kSysConsoleWrite              = 398,
 	kSysTtyRead                   = 402,
 	kSysTtyWrite                  = 403,
+	kSysFsTest                    = 800,
 	kSysFsOpen                    = 801,
 	kSysFsRead                    = 802,
 	kSysFsWrite                   = 803,
@@ -139,7 +140,10 @@ enum SyscallId : u32
 	kSysFsUnlink                  = 814,
 	kSysFsUtime                   = 815,
 	kSysFsAccess                  = 816,
+	kSysFsFcntl                   = 817,
 	kSysFsLseek                   = 818,
+	kSysFsFdatasync               = 819,
+	kSysFsFsync                   = 820,
 	kSysFsFgetBlockSize           = 821,
 	kSysFsGetBlockSize            = 822,
 	kSysFsTruncate                = 831,
@@ -285,6 +289,26 @@ constexpr u8 kFsTypeRegular   = 2;   // CELL_FS_TYPE_REGULAR
 constexpr u64 kFsBlockSize   = 512;       // mount block size (all RPCS3 mounts)
 constexpr u64 kFsSectorSize  = 512;       // mount sector size (slice R)
 constexpr u32 kFsUtimbufSize = 16;        // sizeof(CellFsUtimbuf)
+// sys_fs_fcntl (slice S, RPCS3 `sys_fs.cpp`). Only the mount-independent ops
+// the synthetic VFS can honour are modelled; unhandled ops mirror RPCS3's
+// fallback (trace + CELL_OK).
+constexpr u32 kFsFCntlQuery04       = 0x80000004; // writes *arg = 0 (size <= 4)
+constexpr u32 kFsFCntlAllocInit     = 0x80000006; // cellFsAllocateFileAreaByFdWithInitialData
+constexpr u32 kFsFCntlAllocNoZero   = 0x80000007; // cellFsAllocateFileAreaByFdWithoutZeroFill
+constexpr u32 kFsFCntlChangeSize    = 0x80000008; // cellFsChangeFileSizeByFdWithoutAllocation
+constexpr u32 kFsFCntlReadWithOff   = 0x8000000a; // cellFsReadWithOffset
+constexpr u32 kFsFCntlWriteWithOff  = 0x8000000b; // cellFsWriteWithOffset
+constexpr u32 kFsFCntlGetFreeSize   = 0xc0000002; // cellFsGetFreeSize (dev_hdd0)
+constexpr u32 kFsFCntlSetFakeSize   = 0xc0000003; // cellFsUtilitySetFakeSize
+constexpr u32 kFsFCntlGetFakeSize   = 0xc0000004; // cellFsUtilityGetFakeSize
+constexpr u32 kFsFCntlRwOpSize      = 0x38;       // sizeof(lv2_file_op_rw)
+constexpr u32 kFsFCntlFreeSizeSize  = 0x28;       // sizeof(lv2_file_c0000002)
+constexpr u32 kFsFCntlRwOffsetOff   = 0x18;       // lv2_file_op_rw::offset
+constexpr u32 kFsFCntlRwSizeOff     = 0x20;       // lv2_file_op_rw::size
+constexpr u32 kFsFCntlRwBufOff      = 0x14;       // lv2_file_op_rw::buf
+constexpr u32 kFsFCntlRwOutCodeOff  = 0x28;       // lv2_file_op_rw::out_code
+constexpr u32 kFsFCntlRwOutSizeOff  = 0x30;       // lv2_file_op_rw::out_size
+constexpr u64 kFsHddCapacity        = 40ull * 1024 * 1024 * 1024; // cellFsGetFreeSize
 constexpr u64 kFsMaxFileSize = 0x4000000; // 64 MiB in-memory growth cap -> EINVAL
 constexpr u32 kFsStatSize    = 52;        // sizeof(CellFsStat)
 constexpr s32 kFsSIfreg      = 0100000;   // CELL_FS_S_IFREG
@@ -652,7 +676,9 @@ const SyscallEntry* syscall_lookup(u32 id);
 // (sys_fs_opendir/readdir/closedir); slice P adds file metadata and positioning
 // (sys_fs_stat/fstat, lseek, truncate/ftruncate); slice Q adds path mutations
 // (sys_fs_mkdir/rmdir/unlink/rename/link); slice R adds access/utime and block
-// size queries (sys_fs_get_block_size/fget_block_size). No host threads are used.
+// size queries (sys_fs_get_block_size/fget_block_size); slice S adds sys_fs_test
+// (descriptor name) plus descriptor sync (fsync/fdatasync) and an fcntl subset.
+// No host threads are used.
 class PpuKernel
 {
 public:
@@ -785,6 +811,9 @@ private:
 	DispatchResult handle_fs_access(ppu::PpuState& s);
 	DispatchResult handle_fs_fget_block_size(ppu::PpuState& s);
 	DispatchResult handle_fs_get_block_size(ppu::PpuState& s);
+	DispatchResult handle_fs_test(ppu::PpuState& s);
+	DispatchResult handle_fs_fsync(ppu::PpuState& s);
+	DispatchResult handle_fs_fcntl(ppu::PpuState& s);
 
 	DispatchResult handle_mutex_create(ppu::PpuState& s);
 	DispatchResult handle_mutex_destroy(ppu::PpuState& s);

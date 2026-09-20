@@ -65,6 +65,14 @@ std::uint64_t rdu64(const std::uint8_t* p)
 	return v;
 }
 
+void put64(std::uint8_t* p, std::uint64_t v)
+{
+	for (std::size_t i = 0; i < 8; i++)
+	{
+		p[i] = static_cast<std::uint8_t>(v >> (56 - 8 * i));
+	}
+}
+
 void program(MemorySpace& mem, std::uint32_t ea, std::initializer_list<std::uint32_t> words)
 {
 	std::uint32_t at = ea;
@@ -298,12 +306,14 @@ std::uint32_t link_status(PpuKernel& k, MemorySpace& mem, std::uint32_t from_ea,
 
 TEST(SyscallTable, FsSyscallsRegisteredAndImplemented)
 {
-	for (const u32 id : {801u, 802u, 803u, 804u, 805u, 806u, 807u, 808u, 809u, 810u, 811u, 812u, 813u, 814u, 815u, 816u, 818u, 821u, 822u, 831u, 832u})
+	for (const u32 id : {800u, 801u, 802u, 803u, 804u, 805u, 806u, 807u, 808u, 809u, 810u, 811u, 812u, 813u, 814u, 815u, 816u, 817u, 818u, 819u, 820u, 821u, 822u, 831u, 832u})
 	{
 		const SyscallEntry* e = syscall_lookup(id);
 		ASSERT_TRUE(e != nullptr) << "missing entry for id " << id;
 		EXPECT_TRUE(e->implemented) << "id " << id << " not implemented";
 	}
+	EXPECT_EQ(syscall_lookup(800)->name, "sys_fs_test");
+	EXPECT_EQ(syscall_lookup(800)->nargs, 6);
 	EXPECT_EQ(syscall_lookup(801)->name, "sys_fs_open");
 	EXPECT_EQ(syscall_lookup(801)->nargs, 6);
 	EXPECT_EQ(syscall_lookup(802)->name, "sys_fs_read");
@@ -336,8 +346,14 @@ TEST(SyscallTable, FsSyscallsRegisteredAndImplemented)
 	EXPECT_EQ(syscall_lookup(815)->nargs, 2);
 	EXPECT_EQ(syscall_lookup(816)->name, "sys_fs_access");
 	EXPECT_EQ(syscall_lookup(816)->nargs, 2);
+	EXPECT_EQ(syscall_lookup(817)->name, "sys_fs_fcntl");
+	EXPECT_EQ(syscall_lookup(817)->nargs, 4);
 	EXPECT_EQ(syscall_lookup(818)->name, "sys_fs_lseek");
 	EXPECT_EQ(syscall_lookup(818)->nargs, 4);
+	EXPECT_EQ(syscall_lookup(819)->name, "sys_fs_fdatasync");
+	EXPECT_EQ(syscall_lookup(819)->nargs, 1);
+	EXPECT_EQ(syscall_lookup(820)->name, "sys_fs_fsync");
+	EXPECT_EQ(syscall_lookup(820)->nargs, 1);
 	EXPECT_EQ(syscall_lookup(821)->name, "sys_fs_fget_block_size");
 	EXPECT_EQ(syscall_lookup(821)->nargs, 5);
 	EXPECT_EQ(syscall_lookup(822)->name, "sys_fs_get_block_size");
@@ -1870,4 +1886,193 @@ TEST(SyncRunFsBlock, GetBlockSize)
 	EXPECT_EQ(rdu64(mem.raw() + 0x2100), kFsSectorSize);
 	EXPECT_EQ(rdu64(mem.raw() + 0x2108), kFsBlockSize);
 	EXPECT_EQ(rdu64(mem.raw() + 0x2110), kFsSectorSize);
+}
+
+// ---------------------------------------------------------------------------
+// Slice S: sys_fs_test, fsync/fdatasync and fcntl
+// ---------------------------------------------------------------------------
+
+TEST(DispatchFs, Test)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	putstr(mem, 0x1000, "t.txt");
+	putstr(mem, 0x1020, "d");
+
+	const std::uint32_t fd = open_file(k, mem, 0x1000, kFsOCreat | kFsORdwr, 0x2000);
+	EXPECT_EQ(mkdir_status(k, mem, 0x1020), kCellOk);
+	const std::uint32_t dir_fd = open_dir(k, mem, 0x1020, 0x2004);
+	put32(mem.raw() + 0x2010, fd);
+
+	auto test = [&](std::uint32_t arg3_ea, std::uint32_t buf_ea, std::uint32_t buf_size) {
+		PpuState c{mem};
+		c.gpr[3] = 6;
+		c.gpr[4] = 0;
+		c.gpr[5] = arg3_ea;
+		c.gpr[6] = 4;
+		c.gpr[7] = buf_ea;
+		c.gpr[8] = buf_size;
+		setup_syscall(c, kSysFsTest);
+		EXPECT_TRUE(k.dispatch(c).handled);
+		return static_cast<std::uint32_t>(c.gpr[3]);
+	};
+
+	EXPECT_EQ(test(0x2010, 0x2100, 32), kCellOk);
+	EXPECT_STREQ(reinterpret_cast<const char*>(mem.raw() + 0x2100), "t.txt");
+
+	// A buffer equal to the name length truncates the final character.
+	EXPECT_EQ(test(0x2010, 0x2100, 5), kCellOk);
+	EXPECT_STREQ(reinterpret_cast<const char*>(mem.raw() + 0x2100), "t.tx");
+
+	// A buffer one byte larger holds the full name plus its terminator.
+	EXPECT_EQ(test(0x2010, 0x2100, 6), kCellOk);
+	EXPECT_STREQ(reinterpret_cast<const char*>(mem.raw() + 0x2100), "t.txt");
+
+	// A shorter buffer still NUL-terminates inside the buffer.
+	EXPECT_EQ(test(0x2010, 0x2100, 3), kCellOk);
+	EXPECT_STREQ(reinterpret_cast<const char*>(mem.raw() + 0x2100), "t.");
+
+	// Null/wild arg3 pointers are EFAULT.
+	EXPECT_EQ(test(0, 0x2100, 32), kCellEfault);
+	EXPECT_EQ(test(0x7ffffff0, 0x2100, 32), kCellEfault);
+
+	// Unknown and directory descriptors are EBADF.
+	put32(mem.raw() + 0x2014, 99u);
+	EXPECT_EQ(test(0x2014, 0x2100, 32), kCellEbadf);
+	put32(mem.raw() + 0x2018, dir_fd);
+	EXPECT_EQ(test(0x2018, 0x2100, 32), kCellEbadf);
+
+	// A zero-sized buffer with a null buffer pointer is a harmless no-op.
+	EXPECT_EQ(test(0x2010, 0, 0), kCellOk);
+}
+
+TEST(DispatchFs, Fsync)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	putstr(mem, 0x1000, "rw.txt");
+	putstr(mem, 0x1020, "ro.txt");
+	putstr(mem, 0x1040, "wo.txt");
+	putstr(mem, 0x1060, "d");
+
+	const std::uint32_t rw_fd = open_file(k, mem, 0x1000, kFsOCreat | kFsORdwr, 0x2000);
+	const std::uint32_t ro_fd = open_file(k, mem, 0x1020, kFsOCreat | kFsORdonly, 0x2004);
+	const std::uint32_t wo_fd = open_file(k, mem, 0x1040, kFsOCreat | kFsOWronly, 0x2008);
+	EXPECT_EQ(mkdir_status(k, mem, 0x1060), kCellOk);
+	const std::uint32_t dir_fd = open_dir(k, mem, 0x1060, 0x200c);
+
+	for (const std::uint32_t id : {kSysFsFsync, kSysFsFdatasync})
+	{
+		auto sync = [&](std::uint32_t fd) {
+			PpuState c{mem};
+			c.gpr[3] = fd;
+			setup_syscall(c, id);
+			EXPECT_TRUE(k.dispatch(c).handled);
+			return static_cast<std::uint32_t>(c.gpr[3]);
+		};
+
+		EXPECT_EQ(sync(rw_fd), kCellOk);
+		EXPECT_EQ(sync(wo_fd), kCellOk);
+		EXPECT_EQ(sync(ro_fd), kCellEbadf); // accmode CELL_FS_O_RDONLY
+		EXPECT_EQ(sync(99u), kCellEbadf);
+		EXPECT_EQ(sync(dir_fd), kCellEbadf);
+	}
+}
+
+TEST(DispatchFs, Fcntl)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	putstr(mem, 0x1000, "f.txt");
+	putstr(mem, 0x1020, "w.txt");
+
+	const std::uint32_t fd = open_file(k, mem, 0x1000, kFsOCreat | kFsORdwr, 0x2000);
+	const std::uint32_t ro_fd = open_file(k, mem, 0x1000, kFsORdonly, 0x2004);
+	const std::uint32_t wo_fd = open_file(k, mem, 0x1020, kFsOCreat | kFsOWronly, 0x2008);
+	const std::uint32_t append_fd = open_file(k, mem, 0x1000, kFsOCreat | kFsOWronly | kFsOAppend, 0x200c);
+
+	auto fcntl = [&](std::uint32_t fd_, std::uint32_t op, std::uint32_t arg, std::uint32_t size) {
+		PpuState c{mem};
+		c.gpr[3] = fd_;
+		c.gpr[4] = op;
+		c.gpr[5] = arg;
+		c.gpr[6] = size;
+		setup_syscall(c, kSysFsFcntl);
+		EXPECT_TRUE(k.dispatch(c).handled);
+		return static_cast<std::uint32_t>(c.gpr[3]);
+	};
+
+	constexpr std::uint32_t opbuf = 0x2100;
+	auto build_rw = [&](std::uint32_t buf_ea, std::uint64_t offset, std::uint64_t count) {
+		put32(mem.raw() + opbuf + kFsFCntlRwBufOff, buf_ea);
+		put64(mem.raw() + opbuf + kFsFCntlRwOffsetOff, offset);
+		put64(mem.raw() + opbuf + kFsFCntlRwSizeOff, count);
+	};
+
+	// write-with-offset: offset 2 leaves a two-byte zero gap then "hello".
+	std::memcpy(mem.raw() + 0x2200, "hello", 5);
+	build_rw(0x2200, 2, 5);
+	EXPECT_EQ(fcntl(fd, kFsFCntlWriteWithOff, opbuf, kFsFCntlRwOpSize), kCellOk);
+	EXPECT_EQ(rd32(mem.raw() + opbuf + kFsFCntlRwOutCodeOff), kCellOk);
+	EXPECT_EQ(rdu64(mem.raw() + opbuf + kFsFCntlRwOutSizeOff), 5u);
+
+	{
+		PpuState c{mem};
+		c.gpr[3] = fd;
+		c.gpr[4] = 0x2300;
+		c.gpr[5] = 7;
+		c.gpr[6] = 0x2310;
+		setup_syscall(c, kSysFsRead);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		EXPECT_EQ(c.gpr[3], kCellOk);
+	}
+	EXPECT_EQ(rdu64(mem.raw() + 0x2310), 7u);
+	EXPECT_EQ(mem.raw()[0x2300], 0);
+	EXPECT_EQ(mem.raw()[0x2301], 0);
+	EXPECT_EQ(std::memcmp(mem.raw() + 0x2302, "hello", 5), 0);
+
+	// read-with-offset reads without moving the descriptor position.
+	build_rw(0x2400, 2, 3);
+	EXPECT_EQ(fcntl(fd, kFsFCntlReadWithOff, opbuf, kFsFCntlRwOpSize), kCellOk);
+	EXPECT_EQ(rd32(mem.raw() + opbuf + kFsFCntlRwOutCodeOff), kCellOk);
+	EXPECT_EQ(rdu64(mem.raw() + opbuf + kFsFCntlRwOutSizeOff), 3u);
+	EXPECT_EQ(std::memcmp(mem.raw() + 0x2400, "hel", 3), 0);
+
+	// Reading past EOF yields zero bytes.
+	build_rw(0x2400, 100, 3);
+	EXPECT_EQ(fcntl(fd, kFsFCntlReadWithOff, opbuf, kFsFCntlRwOpSize), kCellOk);
+	EXPECT_EQ(rdu64(mem.raw() + opbuf + kFsFCntlRwOutSizeOff), 0u);
+
+	// Access-mode enforcement.
+	build_rw(0x2400, 0, 1);
+	EXPECT_EQ(fcntl(ro_fd, kFsFCntlWriteWithOff, opbuf, kFsFCntlRwOpSize), kCellEbadf);
+	EXPECT_EQ(fcntl(append_fd, kFsFCntlWriteWithOff, opbuf, kFsFCntlRwOpSize), kCellEbadf);
+	EXPECT_EQ(fcntl(wo_fd, kFsFCntlReadWithOff, opbuf, kFsFCntlRwOpSize), kCellEbadf);
+	EXPECT_EQ(fcntl(99u, kFsFCntlReadWithOff, opbuf, kFsFCntlRwOpSize), kCellEbadf);
+
+	// A too-small op struct is EINVAL.
+	EXPECT_EQ(fcntl(fd, kFsFCntlReadWithOff, opbuf, kFsFCntlRwOpSize - 1), kCellEinval);
+
+	// 0x80000004 writes a zero dword and rejects sizes over 4.
+	put32(mem.raw() + opbuf, 0xdeadbeefu);
+	EXPECT_EQ(fcntl(fd, kFsFCntlQuery04, opbuf, 4), kCellOk);
+	EXPECT_EQ(rd32(mem.raw() + opbuf), 0u);
+	EXPECT_EQ(fcntl(fd, kFsFCntlQuery04, opbuf, 8), kCellEinval);
+	EXPECT_EQ(fcntl(fd, kFsFCntlQuery04, 0, 4), kCellEfault);
+
+	// Allocation/size hints are accepted no-ops.
+	EXPECT_EQ(fcntl(fd, kFsFCntlAllocInit, 0, 0), kCellOk);
+	EXPECT_EQ(fcntl(fd, kFsFCntlAllocNoZero, 0, 0), kCellOk);
+	EXPECT_EQ(fcntl(fd, kFsFCntlChangeSize, 0, 0), kCellOk);
+	EXPECT_EQ(fcntl(fd, kFsFCntlSetFakeSize, 0, 0), kCellOk);
+	EXPECT_EQ(fcntl(fd, kFsFCntlGetFakeSize, 0, 0), kCellOk);
+
+	// cellFsGetFreeSize reports the uniform 512-byte block size and 40 GiB / block.
+	EXPECT_EQ(fcntl(fd, kFsFCntlGetFreeSize, opbuf, kFsFCntlFreeSizeSize), kCellOk);
+	EXPECT_EQ(rd32(mem.raw() + opbuf + 0x1c), static_cast<std::uint32_t>(kFsBlockSize));
+	EXPECT_EQ(rdu64(mem.raw() + opbuf + 0x20), (kFsHddCapacity - 1) / kFsBlockSize);
+	EXPECT_EQ(fcntl(fd, kFsFCntlGetFreeSize, 0, kFsFCntlFreeSizeSize), kCellEfault);
+
+	// Unhandled operations fall through to CELL_OK like RPCS3.
+	EXPECT_EQ(fcntl(fd, 0x12345678u, 0, 0), kCellOk);
 }

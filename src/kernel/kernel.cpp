@@ -371,6 +371,7 @@ const SyscallEntry kSyscallTable[] = {
 	{402, "sys_tty_read", 4, true, "reads from the TTY (no input available)"},
 	{403, "sys_tty_write", 4, true, "writes to the TTY (host stderr)"},
 	{480, "sys_prx_load_module", 3, false, "loads a PRX module"},
+	{800, "sys_fs_test", 6, true, "copies a descriptor's name into a guest buffer"},
 	{801, "sys_fs_open", 6, true, "opens a filesystem object"},
 	{802, "sys_fs_read", 5, true, "reads bytes from a file descriptor"},
 	{803, "sys_fs_write", 5, true, "writes bytes to a file descriptor"},
@@ -387,7 +388,10 @@ const SyscallEntry kSyscallTable[] = {
 	{814, "sys_fs_unlink", 1, true, "removes a file"},
 	{815, "sys_fs_utime", 2, true, "sets file access/modification times (not tracked)"},
 	{816, "sys_fs_access", 2, true, "checks path accessibility (no-op, as in RPCS3)"},
+	{817, "sys_fs_fcntl", 4, true, "descriptor control (offset I/O, free size)"},
 	{818, "sys_fs_lseek", 4, true, "repositions a file descriptor"},
+	{819, "sys_fs_fdatasync", 1, true, "flushes a descriptor's data"},
+	{820, "sys_fs_fsync", 1, true, "flushes a descriptor"},
 	{821, "sys_fs_fget_block_size", 5, true, "queries block size by descriptor"},
 	{822, "sys_fs_get_block_size", 4, true, "queries block size by path"},
 	{831, "sys_fs_truncate", 2, true, "truncates or extends a file by path"},
@@ -508,6 +512,7 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysMemoryFree:              return {true, handle_memory_free(state)};
 	case kSysMemoryGetUserMemorySize: return {true, handle_memory_get_user_memory_size(state)};
 	case kSysConsoleWrite:            return {true, syscall_console_write(*this, state)};
+	case kSysFsTest:                  return {true, handle_fs_test(state)};
 	case kSysFsOpen:                  return {true, handle_fs_open(state)};
 	case kSysFsRead:                  return {true, handle_fs_read(state)};
 	case kSysFsWrite:                 return {true, handle_fs_write(state)};
@@ -527,6 +532,9 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysFsUnlink:                return {true, handle_fs_unlink(state)};
 	case kSysFsUtime:                 return {true, handle_fs_utime(state)};
 	case kSysFsAccess:                return {true, handle_fs_access(state)};
+	case kSysFsFcntl:                 return {true, handle_fs_fcntl(state)};
+	case kSysFsFdatasync:             return {true, handle_fs_fsync(state)};
+	case kSysFsFsync:                 return {true, handle_fs_fsync(state)};
 	case kSysFsFgetBlockSize:         return {true, handle_fs_fget_block_size(state)};
 	case kSysFsGetBlockSize:          return {true, handle_fs_get_block_size(state)};
 	case kSysMutexCreate:              return {true, handle_mutex_create(state)};
@@ -4641,6 +4649,196 @@ DispatchResult PpuKernel::handle_fs_get_block_size(ppu::PpuState& s)
 	write_be_u64(s, arg4_ptr, kFsSectorSize);
 	s.gpr[3] = kCellOk;
 	return DispatchResult::Continue;
+}
+
+// ---- Slice S: test, sync and fcntl (RPCS3 sys_fs.cpp) ----
+
+DispatchResult PpuKernel::handle_fs_test(ppu::PpuState& s)
+{
+	// sys_fs_test(arg1, arg2, u32* fd_out, arg4, char* buf, u32 buf_size): copies
+	// the descriptor's name into buf (NUL-terminated, truncated to buf_size).
+	// The synthetic VFS stores the normalized guest path as the name.
+	const u32 arg3_ptr = static_cast<u32>(s.gpr[5]);
+	const u32 buf = static_cast<u32>(s.gpr[7]);
+	const u32 buf_size = static_cast<u32>(s.gpr[8]);
+
+	if (arg3_ptr == 0 || !s.mem.valid(arg3_ptr, 4))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	if (buf_size != 0 && (buf == 0 || !s.mem.valid(buf, buf_size)))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	const u32 fd = read_be_u32(s, arg3_ptr);
+	const s32 xi = find_fs_fd(fd);
+	if (xi < 0 || fs_fds_[xi].is_dir)
+	{
+		s.gpr[3] = kCellEbadf;
+		return DispatchResult::Continue;
+	}
+	if (buf_size == 0)
+	{
+		s.gpr[3] = kCellOk;
+		return DispatchResult::Continue;
+	}
+
+	const std::string& name = fs_files_[fs_fds_[xi].file].path;
+	const u32 n = std::min<u32>(buf_size, static_cast<u32>(name.size()));
+	if (n != 0)
+	{
+		std::memcpy(s.mem.ptr(buf), name.data(), n);
+	}
+	// A short name is already NUL-terminated; a truncated one gets a terminator
+	// in the final byte (matching RPCS3's fall-through path).
+	s.mem.ptr(buf)[n < buf_size ? n : buf_size - 1] = 0;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_fs_fsync(ppu::PpuState& s)
+{
+	// sys_fs_fsync/sys_fs_fdatasync(fd): the in-memory VFS has nothing to flush,
+	// but RPCS3 still rejects unknown/directory descriptors and read-only ones
+	// (accmode == CELL_FS_O_RDONLY) with EBADF.
+	const u32 fd = static_cast<u32>(s.gpr[3]);
+	const s32 xi = find_fs_fd(fd);
+	if (xi < 0 || fs_fds_[xi].is_dir ||
+	    (fs_fds_[xi].flags & kFsOAccmode) == kFsORdonly)
+	{
+		s.gpr[3] = kCellEbadf;
+		return DispatchResult::Continue;
+	}
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_fs_fcntl(ppu::PpuState& s)
+{
+	// sys_fs_fcntl(fd, op, arg, size). Only the mount-independent operations the
+	// synthetic VFS can honour are modelled; every other op mirrors RPCS3's
+	// fallback (trace) and returns CELL_OK.
+	const u32 fd = static_cast<u32>(s.gpr[3]);
+	const u32 op = static_cast<u32>(s.gpr[4]);
+	const u32 arg = static_cast<u32>(s.gpr[5]);
+	const u32 size = static_cast<u32>(s.gpr[6]);
+
+	switch (op)
+	{
+	case kFsFCntlQuery04:
+	{
+		if (size > 4)
+		{
+			s.gpr[3] = kCellEinval;
+			return DispatchResult::Continue;
+		}
+		if (arg == 0 || !s.mem.valid(arg, 4))
+		{
+			s.gpr[3] = kCellEfault;
+			return DispatchResult::Continue;
+		}
+		write_be_u32(s, arg, 0);
+		s.gpr[3] = kCellOk;
+		return DispatchResult::Continue;
+	}
+	case kFsFCntlAllocInit:
+	case kFsFCntlAllocNoZero:
+	case kFsFCntlChangeSize:
+	case kFsFCntlSetFakeSize:
+	case kFsFCntlGetFakeSize:
+		// Allocation/size hints are meaningless for the in-memory VFS.
+		s.gpr[3] = kCellOk;
+		return DispatchResult::Continue;
+
+	case kFsFCntlReadWithOff:
+	case kFsFCntlWriteWithOff:
+	{
+		if (size < kFsFCntlRwOpSize)
+		{
+			s.gpr[3] = kCellEinval;
+			return DispatchResult::Continue;
+		}
+		if (arg == 0 || !s.mem.valid(arg, kFsFCntlRwOpSize))
+		{
+			s.gpr[3] = kCellEfault;
+			return DispatchResult::Continue;
+		}
+		const s32 xi = find_fs_fd(fd);
+		if (xi < 0 || fs_fds_[xi].is_dir)
+		{
+			s.gpr[3] = kCellEbadf;
+			return DispatchResult::Continue;
+		}
+		KernelFsFd& f = fs_fds_[static_cast<std::size_t>(xi)];
+		const bool writing = (op == kFsFCntlWriteWithOff);
+		if (writing)
+		{
+			if ((f.flags & kFsOAccmode) == kFsORdonly || (f.flags & kFsOAppend) != 0)
+			{
+				s.gpr[3] = kCellEbadf;
+				return DispatchResult::Continue;
+			}
+		}
+		else if ((f.flags & kFsOWronly) != 0)
+		{
+			s.gpr[3] = kCellEbadf;
+			return DispatchResult::Continue;
+		}
+
+		const u64 offset = read_be_u64(s, arg + kFsFCntlRwOffsetOff);
+		const u64 nbytes = read_be_u64(s, arg + kFsFCntlRwSizeOff);
+		const u32 buf = read_be_u32(s, arg + kFsFCntlRwBufOff);
+		if (nbytes != 0 &&
+		    (nbytes > 0xFFFFFFFFull || buf == 0 || !s.mem.valid(buf, static_cast<u32>(nbytes))))
+		{
+			write_be_u32(s, arg + kFsFCntlRwOutCodeOff, kCellEfault);
+			write_be_u64(s, arg + kFsFCntlRwOutSizeOff, 0);
+			s.gpr[3] = kCellOk;
+			return DispatchResult::Continue;
+		}
+
+		KernelFsFile& file = fs_files_[f.file];
+		u64 done = 0;
+		if (writing)
+		{
+			file.data.resize(std::max<u64>(file.data.size(), offset + nbytes));
+			std::memcpy(file.data.data() + offset, s.mem.cptr(buf),
+			            static_cast<std::size_t>(nbytes));
+			done = nbytes;
+		}
+		else if (offset < file.data.size())
+		{
+			done = std::min<u64>(nbytes, file.data.size() - offset);
+			std::memcpy(s.mem.ptr(buf), file.data.data() + offset,
+			            static_cast<std::size_t>(done));
+		}
+		write_be_u32(s, arg + kFsFCntlRwOutCodeOff, kCellOk);
+		write_be_u64(s, arg + kFsFCntlRwOutSizeOff, done);
+		s.gpr[3] = kCellOk;
+		return DispatchResult::Continue;
+	}
+
+	case kFsFCntlGetFreeSize:
+	{
+		if (arg == 0 || !s.mem.valid(arg, kFsFCntlFreeSizeSize))
+		{
+			s.gpr[3] = kCellEfault;
+			return DispatchResult::Continue;
+		}
+		// RPCS3 reports the dev_hdd0 mount at 40 GiB / block_size; CellForge uses
+		// its uniform 512-byte block size (see kFsBlockSize).
+		write_be_u32(s, arg + 0x1c, static_cast<u32>(kFsBlockSize));
+		write_be_u64(s, arg + 0x20, (kFsHddCapacity - 1) / kFsBlockSize);
+		s.gpr[3] = kCellOk;
+		return DispatchResult::Continue;
+	}
+
+	default:
+		s.gpr[3] = kCellOk;
+		return DispatchResult::Continue;
+	}
 }
 
 KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
