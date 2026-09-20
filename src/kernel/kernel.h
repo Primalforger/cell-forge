@@ -121,6 +121,14 @@ enum SyscallId : u32
 	kSysMemoryFree                = 349,
 	kSysMemoryGetUserMemorySize   = 352,
 	kSysPrxLoadModule             = 480,
+	kSysPrxStartModule            = 481,
+	kSysPrxStopModule             = 482,
+	kSysPrxUnloadModule           = 483,
+	kSysPrxGetModuleList          = 494,
+	kSysPrxGetModuleInfo          = 495,
+	kSysPrxGetModuleIdByName      = 496,
+	kSysPrxStart                  = 498,
+	kSysPrxStop                   = 499,
 	kSysConsoleWrite              = 398,
 	kSysTtyRead                   = 402,
 	kSysTtyWrite                  = 403,
@@ -178,6 +186,16 @@ constexpr u32 kCellEbadf    = 0x8001002a; // invalid file descriptor
 constexpr u32 kCellEmfile   = 0x8001002c; // too many files open
 constexpr u32 kCellEnotdir  = 0x8001002e; // not a directory
 constexpr u32 kCellEnotempty = 0x80010036; // directory not empty
+
+// sys_prx_* error codes (RPCS3 `CellPrxError` enum, `sys_prx.h`).
+constexpr u32 kCellPrxErrorError           = 0x80011001; // generic prx error/misuse
+constexpr u32 kCellPrxErrorUnknownModule   = 0x8001112e; // specified prx not found
+constexpr u32 kCellPrxErrorAlreadyStarted  = 0x80011133; // prx already started
+constexpr u32 kCellPrxErrorNotStarted      = 0x80011134; // prx not started
+constexpr u32 kCellPrxErrorAlreadyStopped  = 0x80011135; // prx already stopped
+constexpr u32 kCellPrxErrorCanNotStop      = 0x80011136; // prx must not be stopped
+constexpr u32 kCellPrxErrorNotRemovable    = 0x80011138; // prx must not be deleted
+constexpr u32 kCellPrxErrorAlreadyStopping = 0x8001113f; // prx is stopping
 
 // sys_mutex_attribute_t field values (RPCS3 `sys_sync.h` / guest layout).
 constexpr u32 kSyncProtocolFifo          = 1;
@@ -325,6 +343,30 @@ constexpr s32 kFsSeekEnd     = 2;
 constexpr u32 kPrxModuleIdBase = 0x23000000u; // first module id
 constexpr u64 kSysPrxLoadModuleFlagsFixedAddr = 0x1ull; // SYS_PRX_LOAD_MODULE_FLAGS_FIXEDADDR
 constexpr u64 kSysPrxLoadModuleFlagsInvalidMask = ~kSysPrxLoadModuleFlagsFixedAddr;
+
+// PRX module lifecycle (slice U, RPCS3 `sys_prx.h`/`sys_prx.cpp`). start/stop
+// follow RPCS3's two-phase option command protocol (cmd 1 fetches the module's
+// entry and enters STARTING/STOPPING; cmd 2 posts the entry result and commits
+// STARTED/STOPPED). CellForge modules are HLE-registered and have no real entry
+// points, so cmd 1 reports entry 0 and a resident cmd 2 simply commits the
+// state. `kSysPrxLibLv2Path` is skipped in module listings like RPCS3 hides
+// liblv2.sprx. `alive=false` marks an unloaded module (withdrawn from the idm
+// registry in RPCS3), keeping object introspection uniform with other tables.
+constexpr u32 kPrxStateInitialized = 0; // freshly loaded
+constexpr u32 kPrxStateStarting    = 1; // cmd 1 seen; awaiting cmd 2
+constexpr u32 kPrxStateStarted     = 2; // cmd 2 committed (start resident)
+constexpr u32 kPrxStateStopping    = 3; // cmd 1 of stop; awaiting cmd 2
+constexpr u32 kPrxStateStopped     = 4; // fully stopped; unloadable
+constexpr u32 kPrxStateDestroyed   = 5; // withdrawn (terminal)
+constexpr u64 kSysPrxResident      = 0; // SYS_PRX_RESIDENT (start entry ok)
+constexpr u64 kSysPrxNoResident    = 1; // SYS_PRX_NO_RESIDENT (start failed)
+constexpr u64 kSysPrxModuleNameSize = 28;    // module_info_name cap (RPCS3)
+constexpr u32 kSysPrxStartStopModuleOptionSize = 0x20; // start/stop option `size` field
+constexpr u32 kSysPrxModuleInfoOptionSize     = 0x10; // get_module_info option `size` field
+constexpr u32 kSysPrxModuleInfoSize           = 0x48; // sys_prx_module_info_t
+constexpr u32 kSysPrxModuleInfoV2Size         = 0x58; // sys_prx_module_info_v2_t
+constexpr u32 kSysPrxGetModuleListOptionSize  = 0x20; // get_module_list option `size` field
+inline constexpr const char* kSysPrxLibLv2Path = "/dev_flash/sys/external/liblv2.sprx";
 
 // What happens to the calling thread after a syscall handler runs.
 enum class DispatchResult
@@ -648,13 +690,16 @@ struct KernelFsDir
 };
 
 // One loaded PRX module (slice T). `name` is the basename and `path` the full
-// guest path from the synthetic VFS. Modules are never unloaded in this slice,
-// so `alive` stays true (keeps the object-introspection helpers uniform).
+// guest path from the synthetic VFS. `state` tracks the RPCS3 two-phase
+// start/stop lifecycle (slice U); unloaded modules keep their record with
+// `alive=false` (like every other LV2 table), so `prx_module_count()` is the
+// registry size and object introspection counts only live records.
 struct KernelPrxModule
 {
 	u32 id = 0;
 	std::string name;
 	std::string path;
+	u32 state = kPrxStateInitialized;
 	bool alive = true;
 };
 
@@ -699,7 +744,10 @@ const SyscallEntry* syscall_lookup(u32 id);
 // size queries (sys_fs_get_block_size/fget_block_size); slice S adds sys_fs_test
 // (descriptor name) plus descriptor sync (fsync/fdatasync) and an fcntl subset;
 // slice T adds sys_prx_load_module, a module-id registry fed by the same
-// synthetic VFS (HLE-style registration, matching RPCS3's hle_load branch).
+// synthetic VFS (HLE-style registration, matching RPCS3's hle_load branch);
+// slice U adds the PRX lifecycle and introspection (start/stop/unload module
+// with RPCS3's two-phase protocol, module list/info/name lookup, and the
+// no-arg _sys_prx_start/_sys_prx_stop no-ops).
 // No host threads are used.
 class PpuKernel
 {
@@ -840,6 +888,14 @@ private:
 	DispatchResult handle_fs_fcntl(ppu::PpuState& s);
 
 	DispatchResult handle_prx_load_module(ppu::PpuState& s);
+	DispatchResult handle_prx_start_module(ppu::PpuState& s);
+	DispatchResult handle_prx_stop_module(ppu::PpuState& s);
+	DispatchResult handle_prx_unload_module(ppu::PpuState& s);
+	DispatchResult handle_prx_get_module_list(ppu::PpuState& s);
+	DispatchResult handle_prx_get_module_info(ppu::PpuState& s);
+	DispatchResult handle_prx_get_module_id_by_name(ppu::PpuState& s);
+	DispatchResult handle_prx_start(ppu::PpuState& s);
+	DispatchResult handle_prx_stop(ppu::PpuState& s);
 
 	DispatchResult handle_mutex_create(ppu::PpuState& s);
 	DispatchResult handle_mutex_destroy(ppu::PpuState& s);

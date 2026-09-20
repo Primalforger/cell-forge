@@ -43,6 +43,24 @@ std::uint32_t rd32(const std::uint8_t* p)
 	       (std::uint32_t{p[2]} << 8) | std::uint32_t{p[3]};
 }
 
+void put64(std::uint8_t* p, std::uint64_t v)
+{
+	for (int i = 0; i < 8; i++)
+	{
+		p[i] = static_cast<std::uint8_t>(v >> (8 * (7 - i)));
+	}
+}
+
+std::uint64_t rd64(const std::uint8_t* p)
+{
+	std::uint64_t v = 0;
+	for (int i = 0; i < 8; i++)
+	{
+		v = (v << 8) | p[i];
+	}
+	return v;
+}
+
 void putstr(MemorySpace& mem, std::uint32_t ea, const char* s)
 {
 	std::size_t i = 0;
@@ -94,6 +112,97 @@ std::int32_t load_module(PpuKernel& k, MemorySpace& mem, std::uint32_t path_ea,
 	setup_syscall(c, kSysPrxLoadModule);
 	EXPECT_TRUE(k.dispatch(c).handled);
 	return static_cast<std::int32_t>(c.gpr[3]);
+}
+
+// Prepares a sys_prx_start_stop_module_option_t at `ea` (size + cmd + res).
+void put_start_stop_opt(std::uint8_t* p, std::uint64_t cmd, std::uint64_t res,
+                        std::uint64_t size = 0x20)
+{
+	put64(p, size);       // size
+	put64(p + 8, cmd);    // cmd
+	put64(p + 0x18, res); // res
+}
+
+std::uint32_t start_module(PpuKernel& k, MemorySpace& mem, std::uint32_t id,
+                           std::uint32_t opt_ea)
+{
+	PpuState c{mem};
+	c.gpr[3] = id;
+	c.gpr[4] = 0;
+	c.gpr[5] = opt_ea;
+	setup_syscall(c, kSysPrxStartModule);
+	EXPECT_TRUE(k.dispatch(c).handled);
+	return static_cast<std::uint32_t>(c.gpr[3]);
+}
+
+std::uint32_t stop_module(PpuKernel& k, MemorySpace& mem, std::uint32_t id,
+                          std::uint32_t opt_ea)
+{
+	PpuState c{mem};
+	c.gpr[3] = id;
+	c.gpr[4] = 0;
+	c.gpr[5] = opt_ea;
+	setup_syscall(c, kSysPrxStopModule);
+	EXPECT_TRUE(k.dispatch(c).handled);
+	return static_cast<std::uint32_t>(c.gpr[3]);
+}
+
+std::uint32_t unload_module(PpuKernel& k, MemorySpace& mem, std::uint32_t id,
+                            std::uint32_t opt_ea = 0)
+{
+	PpuState c{mem};
+	c.gpr[3] = id;
+	c.gpr[4] = 0;
+	c.gpr[5] = opt_ea;
+	setup_syscall(c, kSysPrxUnloadModule);
+	EXPECT_TRUE(k.dispatch(c).handled);
+	return static_cast<std::uint32_t>(c.gpr[3]);
+}
+
+std::uint32_t prx_get_module_list(PpuKernel& k, MemorySpace& mem, std::uint64_t flags,
+                                  std::uint32_t info_ea)
+{
+	PpuState c{mem};
+	c.gpr[3] = flags;
+	c.gpr[4] = info_ea;
+	setup_syscall(c, kSysPrxGetModuleList);
+	EXPECT_TRUE(k.dispatch(c).handled);
+	return static_cast<std::uint32_t>(c.gpr[3]);
+}
+
+std::uint32_t prx_get_module_info(PpuKernel& k, MemorySpace& mem, std::uint32_t id,
+                                  std::uint32_t opt_ea)
+{
+	PpuState c{mem};
+	c.gpr[3] = id;
+	c.gpr[4] = 0;
+	c.gpr[5] = opt_ea;
+	setup_syscall(c, kSysPrxGetModuleInfo);
+	EXPECT_TRUE(k.dispatch(c).handled);
+	return static_cast<std::uint32_t>(c.gpr[3]);
+}
+
+std::uint32_t prx_get_module_id_by_name(PpuKernel& k, MemorySpace& mem,
+                                        std::uint32_t name_ea, std::uint32_t opt_ea = 0)
+{
+	PpuState c{mem};
+	c.gpr[3] = name_ea;
+	c.gpr[4] = 0;
+	c.gpr[5] = opt_ea;
+	setup_syscall(c, kSysPrxGetModuleIdByName);
+	EXPECT_TRUE(k.dispatch(c).handled);
+	return static_cast<std::uint32_t>(c.gpr[3]);
+}
+
+std::uint32_t prx_object_count(PpuKernel& k, MemorySpace& mem, std::uint32_t out_ea)
+{
+	PpuState c{mem};
+	c.gpr[3] = kSysPrxObject;
+	c.gpr[4] = out_ea;
+	setup_syscall(c, kSysProcessGetNumberOfObject);
+	EXPECT_TRUE(k.dispatch(c).handled);
+	EXPECT_EQ(c.gpr[3], kCellOk);
+	return rd32(mem.raw() + out_ea);
 }
 
 } // namespace
@@ -239,4 +348,404 @@ TEST(DispatchPrx, ObjectIntrospection)
 	EXPECT_EQ(rd32(mem.raw() + 0x2144), kPrxModuleIdBase + 1);
 	EXPECT_EQ(rd32(mem.raw() + 0x2148), 0x00000000u); // untouched beyond the cap
 	EXPECT_EQ(rd32(mem.raw() + 0x2240), 2u);
+}
+
+TEST(SyscallTable, PrxLifecycleRegisteredAndImplemented)
+{
+	const SyscallEntry* e = syscall_lookup(kSysPrxStartModule);
+	ASSERT_TRUE(e != nullptr) << "missing entry for _sys_prx_start_module";
+	EXPECT_TRUE(e->implemented);
+	EXPECT_EQ(e->name, "_sys_prx_start_module");
+	EXPECT_EQ(e->nargs, 3);
+
+	e = syscall_lookup(kSysPrxStopModule);
+	ASSERT_TRUE(e != nullptr) << "missing entry for _sys_prx_stop_module";
+	EXPECT_TRUE(e->implemented);
+	EXPECT_EQ(e->name, "_sys_prx_stop_module");
+	EXPECT_EQ(e->nargs, 3);
+
+	e = syscall_lookup(kSysPrxUnloadModule);
+	ASSERT_TRUE(e != nullptr) << "missing entry for _sys_prx_unload_module";
+	EXPECT_TRUE(e->implemented);
+	EXPECT_EQ(e->name, "_sys_prx_unload_module");
+	EXPECT_EQ(e->nargs, 3);
+
+	e = syscall_lookup(kSysPrxGetModuleList);
+	ASSERT_TRUE(e != nullptr) << "missing entry for _sys_prx_get_module_list";
+	EXPECT_TRUE(e->implemented);
+	EXPECT_EQ(e->name, "_sys_prx_get_module_list");
+	EXPECT_EQ(e->nargs, 2);
+
+	e = syscall_lookup(kSysPrxGetModuleInfo);
+	ASSERT_TRUE(e != nullptr) << "missing entry for _sys_prx_get_module_info";
+	EXPECT_TRUE(e->implemented);
+	EXPECT_EQ(e->name, "_sys_prx_get_module_info");
+	EXPECT_EQ(e->nargs, 3);
+
+	e = syscall_lookup(kSysPrxGetModuleIdByName);
+	ASSERT_TRUE(e != nullptr) << "missing entry for _sys_prx_get_module_id_by_name";
+	EXPECT_TRUE(e->implemented);
+	EXPECT_EQ(e->name, "_sys_prx_get_module_id_by_name");
+	EXPECT_EQ(e->nargs, 3);
+
+	e = syscall_lookup(kSysPrxStart);
+	ASSERT_TRUE(e != nullptr) << "missing entry for _sys_prx_start";
+	EXPECT_TRUE(e->implemented);
+	EXPECT_EQ(e->name, "_sys_prx_start");
+	EXPECT_EQ(e->nargs, 0);
+
+	e = syscall_lookup(kSysPrxStop);
+	ASSERT_TRUE(e != nullptr) << "missing entry for _sys_prx_stop";
+	EXPECT_TRUE(e->implemented);
+	EXPECT_EQ(e->name, "_sys_prx_stop");
+	EXPECT_EQ(e->nargs, 0);
+}
+
+TEST(DispatchPrx, StartModule)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	putstr(mem, 0x1000, "mod.sprx");
+	(void)open_file(k, mem, 0x1000, kFsOCreat | kFsORdwr, 0x2000);
+	const std::uint32_t id = static_cast<std::uint32_t>(load_module(k, mem, 0x1000, 0, 0));
+
+	// Phase 1 (cmd 1): OK, enters STARTING, reports entry 0 (no entry points).
+	put_start_stop_opt(mem.raw() + 0x3000, 1, 0);
+	EXPECT_EQ(start_module(k, mem, id, 0x3000), kCellOk);
+	EXPECT_EQ(rd64(mem.raw() + 0x3010), 0ull);
+	EXPECT_EQ(k.prx_module_at(0).state, kPrxStateStarting);
+
+	// Phase 2 (cmd 2, SYS_PRX_RESIDENT): commits STARTED.
+	put_start_stop_opt(mem.raw() + 0x3040, 2, 0);
+	EXPECT_EQ(start_module(k, mem, id, 0x3040), kCellOk);
+	EXPECT_EQ(k.prx_module_at(0).state, kPrxStateStarted);
+
+	// Re-starting a started module and cmd 2 outside STARTING both fail.
+	put_start_stop_opt(mem.raw() + 0x3080, 1, 0);
+	EXPECT_EQ(start_module(k, mem, id, 0x3080), kCellPrxErrorError);
+	put_start_stop_opt(mem.raw() + 0x30c0, 2, 0);
+	EXPECT_EQ(start_module(k, mem, id, 0x30c0), kCellPrxErrorError);
+
+	// id 0 / missing option / unknown id / wild option.
+	EXPECT_EQ(start_module(k, mem, 0, 0x3000), kCellEinval);
+	EXPECT_EQ(start_module(k, mem, id, 0), kCellEinval);
+	EXPECT_EQ(start_module(k, mem, kPrxModuleIdBase + 77, 0x3000), kCellEsrch);
+	EXPECT_EQ(start_module(k, mem, id, 0x7ffffff0), kCellEfault);
+
+	// Unknown commands are rejected.
+	put_start_stop_opt(mem.raw() + 0x3100, 3, 0);
+	EXPECT_EQ(start_module(k, mem, id, 0x3100), kCellPrxErrorError);
+
+	// A start entry reporting SYS_PRX_NO_RESIDENT unloads the module and
+	// returns the entry's result (1), exactly as RPCS3 does.
+	putstr(mem, 0x1020, "gone.sprx");
+	(void)open_file(k, mem, 0x1020, kFsOCreat | kFsORdwr, 0x2004);
+	const std::uint32_t id2 = static_cast<std::uint32_t>(load_module(k, mem, 0x1020, 0, 0));
+	put_start_stop_opt(mem.raw() + 0x3140, 1, 0);
+	EXPECT_EQ(start_module(k, mem, id2, 0x3140), kCellOk);
+	put_start_stop_opt(mem.raw() + 0x3180, 2, 1);
+	EXPECT_EQ(start_module(k, mem, id2, 0x3180), 1u);
+	EXPECT_FALSE(k.prx_module_at(1).alive);
+	EXPECT_EQ(k.prx_module_at(1).state, kPrxStateDestroyed);
+	EXPECT_EQ(prx_object_count(k, mem, 0x2080), 1u); // only mod.sprx is live
+}
+
+TEST(DispatchPrx, StopModule)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	putstr(mem, 0x1000, "s.sprx");
+	(void)open_file(k, mem, 0x1000, kFsOCreat | kFsORdwr, 0x2000);
+	const std::uint32_t id = static_cast<std::uint32_t>(load_module(k, mem, 0x1000, 0, 0));
+
+	// Stopping an initialized module is NOT_STARTED.
+	put_start_stop_opt(mem.raw() + 0x3000, 1, 0);
+	EXPECT_EQ(stop_module(k, mem, id, 0x3000), kCellPrxErrorNotStarted);
+
+	// Unknown id is ESRCH; a null option is EINVAL; a wild option faults.
+	EXPECT_EQ(stop_module(k, mem, kPrxModuleIdBase + 9, 0x3000), kCellEsrch);
+	EXPECT_EQ(stop_module(k, mem, id, 0), kCellEinval);
+	EXPECT_EQ(stop_module(k, mem, id, 0x7ffffff0), kCellEfault);
+
+	// Stopping a module still in STARTING is an internal error.
+	put_start_stop_opt(mem.raw() + 0x3040, 1, 0);
+	EXPECT_EQ(start_module(k, mem, id, 0x3040), kCellOk);
+	put_start_stop_opt(mem.raw() + 0x3080, 1, 0);
+	EXPECT_EQ(stop_module(k, mem, id, 0x3080), kCellPrxErrorError);
+
+	// Complete the start, then run the two stop phases.
+	put_start_stop_opt(mem.raw() + 0x30c0, 2, 0);
+	EXPECT_EQ(start_module(k, mem, id, 0x30c0), kCellOk);
+	put_start_stop_opt(mem.raw() + 0x3100, 1, 0);
+	EXPECT_EQ(stop_module(k, mem, id, 0x3100), kCellOk);
+	EXPECT_EQ(k.prx_module_at(0).state, kPrxStateStopping);
+	EXPECT_EQ(rd64(mem.raw() + 0x3110), 0ull); // stop entry (none)
+
+	// A second phase 1 while stopping is ALREADY_STOPPING.
+	put_start_stop_opt(mem.raw() + 0x3140, 1, 0);
+	EXPECT_EQ(stop_module(k, mem, id, 0x3140), kCellPrxErrorAlreadyStopping);
+
+	// Phase 2 commits STOPPED.
+	put_start_stop_opt(mem.raw() + 0x3180, 2, 0);
+	EXPECT_EQ(stop_module(k, mem, id, 0x3180), kCellOk);
+	EXPECT_EQ(k.prx_module_at(0).state, kPrxStateStopped);
+
+	// Stopping a stopped module is ALREADY_STOPPED; cmd 2 without STOPPING
+	// fails; SYS_PRX_NO_RESIDENT on phase 2 is CAN_NOT_STOP.
+	put_start_stop_opt(mem.raw() + 0x31c0, 1, 0);
+	EXPECT_EQ(stop_module(k, mem, id, 0x31c0), kCellPrxErrorAlreadyStopped);
+	put_start_stop_opt(mem.raw() + 0x3200, 2, 0);
+	EXPECT_EQ(stop_module(k, mem, id, 0x3200), kCellPrxErrorError);
+	put_start_stop_opt(mem.raw() + 0x3240, 2, 1);
+	EXPECT_EQ(stop_module(k, mem, id, 0x3240), kCellPrxErrorCanNotStop);
+
+	// cmd 4 (report stop entry) and cmd 8 (disable stop) on a STARTED module.
+	putstr(mem, 0x1020, "s2.sprx");
+	(void)open_file(k, mem, 0x1020, kFsOCreat | kFsORdwr, 0x2004);
+	const std::uint32_t id3 = static_cast<std::uint32_t>(load_module(k, mem, 0x1020, 0, 0));
+	put_start_stop_opt(mem.raw() + 0x3280, 1, 0);
+	EXPECT_EQ(start_module(k, mem, id3, 0x3280), kCellOk);
+	put_start_stop_opt(mem.raw() + 0x32c0, 2, 0);
+	EXPECT_EQ(start_module(k, mem, id3, 0x32c0), kCellOk);
+	put_start_stop_opt(mem.raw() + 0x3300, 4, 0);
+	EXPECT_EQ(stop_module(k, mem, id3, 0x3300), kCellOk);
+	EXPECT_EQ(k.prx_module_at(1).state, kPrxStateStarted);
+	EXPECT_EQ(rd64(mem.raw() + 0x3310), 0ull);
+	put_start_stop_opt(mem.raw() + 0x3340, 8, 0);
+	EXPECT_EQ(stop_module(k, mem, id3, 0x3340), kCellOk);
+	EXPECT_EQ(k.prx_module_at(1).state, kPrxStateStarted);
+
+	// Unknown commands are rejected.
+	put_start_stop_opt(mem.raw() + 0x3380, 9, 0);
+	EXPECT_EQ(stop_module(k, mem, id3, 0x3380), kCellPrxErrorError);
+}
+
+TEST(DispatchPrx, UnloadModule)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	putstr(mem, 0x1000, "a.sprx");
+	putstr(mem, 0x1020, "b.sprx");
+	putstr(mem, 0x1040, "c.sprx");
+	(void)open_file(k, mem, 0x1000, kFsOCreat | kFsORdwr, 0x2000);
+	(void)open_file(k, mem, 0x1020, kFsOCreat | kFsORdwr, 0x2004);
+	(void)open_file(k, mem, 0x1040, kFsOCreat | kFsORdwr, 0x2008);
+	const std::uint32_t a = static_cast<std::uint32_t>(load_module(k, mem, 0x1000, 0, 0));
+	const std::uint32_t b = static_cast<std::uint32_t>(load_module(k, mem, 0x1020, 0, 0));
+	const std::uint32_t c = static_cast<std::uint32_t>(load_module(k, mem, 0x1040, 0, 0));
+
+	// An initialized module unloads; the record dies and introspection drops it.
+	EXPECT_EQ(unload_module(k, mem, b, 0), kCellOk);
+	EXPECT_FALSE(k.prx_module_at(1).alive);
+	EXPECT_EQ(k.prx_module_at(1).state, kPrxStateDestroyed);
+	EXPECT_EQ(prx_object_count(k, mem, 0x2010), 2u);
+
+	// Unloading again reports UNKNOWN_MODULE (withdrawn).
+	EXPECT_EQ(unload_module(k, mem, b, 0), kCellPrxErrorUnknownModule);
+
+	// A started module is NOT_REMOVABLE; after stopping it unloads.
+	put_start_stop_opt(mem.raw() + 0x3000, 1, 0);
+	EXPECT_EQ(start_module(k, mem, a, 0x3000), kCellOk);
+	put_start_stop_opt(mem.raw() + 0x3040, 2, 0);
+	EXPECT_EQ(start_module(k, mem, a, 0x3040), kCellOk);
+	EXPECT_EQ(unload_module(k, mem, a, 0), kCellPrxErrorNotRemovable);
+	put_start_stop_opt(mem.raw() + 0x3080, 1, 0);
+	EXPECT_EQ(stop_module(k, mem, a, 0x3080), kCellOk);
+	put_start_stop_opt(mem.raw() + 0x30c0, 2, 0);
+	EXPECT_EQ(stop_module(k, mem, a, 0x30c0), kCellOk);
+	EXPECT_EQ(unload_module(k, mem, a, 0), kCellOk);
+	EXPECT_FALSE(k.prx_module_at(0).alive);
+
+	// Unknown ids are UNKNOWN_MODULE too; only c remains live.
+	EXPECT_EQ(unload_module(k, mem, kPrxModuleIdBase + 50, 0), kCellPrxErrorUnknownModule);
+	EXPECT_EQ(c, kPrxModuleIdBase + 2);
+	EXPECT_EQ(prx_object_count(k, mem, 0x2020), 1u);
+}
+
+TEST(DispatchPrx, GetModuleList)
+{
+	MemorySpace mem;
+	PpuKernel k;
+
+	// Without the 0x2 flag nothing happens (count field untouched).
+	put64(mem.raw() + 0x3000, 0x20);
+	put32(mem.raw() + 0x3010, 0x11223344); // count
+	EXPECT_EQ(prx_get_module_list(k, mem, 0x1, 0x3000), kCellOk);
+	EXPECT_EQ(rd32(mem.raw() + 0x3010), 0x11223344u);
+
+	// A null info pointer faults.
+	EXPECT_EQ(prx_get_module_list(k, mem, 0x2, 0), kCellEfault);
+
+	// A wrong option size is ignored (RPCS3 TODO: returns OK).
+	put64(mem.raw() + 0x3000, 0x18);
+	put32(mem.raw() + 0x3010, 0x55667788);
+	EXPECT_EQ(prx_get_module_list(k, mem, 0x2, 0x3000), kCellOk);
+	EXPECT_EQ(rd32(mem.raw() + 0x3010), 0x55667788u);
+	put64(mem.raw() + 0x3000, 0x20);
+
+	putstr(mem, 0x1000, "m1.sprx");
+	putstr(mem, 0x1020, "m2.sprx");
+	putstr(mem, 0x1040, "m3.sprx");
+	(void)open_file(k, mem, 0x1000, kFsOCreat | kFsORdwr, 0x2000);
+	(void)open_file(k, mem, 0x1020, kFsOCreat | kFsORdwr, 0x2004);
+	(void)open_file(k, mem, 0x1040, kFsOCreat | kFsORdwr, 0x2008);
+	(void)load_module(k, mem, 0x1000, 0, 0);
+	(void)load_module(k, mem, 0x1020, 0, 0);
+	(void)load_module(k, mem, 0x1040, 0, 0);
+
+	// max = 2 caps the copy; count reports the written number.
+	put32(mem.raw() + 0x300c, 2);
+	put32(mem.raw() + 0x3014, 0x2100);
+	EXPECT_EQ(prx_get_module_list(k, mem, 0x2, 0x3000), kCellOk);
+	EXPECT_EQ(rd32(mem.raw() + 0x3010), 2u);
+	EXPECT_EQ(rd32(mem.raw() + 0x2100), kPrxModuleIdBase);
+	EXPECT_EQ(rd32(mem.raw() + 0x2104), kPrxModuleIdBase + 1);
+
+	// max = 0 copies nothing but clears count.
+	put32(mem.raw() + 0x300c, 0);
+	EXPECT_EQ(prx_get_module_list(k, mem, 0x2, 0x3000), kCellOk);
+	EXPECT_EQ(rd32(mem.raw() + 0x3010), 0u);
+
+	// A full listing returns all live ids ascending.
+	put32(mem.raw() + 0x300c, 16);
+	EXPECT_EQ(prx_get_module_list(k, mem, 0x2, 0x3000), kCellOk);
+	EXPECT_EQ(rd32(mem.raw() + 0x3010), 3u);
+	EXPECT_EQ(rd32(mem.raw() + 0x2100), kPrxModuleIdBase);
+	EXPECT_EQ(rd32(mem.raw() + 0x2104), kPrxModuleIdBase + 1);
+	EXPECT_EQ(rd32(mem.raw() + 0x2108), kPrxModuleIdBase + 2);
+
+	// Unloaded modules disappear from the listing.
+	(void)unload_module(k, mem, kPrxModuleIdBase + 1, 0);
+	put32(mem.raw() + 0x300c, 16);
+	EXPECT_EQ(prx_get_module_list(k, mem, 0x2, 0x3000), kCellOk);
+	EXPECT_EQ(rd32(mem.raw() + 0x3010), 2u);
+	EXPECT_EQ(rd32(mem.raw() + 0x2100), kPrxModuleIdBase);
+	EXPECT_EQ(rd32(mem.raw() + 0x2104), kPrxModuleIdBase + 2);
+}
+
+TEST(DispatchPrx, GetModuleListHideLibLv2)
+{
+	MemorySpace mem;
+	PpuKernel k;
+
+	// liblv2.sprx loads like any module but is hidden from listings (RPCS3).
+	putstr(mem, 0x1000, kSysPrxLibLv2Path);
+	(void)open_file(k, mem, 0x1000, kFsOCreat | kFsORdwr, 0x2000);
+	(void)load_module(k, mem, 0x1000, 0, 0);
+	putstr(mem, 0x1020, "game.sprx");
+	(void)open_file(k, mem, 0x1020, kFsOCreat | kFsORdwr, 0x2004);
+	(void)load_module(k, mem, 0x1020, 0, 0);
+
+	put64(mem.raw() + 0x3000, 0x20);
+	put32(mem.raw() + 0x300c, 16);
+	put32(mem.raw() + 0x3014, 0x2100);
+	EXPECT_EQ(prx_get_module_list(k, mem, 0x2, 0x3000), kCellOk);
+	EXPECT_EQ(rd32(mem.raw() + 0x3010), 1u);
+	EXPECT_EQ(rd32(mem.raw() + 0x2100), kPrxModuleIdBase + 1);
+}
+
+TEST(DispatchPrx, GetModuleInfo)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	putstr(mem, 0x1000, "/games/mod.sprx");
+	(void)open_file(k, mem, 0x1000, kFsOCreat | kFsORdwr, 0x2000);
+	const std::uint32_t id = static_cast<std::uint32_t>(load_module(k, mem, 0x1000, 0, 0));
+
+	// Missing option / info pointers fault; wrong sizes are EINVAL.
+	EXPECT_EQ(prx_get_module_info(k, mem, id, 0), kCellEfault);
+	put64(mem.raw() + 0x3000, 0x8);
+	EXPECT_EQ(prx_get_module_info(k, mem, id, 0x3000), kCellEinval);
+	put64(mem.raw() + 0x3000, 0x10);
+	put32(mem.raw() + 0x3008, 0); // info pointer null
+	EXPECT_EQ(prx_get_module_info(k, mem, id, 0x3000), kCellEfault);
+	put32(mem.raw() + 0x3008, 0x4000);
+	put64(mem.raw() + 0x4000, 0x40); // unknown info size
+	EXPECT_EQ(prx_get_module_info(k, mem, id, 0x3000), kCellEinval);
+
+	// Unknown ids are UNKNOWN_MODULE.
+	put64(mem.raw() + 0x4000, 0x48);
+	EXPECT_EQ(prx_get_module_info(k, mem, kPrxModuleIdBase + 31, 0x3000),
+	          kCellPrxErrorUnknownModule);
+
+	// Happy v1 (0x48): name + truncated path, no entry points or segments.
+	put32(mem.raw() + 0x4000 + 0x38, 0x5000); // filename
+	put32(mem.raw() + 0x4000 + 0x3c, 512);    // filename_size
+	put32(mem.raw() + 0x4000 + 0x40, 0x6000); // segments (ignored, none)
+	put32(mem.raw() + 0x4000 + 0x44, 7);      // segments_num (reset to 0)
+	EXPECT_EQ(prx_get_module_info(k, mem, id, 0x3000), kCellOk);
+	EXPECT_STREQ(reinterpret_cast<const char*>(mem.raw() + 0x4008), "mod.sprx");
+	EXPECT_EQ(rd32(mem.raw() + 0x4000 + 0x28), 0u); // modattribute
+	EXPECT_EQ(rd32(mem.raw() + 0x4000 + 0x2c), 0u); // start_entry
+	EXPECT_EQ(rd32(mem.raw() + 0x4000 + 0x30), 0u); // stop_entry
+	EXPECT_EQ(rd32(mem.raw() + 0x4000 + 0x34), 0u); // all_segments_num
+	EXPECT_EQ(rd32(mem.raw() + 0x4000 + 0x44), 0u); // segments_num reset
+	EXPECT_STREQ(reinterpret_cast<const char*>(mem.raw() + 0x5000), "/games/mod.sprx");
+
+	// v2 (0x58) additionally zeroes the exports/imports region.
+	put64(mem.raw() + 0x4000, 0x58);
+	put32(mem.raw() + 0x4000 + 0x38, 0); // no filename this time
+	put32(mem.raw() + 0x4000 + 0x3c, 0);
+	put32(mem.raw() + 0x4000 + 0x48, 0xdeadbeef); // exports_addr
+	put32(mem.raw() + 0x4000 + 0x4c, 0xdeadbeef); // exports_size
+	put32(mem.raw() + 0x4000 + 0x50, 0xdeadbeef); // imports_addr
+	put32(mem.raw() + 0x4000 + 0x54, 0xdeadbeef); // imports_size
+	EXPECT_EQ(prx_get_module_info(k, mem, id, 0x3000), kCellOk);
+	EXPECT_STREQ(reinterpret_cast<const char*>(mem.raw() + 0x4008), "mod.sprx");
+	EXPECT_EQ(rd32(mem.raw() + 0x4000 + 0x48), 0u);
+	EXPECT_EQ(rd32(mem.raw() + 0x4000 + 0x4c), 0u);
+	EXPECT_EQ(rd32(mem.raw() + 0x4000 + 0x50), 0u);
+	EXPECT_EQ(rd32(mem.raw() + 0x4000 + 0x54), 0u);
+
+	// An unloaded module is unknown to the info query.
+	(void)unload_module(k, mem, id, 0);
+	EXPECT_EQ(prx_get_module_info(k, mem, id, 0x3000), kCellPrxErrorUnknownModule);
+}
+
+TEST(DispatchPrx, GetModuleIdByName)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	putstr(mem, 0x1000, "alpha.sprx");
+	putstr(mem, 0x1020, "beta.sprx");
+	(void)open_file(k, mem, 0x1000, kFsOCreat | kFsORdwr, 0x2000);
+	(void)open_file(k, mem, 0x1020, kFsOCreat | kFsORdwr, 0x2004);
+	(void)load_module(k, mem, 0x1000, 0, 0);
+	const std::uint32_t beta = static_cast<std::uint32_t>(load_module(k, mem, 0x1020, 0, 0));
+
+	putstr(mem, 0x1040, "alpha.sprx");
+	EXPECT_EQ(prx_get_module_id_by_name(k, mem, 0x1040, 0), kPrxModuleIdBase);
+	putstr(mem, 0x1060, "beta.sprx");
+	EXPECT_EQ(prx_get_module_id_by_name(k, mem, 0x1060, 0), beta);
+
+	// Misses: unknown name, empty string, bad pointers, wrong case.
+	putstr(mem, 0x1080, "nope.sprx");
+	EXPECT_EQ(prx_get_module_id_by_name(k, mem, 0x1080, 0), kCellPrxErrorUnknownModule);
+	putstr(mem, 0x10a0, "");
+	EXPECT_EQ(prx_get_module_id_by_name(k, mem, 0x10a0, 0), kCellPrxErrorUnknownModule);
+	EXPECT_EQ(prx_get_module_id_by_name(k, mem, 0, 0), kCellEinval);
+	EXPECT_EQ(prx_get_module_id_by_name(k, mem, 0x7ffffff0, 0), kCellEinval);
+	putstr(mem, 0x10c0, "ALPHA.sprx");
+	EXPECT_EQ(prx_get_module_id_by_name(k, mem, 0x10c0, 0), kCellPrxErrorUnknownModule);
+
+	// Unloaded modules are not found.
+	(void)unload_module(k, mem, beta, 0);
+	EXPECT_EQ(prx_get_module_id_by_name(k, mem, 0x1060, 0), kCellPrxErrorUnknownModule);
+	EXPECT_EQ(prx_get_module_id_by_name(k, mem, 0x1040, 0), kPrxModuleIdBase);
+}
+
+TEST(DispatchPrx, StartStopNoArgHelpers)
+{
+	MemorySpace mem;
+	PpuKernel k;
+
+	PpuState start{mem};
+	setup_syscall(start, kSysPrxStart);
+	EXPECT_TRUE(k.dispatch(start).handled);
+	EXPECT_EQ(start.gpr[3], kCellOk);
+
+	PpuState stop{mem};
+	setup_syscall(stop, kSysPrxStop);
+	EXPECT_TRUE(k.dispatch(stop).handled);
+	EXPECT_EQ(stop.gpr[3], kCellOk);
 }

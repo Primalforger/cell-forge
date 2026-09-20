@@ -371,6 +371,14 @@ const SyscallEntry kSyscallTable[] = {
 	{402, "sys_tty_read", 4, true, "reads from the TTY (no input available)"},
 	{403, "sys_tty_write", 4, true, "writes to the TTY (host stderr)"},
 	{480, "sys_prx_load_module", 3, true, "registers a module from a VFS file and returns its id"},
+	{481, "_sys_prx_start_module", 3, true, "starts a loaded module (two-phase cmd protocol)"},
+	{482, "_sys_prx_stop_module", 3, true, "stops a started module (two-phase cmd protocol)"},
+	{483, "_sys_prx_unload_module", 3, true, "unloads an initialized or stopped module"},
+	{494, "_sys_prx_get_module_list", 2, true, "lists loaded module ids into an option struct"},
+	{495, "_sys_prx_get_module_info", 3, true, "fills a module info struct by id"},
+	{496, "_sys_prx_get_module_id_by_name", 3, true, "resolves a module id from its name"},
+	{498, "_sys_prx_start", 0, true, "no-arg start helper (RPCS3 todo, returns OK)"},
+	{499, "_sys_prx_stop", 0, true, "no-arg stop helper (RPCS3 todo, returns OK)"},
 	{800, "sys_fs_test", 6, true, "copies a descriptor's name into a guest buffer"},
 	{801, "sys_fs_open", 6, true, "opens a filesystem object"},
 	{802, "sys_fs_read", 5, true, "reads bytes from a file descriptor"},
@@ -513,6 +521,14 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysMemoryFree:              return {true, handle_memory_free(state)};
 	case kSysMemoryGetUserMemorySize: return {true, handle_memory_get_user_memory_size(state)};
 	case kSysPrxLoadModule:           return {true, handle_prx_load_module(state)};
+	case kSysPrxStartModule:          return {true, handle_prx_start_module(state)};
+	case kSysPrxStopModule:           return {true, handle_prx_stop_module(state)};
+	case kSysPrxUnloadModule:         return {true, handle_prx_unload_module(state)};
+	case kSysPrxGetModuleList:        return {true, handle_prx_get_module_list(state)};
+	case kSysPrxGetModuleInfo:        return {true, handle_prx_get_module_info(state)};
+	case kSysPrxGetModuleIdByName:    return {true, handle_prx_get_module_id_by_name(state)};
+	case kSysPrxStart:                return {true, handle_prx_start(state)};
+	case kSysPrxStop:                 return {true, handle_prx_stop(state)};
 	case kSysConsoleWrite:            return {true, syscall_console_write(*this, state)};
 	case kSysFsTest:                  return {true, handle_fs_test(state)};
 	case kSysFsOpen:                  return {true, handle_fs_open(state)};
@@ -3594,6 +3610,33 @@ static bool read_guest_cstr(ppu::PpuState& s, u32 addr, std::string& out)
 	return false; // unterminated within the cap
 }
 
+// Reads a NUL-terminated guest string capped at `kSysPrxModuleNameSize` bytes,
+// mirroring RPCS3's `vm::read_string(name.addr(), 28, ...)` for module-name
+// lookups: unreadable memory fails, an empty string is allowed, and an
+// unterminated buffer yields exactly the cap bytes.
+static bool read_guest_name(ppu::PpuState& s, u32 addr, std::string& out)
+{
+	out.clear();
+	if (addr == 0)
+	{
+		return false;
+	}
+	for (u32 i = 0; i < kSysPrxModuleNameSize; i++)
+	{
+		if (!s.mem.valid(addr + i, 1))
+		{
+			return false;
+		}
+		const char c = static_cast<char>(*s.mem.cptr(addr + i));
+		if (c == '\0')
+		{
+			return true;
+		}
+		out.push_back(c);
+	}
+	return true;
+}
+
 // Strips trailing separators, keeping at least the root "/" (slice Q).
 static std::string normalize_fs_path(std::string path)
 {
@@ -4913,6 +4956,403 @@ DispatchResult PpuKernel::handle_prx_load_module(ppu::PpuState& s)
 	const u32 id = next_prx_id_++;
 	prx_modules_.push_back(KernelPrxModule{id, std::move(name), std::move(path)});
 	s.gpr[3] = id;
+	return DispatchResult::Continue;
+}
+
+// ---- Slice U: PRX module lifecycle and introspection (RPCS3 sys_prx.cpp) ----
+//
+// _sys_prx_start_module/_sys_prx_stop_module follow RPCS3's two-phase option
+// command protocol: cmd 1 fetches the module's start/stop entry and moves the
+// module to STARTING/STOPPING; cmd 2 posts the entry result and commits
+// STARTED/STOPPED. CellForge registers modules in HLE style, so cmd 1 reports
+// entry 0 (no real entry point) and a resident cmd 2 just commits the state.
+// _sys_prx_unload_module withdraws initialized or stopped modules (alive=false,
+// state=destroyed) and reports NOT_REMOVABLE otherwise, exactly like RPCS3's
+// idm::withdraw. get_module_list/info/id_by_name introspect the registry, and
+// the no-arg _sys_prx_start/_sys_prx_stop are RPCS3 TODO no-ops.
+
+// Index of the live module with `id`, or -1 (RPCS3 idm::get_unlocked).
+static s32 find_prx_index(const std::vector<KernelPrxModule>& mods, u32 id)
+{
+	for (std::size_t i = 0; i < mods.size(); i++)
+	{
+		if (mods[i].alive && mods[i].id == id)
+		{
+			return static_cast<s32>(i);
+		}
+	}
+	return -1;
+}
+
+DispatchResult PpuKernel::handle_prx_start_module(ppu::PpuState& s)
+{
+	// _sys_prx_start_module(id, flags, pOpt): phase 1 (cmd 1) reports the start
+	// entry (0 for HLE modules) and enters STARTING; phase 2 (cmd 2) commits
+	// STARTED for SYS_PRX_RESIDENT or, for any other result, unloads the module
+	// and returns that result, mirroring RPCS3 (`pOpt` may be a null/nonexistent
+	// entry; only the option struct itself is required).
+	const u32 id = static_cast<u32>(s.gpr[3]);
+	const u32 opt = static_cast<u32>(s.gpr[5]);
+	if (id == 0 || opt == 0)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	if (!s.mem.valid(opt, 0x28)) // size + cmd + entry + res + entry2
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	const s32 idx = find_prx_index(prx_modules_, id);
+	if (idx < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelPrxModule& m = prx_modules_[idx];
+	const u32 cmd = static_cast<u32>(read_be_u64(s, opt + 8)) & 0xf;
+	switch (cmd)
+	{
+	case 1:
+		if (m.state == kPrxStateDestroyed)
+		{
+			s.gpr[3] = kCellEsrch;
+			return DispatchResult::Continue;
+		}
+		if (m.state != kPrxStateInitialized)
+		{
+			s.gpr[3] = kCellPrxErrorError;
+			return DispatchResult::Continue;
+		}
+		m.state = kPrxStateStarting;
+		write_be_u64(s, opt + 0x10, 0); // no start entry (HLE module)
+		if (read_be_u64(s, opt) != kSysPrxStartStopModuleOptionSize)
+		{
+			write_be_u64(s, opt + 0x20, 0); // no prologue entry either
+		}
+		s.gpr[3] = kCellOk;
+		return DispatchResult::Continue;
+	case 2:
+	{
+		const u64 res = read_be_u64(s, opt + 0x18);
+		if (res == kSysPrxResident)
+		{
+			if (m.state == kPrxStateStarting)
+			{
+				m.state = kPrxStateStarted;
+				s.gpr[3] = kCellOk;
+				return DispatchResult::Continue;
+			}
+			s.gpr[3] = kCellPrxErrorError;
+			return DispatchResult::Continue;
+		}
+		if ((res & 0xffff'ffffu) != 0)
+		{
+			// SYS_PRX_NO_RESIDENT: stop, unload, and return the entry result.
+			m.state = kPrxStateStopped;
+			m.state = kPrxStateDestroyed;
+			m.alive = false;
+			s.gpr[3] = static_cast<u32>(static_cast<s32>(res));
+			return DispatchResult::Continue;
+		}
+		s.gpr[3] = kCellOk;
+		return DispatchResult::Continue;
+	}
+	default:
+		s.gpr[3] = kCellPrxErrorError;
+		return DispatchResult::Continue;
+	}
+}
+
+DispatchResult PpuKernel::handle_prx_stop_module(ppu::PpuState& s)
+{
+	// _sys_prx_stop_module(id, flags, pOpt): mirrors RPCS3's state machine,
+	// including the entry-reporting cmd 4 / stop-disable cmd 8 legacy cases.
+	const u32 id = static_cast<u32>(s.gpr[3]);
+	const u32 opt = static_cast<u32>(s.gpr[5]);
+	const s32 idx = find_prx_index(prx_modules_, id);
+	if (idx < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	if (opt == 0)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	if (!s.mem.valid(opt, 0x28))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	KernelPrxModule& m = prx_modules_[idx];
+	const u32 cmd_full = static_cast<u32>(read_be_u64(s, opt + 8));
+	const u32 cmd = cmd_full & 0xf;
+
+	const auto state_error = [&](u32 st) -> u32
+	{
+		switch (st)
+		{
+		case kPrxStateInitialized: return kCellPrxErrorNotStarted;
+		case kPrxStateStopped:     return kCellPrxErrorAlreadyStopped;
+		case kPrxStateStopping:    return kCellPrxErrorAlreadyStopping;
+		case kPrxStateStarting:    return kCellPrxErrorError;
+		case kPrxStateDestroyed:   return kCellEsrch;
+		default:                   return kCellPrxErrorError;
+		}
+	};
+
+	switch (cmd)
+	{
+	case 1:
+		if (m.state == kPrxStateStarted)
+		{
+			m.state = kPrxStateStopping;
+			write_be_u64(s, opt + 0x10, 0); // no stop entry (HLE module)
+			if (read_be_u64(s, opt) != kSysPrxStartStopModuleOptionSize)
+			{
+				write_be_u64(s, opt + 0x20, 0);
+			}
+			s.gpr[3] = kCellOk;
+			return DispatchResult::Continue;
+		}
+		s.gpr[3] = state_error(m.state);
+		return DispatchResult::Continue;
+	case 2:
+	{
+		const u64 res = read_be_u64(s, opt + 0x18);
+		if (res == kSysPrxResident)
+		{
+			if (m.state == kPrxStateStopping)
+			{
+				m.state = kPrxStateStopped;
+				s.gpr[3] = kCellOk;
+				return DispatchResult::Continue;
+			}
+			s.gpr[3] = kCellPrxErrorError;
+			return DispatchResult::Continue;
+		}
+		if (res == kSysPrxNoResident)
+		{
+			s.gpr[3] = kCellPrxErrorCanNotStop;
+			return DispatchResult::Continue;
+		}
+		s.gpr[3] = kCellOk; // unexpected value: nothing happens
+		return DispatchResult::Continue;
+	}
+	case 4: // Get stop entry (and epilogue) functions
+	case 8: // Disable stop function execution
+		if (m.state != kPrxStateStarted)
+		{
+			s.gpr[3] = state_error(m.state);
+			return DispatchResult::Continue;
+		}
+		if (cmd_full == 4u)
+		{
+			write_be_u64(s, opt + 0x10, 0);
+			if (read_be_u64(s, opt) != kSysPrxStartStopModuleOptionSize)
+			{
+				write_be_u64(s, opt + 0x20, 0);
+			}
+		}
+		s.gpr[3] = kCellOk;
+		return DispatchResult::Continue;
+	default:
+		s.gpr[3] = kCellPrxErrorError;
+		return DispatchResult::Continue;
+	}
+}
+
+DispatchResult PpuKernel::handle_prx_unload_module(ppu::PpuState& s)
+{
+	// _sys_prx_unload_module(id, flags, pOpt): withdraws an initialized or
+	// stopped module (RPCS3 `idm::withdraw`); any other state stays put.
+	const u32 id = static_cast<u32>(s.gpr[3]);
+	const s32 idx = find_prx_index(prx_modules_, id);
+	if (idx < 0)
+	{
+		s.gpr[3] = kCellPrxErrorUnknownModule;
+		return DispatchResult::Continue;
+	}
+	KernelPrxModule& m = prx_modules_[idx];
+	if (m.state != kPrxStateInitialized && m.state != kPrxStateStopped)
+	{
+		s.gpr[3] = kCellPrxErrorNotRemovable;
+		return DispatchResult::Continue;
+	}
+	m.state = kPrxStateDestroyed;
+	m.alive = false;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_prx_get_module_list(ppu::PpuState& s)
+{
+	// _sys_prx_get_module_list(flags, pInfo): without the 0x2 flag it is a
+	// no-op; with it, live module ids fill `idlist` up to `max` (liblv2.sprx
+	// hidden, as RPCS3 does) and `count` reports how many were written. A
+	// non-0x20 option structure is left untouched (RPCS3 TODO returns OK).
+	const u64 flags = s.gpr[3];
+	const u32 info = static_cast<u32>(s.gpr[4]);
+	if ((flags & 0x2) == 0)
+	{
+		s.gpr[3] = kCellOk;
+		return DispatchResult::Continue;
+	}
+	if (info == 0 || !s.mem.valid(info, kSysPrxGetModuleListOptionSize))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	if (read_be_u64(s, info) != kSysPrxGetModuleListOptionSize)
+	{
+		s.gpr[3] = kCellOk; // unknown structure: nothing happens
+		return DispatchResult::Continue;
+	}
+	const u32 max = read_be_u32(s, info + 0x0c);
+	const u32 idlist = read_be_u32(s, info + 0x14);
+	u32 count = 0;
+	if (max != 0)
+	{
+		if (idlist == 0 || !s.mem.valid(idlist, max * 4u))
+		{
+			s.gpr[3] = kCellEfault;
+			return DispatchResult::Continue;
+		}
+		for (const KernelPrxModule& m : prx_modules_)
+		{
+			if (count >= max)
+			{
+				break;
+			}
+			if (!m.alive || m.path == kSysPrxLibLv2Path)
+			{
+				continue;
+			}
+			write_be_u32(s, idlist + count * 4u, m.id);
+			count++;
+		}
+	}
+	write_be_u32(s, info + 0x10, count);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_prx_get_module_info(ppu::PpuState& s)
+{
+	// _sys_prx_get_module_info(id, flags, pOpt): fills a sys_prx_module_info_t
+	// (0x48) or v2 (0x58). HLE modules carry no entry points or segments, so
+	// those fields are empty and exports/imports are zero; the name is the
+	// basename and `filename` (if supplied) receives the full guest path.
+	const u32 id = static_cast<u32>(s.gpr[3]);
+	const u32 opt = static_cast<u32>(s.gpr[5]);
+	if (opt == 0 || !s.mem.valid(opt, kSysPrxModuleInfoOptionSize))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	if (read_be_u64(s, opt) != kSysPrxModuleInfoOptionSize)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	const u32 info = read_be_u32(s, opt + 8);
+	if (info == 0 || !s.mem.valid(info, 8))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	const u64 isize = read_be_u64(s, info);
+	if (isize != kSysPrxModuleInfoSize && isize != kSysPrxModuleInfoV2Size)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	if (!s.mem.valid(info, static_cast<u32>(isize)))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	const s32 idx = find_prx_index(prx_modules_, id);
+	if (idx < 0)
+	{
+		s.gpr[3] = kCellPrxErrorUnknownModule;
+		return DispatchResult::Continue;
+	}
+	const KernelPrxModule& m = prx_modules_[idx];
+
+	// name[30] (8..0x25) + version[2] (0x26): zero-pad then copy the basename.
+	const u32 name_ea = info + 8;
+	std::memset(s.mem.ptr(name_ea), 0, 30u + 2u);
+	const std::size_t n = std::min<std::size_t>(m.name.size(), kSysPrxModuleNameSize);
+	std::memcpy(s.mem.ptr(name_ea), m.name.data(), n);
+
+	write_be_u32(s, info + 0x28, 0); // modattribute
+	write_be_u32(s, info + 0x2c, 0); // start_entry
+	write_be_u32(s, info + 0x30, 0); // stop_entry
+	write_be_u32(s, info + 0x34, 0); // all_segments_num
+	const u32 filename = read_be_u32(s, info + 0x38);
+	const u32 filename_size = read_be_u32(s, info + 0x3c);
+	if (filename != 0 && filename_size != 0)
+	{
+		const std::size_t cap = std::min<std::size_t>(m.path.size(), filename_size);
+		const std::size_t ncpy = std::min<std::size_t>(cap, std::max<std::size_t>(1, filename_size - 1));
+		if (s.mem.valid(filename, static_cast<u32>(ncpy) + 1u))
+		{
+			std::memcpy(s.mem.ptr(filename), m.path.data(), ncpy);
+			s.mem.ptr(filename)[ncpy] = 0;
+		}
+	}
+	write_be_u32(s, info + 0x44, 0); // segments_num (no segments)
+	if (isize == kSysPrxModuleInfoV2Size)
+	{
+		write_be_u32(s, info + 0x48, 0); // exports_addr
+		write_be_u32(s, info + 0x4c, 0); // exports_size
+		write_be_u32(s, info + 0x50, 0); // imports_addr
+		write_be_u32(s, info + 0x54, 0); // imports_size
+	}
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_prx_get_module_id_by_name(ppu::PpuState& s)
+{
+	// _sys_prx_get_module_id_by_name(name, flags, pOpt): matches the module
+	// basename (RPCS3 compares `module_info_name`); unreadable memory is EINVAL
+	// and a miss is UNKNOWN_MODULE. pOpt/flags are ignored, as in RPCS3.
+	const u32 name_ptr = static_cast<u32>(s.gpr[3]);
+	std::string name;
+	if (!read_guest_name(s, name_ptr, name))
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	for (const KernelPrxModule& m : prx_modules_)
+	{
+		if (m.alive && m.name == name)
+		{
+			s.gpr[3] = m.id;
+			return DispatchResult::Continue;
+		}
+	}
+	s.gpr[3] = kCellPrxErrorUnknownModule;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_prx_start(ppu::PpuState& s)
+{
+	// _sys_prx_start(): no arguments; RPCS3 TODO no-op returning OK.
+	(void)s;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_prx_stop(ppu::PpuState& s)
+{
+	// _sys_prx_stop(): no arguments; RPCS3 TODO no-op returning OK.
+	(void)s;
+	s.gpr[3] = kCellOk;
 	return DispatchResult::Continue;
 }
 
