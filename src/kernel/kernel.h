@@ -39,9 +39,13 @@ enum SyscallId : u32
 	kSysPpuThreadYield            = 43,
 	kSysPpuThreadJoin             = 44,
 	kSysPpuThreadDetach           = 45,
+	kSysPpuThreadGetJoinState     = 46,
 	kSysPpuThreadSetPriority      = 47,
 	kSysPpuThreadGetPriority      = 48,
 	kSysPpuThreadGetStackInformation = 49,
+	kSysPpuThreadRename           = 56,
+	kSysPpuThreadRecoverPageFault = 57,
+	kSysPpuThreadGetPageFaultContext = 58,
 	kSysTimerCreate               = 70,
 	kSysTimerDestroy              = 71,
 	kSysTimerGetInformation       = 72,
@@ -880,6 +884,10 @@ private:
 	DispatchResult handle_ppu_thread_set_priority(ppu::PpuState& s);
 	DispatchResult handle_ppu_thread_get_priority(ppu::PpuState& s);
 	DispatchResult handle_ppu_thread_get_stack_information(ppu::PpuState& s);
+	DispatchResult handle_ppu_thread_get_join_state(ppu::PpuState& s);
+	DispatchResult handle_ppu_thread_rename(ppu::PpuState& s);
+	DispatchResult handle_ppu_thread_recover_page_fault(ppu::PpuState& s);
+	DispatchResult handle_ppu_thread_get_page_fault_context(ppu::PpuState& s);
 
 	DispatchResult handle_process_wait_for_child(ppu::PpuState& s);
 	DispatchResult handle_process_get_status(ppu::PpuState& s);

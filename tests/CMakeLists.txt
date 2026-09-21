@@ -17,6 +17,7 @@ add_executable(cellforge_tests
     ppu/ppu_jit_tests.cpp
     ppu/ppu_loader_tests.cpp
     kernel/kernel_tests.cpp
+    kernel/kernel_thread_introspection_tests.cpp
     kernel/kernel_thread_tests.cpp
     kernel/kernel_sync_tests.cpp
     kernel/kernel_semaphore_tests.cpp

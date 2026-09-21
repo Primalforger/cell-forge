@@ -286,9 +286,13 @@ const SyscallEntry kSyscallTable[] = {
 	{43, "sys_ppu_thread_yield", 0, true, "yields the current thread"},
 	{44, "sys_ppu_thread_join", 2, true, "waits for a thread to exit"},
 	{45, "sys_ppu_thread_detach", 1, true, "detaches a thread"},
+	{46, "sys_ppu_thread_get_join_state", 1, true, "reports whether a thread is joinable"},
 	{47, "sys_ppu_thread_set_priority", 2, true, "sets thread priority"},
 	{48, "sys_ppu_thread_get_priority", 2, true, "queries thread priority"},
 	{49, "sys_ppu_thread_get_stack_information", 1, true, "queries current thread stack info"},
+	{56, "sys_ppu_thread_rename", 2, true, "renames a thread"},
+	{57, "sys_ppu_thread_recover_page_fault", 1, true, "recovers a suspended page-fault thread"},
+	{58, "sys_ppu_thread_get_page_fault_context", 2, true, "snapshots a page-fault thread's context"},
 	{70, "sys_timer_create", 1, true, "creates a timer object"},
 	{71, "sys_timer_destroy", 1, true, "destroys a timer object"},
 	{72, "sys_timer_get_information", 2, true, "reads timer state/expiry/period"},
@@ -526,9 +530,13 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysPpuThreadYield:           return {true, handle_ppu_thread_yield(state)};
 	case kSysPpuThreadJoin:            return {true, handle_ppu_thread_join(state)};
 	case kSysPpuThreadDetach:          return {true, handle_ppu_thread_detach(state)};
+	case kSysPpuThreadGetJoinState:    return {true, handle_ppu_thread_get_join_state(state)};
 	case kSysPpuThreadSetPriority:     return {true, handle_ppu_thread_set_priority(state)};
 	case kSysPpuThreadGetPriority:     return {true, handle_ppu_thread_get_priority(state)};
 	case kSysPpuThreadGetStackInformation: return {true, handle_ppu_thread_get_stack_information(state)};
+	case kSysPpuThreadRename:          return {true, handle_ppu_thread_rename(state)};
+	case kSysPpuThreadRecoverPageFault:return {true, handle_ppu_thread_recover_page_fault(state)};
+	case kSysPpuThreadGetPageFaultContext: return {true, handle_ppu_thread_get_page_fault_context(state)};
 	case kSysMemoryContainerCreate:   return {true, handle_memory_container_create(state)};
 	case kSysMemoryAllocate:          return {true, handle_memory_allocate(state)};
 	case kSysMemoryFree:              return {true, handle_memory_free(state)};
@@ -3739,6 +3747,91 @@ DispatchResult PpuKernel::handle_ppu_thread_get_stack_information(ppu::PpuState&
 	write_be_u32(s, sp, static_cast<u32>(t.stack_base));
 	write_be_u32(s, sp + 4, static_cast<u32>(t.stack_size));
 	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_ppu_thread_get_join_state(ppu::PpuState& s)
+{
+	// sys_ppu_thread_get_join_state(s32* isjoinable): "isjoinable" is set to 1
+	// if the CALLING thread is in the JOINABLE state (created joinable, not yet
+	// detached/joined), otherwise 0. Detach is idempotent, so an already
+	// detached thread reports 0. Follows RPCS3: EFAULT if isjoinable is invalid.
+	const u32 isjoinable = static_cast<u32>(s.gpr[3]);
+	if (isjoinable == 0 || !s.mem.valid(isjoinable, 4))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	const PpuVirtualThread& t = threads_[current_];
+	write_be_u32(s, isjoinable, t.joinable ? 1u : 0u);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+// Forward declaration: `read_guest_name` is a file-local helper defined below
+// the rename handler but referenced from it (and from the create/join-name
+// lookups), so the compiler needs to know its signature up front.
+static bool read_guest_name(ppu::PpuState& s, u32 addr, std::string& out);
+
+DispatchResult PpuKernel::handle_ppu_thread_rename(ppu::PpuState& s)
+{
+	// sys_ppu_thread_rename(u32 thread_id, const char* name): renames an
+	// existing, non-exited thread; bounded read of name (at most 27 chars, like
+	// RPCS3's c_max_ppu_name_size-1) and stored in the thread's name buffer.
+	// ESRCH if not found, EFAULT if name invalid.
+	const u32 thread_id = static_cast<u32>(s.gpr[3]);
+	const s32 idx = find_thread(thread_id);
+	if (idx < 0 || threads_[static_cast<std::size_t>(idx)].exited)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	const u32 name = static_cast<u32>(s.gpr[4]);
+	std::string guest_name;
+	if (!read_guest_name(s, name, guest_name))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	std::array<char, 32>& dst = threads_[static_cast<std::size_t>(idx)].name;
+	dst.fill('\0');
+	std::strncpy(dst.data(), guest_name.c_str(), dst.size() - 1);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_ppu_thread_recover_page_fault(ppu::PpuState& s)
+{
+	// sys_ppu_thread_recover_page_fault(u32 thread_id): resumes a thread
+	// suspended by a page fault. CellForge never suspends threads on page
+	// faults (no memory-mapper machinery), so a live non-exited thread always
+	// reports success (nothing to do); missing thread -> ESRCH.
+	const u32 thread_id = static_cast<u32>(s.gpr[3]);
+	const s32 idx = find_thread(thread_id);
+	if (idx < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_ppu_thread_get_page_fault_context(ppu::PpuState& s)
+{
+	// sys_ppu_thread_get_page_fault_context(u32 thread_id,
+	// sys_ppu_thread_icontext_t* ctxt): captures the interrupted register
+	// context of a thread suspended by a page fault. CellForge suspends
+	// nothing, so a valid thread reports EINVAL (no page-fault context);
+	// missing thread -> ESRCH.
+	const u32 thread_id = static_cast<u32>(s.gpr[3]);
+	const s32 idx = find_thread(thread_id);
+	if (idx < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	s.gpr[3] = kCellEinval;
 	return DispatchResult::Continue;
 }
 

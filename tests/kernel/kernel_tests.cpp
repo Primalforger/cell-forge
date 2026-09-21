@@ -135,7 +135,7 @@ void setup_syscall(PpuState& st, std::uint32_t id)
 
 TEST(SyscallTable, ThreadSyscallsRegisteredAndImplemented)
 {
-	for (const u32 id : {41u, 42u, 43u, 44u, 45u})
+	for (const u32 id : {41u, 42u, 43u, 44u, 45u, 46u, 56u, 57u, 58u})
 	{
 		const SyscallEntry* e = syscall_lookup(id);
 		ASSERT_TRUE(e != nullptr) << "missing entry for id " << id;
@@ -146,6 +146,10 @@ TEST(SyscallTable, ThreadSyscallsRegisteredAndImplemented)
 	EXPECT_EQ(syscall_lookup(43)->name, "sys_ppu_thread_yield");
 	EXPECT_EQ(syscall_lookup(44)->name, "sys_ppu_thread_join");
 	EXPECT_EQ(syscall_lookup(45)->name, "sys_ppu_thread_detach");
+	EXPECT_EQ(syscall_lookup(46)->name, "sys_ppu_thread_get_join_state");
+	EXPECT_EQ(syscall_lookup(56)->name, "sys_ppu_thread_rename");
+	EXPECT_EQ(syscall_lookup(57)->name, "sys_ppu_thread_recover_page_fault");
+	EXPECT_EQ(syscall_lookup(58)->name, "sys_ppu_thread_get_page_fault_context");
 }
 
 TEST(Dispatch, GetpidReturnsConfiguredPid)
