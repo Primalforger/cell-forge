@@ -24,6 +24,7 @@ add_executable(cellforge_tests
     kernel/kernel_event_tests.cpp
     kernel/kernel_event_flag_tests.cpp
     kernel/kernel_lwmutex_tests.cpp
+    kernel/kernel_lwcond_tests.cpp
     kernel/kernel_timer_tests.cpp
     kernel/kernel_interrupt_tests.cpp
     kernel/kernel_spu_tests.cpp

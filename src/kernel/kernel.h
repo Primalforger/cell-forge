@@ -69,6 +69,7 @@ enum SyscallId : u32
 	kSysSemaphoreWait             = 92,
 	kSysSemaphoreTrywait          = 93,
 	kSysSemaphorePost             = 94,
+	kSysSemaphoreGetValue         = 114,
 	kSysLwmutexUnlock2            = 117,
 	kSysMutexCreate               = 100,
 	kSysMutexDestroy              = 101,
@@ -81,6 +82,11 @@ enum SyscallId : u32
 	kSysCondSignal                = 108,
 	kSysCondSignalAll             = 109,
 	kSysCondSignalTo             = 110,
+	kSysLwcondCreate             = 111,
+	kSysLwcondDestroy            = 112,
+	kSysLwcondQueueWait          = 113,
+	kSysLwcondSignal             = 115,
+	kSysLwcondSignalAll          = 116,
 	kSysEventFlagClear           = 118,
 	kSysRwlockCreate              = 120,
 	kSysRwlockDestroy             = 121,
@@ -248,6 +254,7 @@ constexpr u32 kThreadPriorityMax     = 3071;
 constexpr u32 kDefaultThreadPriority = 100; // primary (root) thread priority
 constexpr u32 kMinStackSize          = 0x1000; // 4 KiB guest stack minimum
 constexpr u32 kPrimaryStackSize      = 0x10000; // primary thread stack (no SELF to read)
+constexpr u32 kSyncNoThread          = 0xffffffff; // lwcond signal FIFO-head selector
 
 // SYS_*_OBJECT type ids (RPCS3 `Emu/Cell/lv2/sys_process.h`), consumed by
 // sys_process_get_number_of_object (12) and sys_process_get_id (13).
@@ -579,6 +586,18 @@ struct KernelLwmutex
 	std::vector<LwmutexWaiter> waiters; // blocked _sys_lwmutex_lock callers (FIFO)
 };
 
+// LV2 lightweight cond (_sys_lwcond_*, ids 111-113, 115, 116), kernel side. The
+// guest fast path (lwmutex lock_var) drives uncontended signaling; the kernel
+// only sees blocked waiters (_sys_lwcond_queue_wait). Destroy is EBUSY while
+// waiters are blocked. `waiters` holds `threads_` indices, popped FIFO.
+struct KernelLwcond
+{
+	u32 id = 0;
+	bool alive = false;
+	u32 lwmutex_id = 0; // the lwmutex paired at create (validated at ops)
+	std::vector<u32> waiters; // blocked _sys_lwcond_queue_wait callers (FIFO)
+};
+
 // LV2 timer (sys_timer_*, ids 70-76), kernel side. `expire`/`period` are in
 // guest-system nanoseconds; the kernel keeps a virtual clock (`guest_time_ns_`)
 // advanced by `sys_timer_usleep`/`sleep` and, optionally, one instruction at a
@@ -802,6 +821,8 @@ public:
 	const KernelEventFlag& event_flag_at(std::size_t i) const;
 	std::size_t lwmutex_count() const;
 	const KernelLwmutex& lwmutex_at(std::size_t i) const;
+	std::size_t lwcond_count() const;
+	const KernelLwcond& lwcond_at(std::size_t i) const;
 	std::size_t timer_count() const;
 	const KernelTimer& timer_at(std::size_t i) const;
 	std::size_t int_tag_count() const;
@@ -931,6 +952,7 @@ private:
 	DispatchResult handle_semaphore_wait(ppu::PpuState& s);
 	DispatchResult handle_semaphore_trywait(ppu::PpuState& s);
 	DispatchResult handle_semaphore_post(ppu::PpuState& s);
+	DispatchResult handle_semaphore_get_value(ppu::PpuState& s);
 
 	DispatchResult handle_rwlock_create(ppu::PpuState& s);
 	DispatchResult handle_rwlock_destroy(ppu::PpuState& s);
@@ -968,6 +990,12 @@ private:
 	DispatchResult handle_lwmutex_trylock(ppu::PpuState& s);
 	DispatchResult handle_lwmutex_unlock2(ppu::PpuState& s);
 
+	DispatchResult handle_lwcond_create(ppu::PpuState& s);
+	DispatchResult handle_lwcond_destroy(ppu::PpuState& s);
+	DispatchResult handle_lwcond_queue_wait(ppu::PpuState& s);
+	DispatchResult handle_lwcond_signal(ppu::PpuState& s);
+	DispatchResult handle_lwcond_signal_all(ppu::PpuState& s);
+
 	DispatchResult handle_timer_create(ppu::PpuState& s);
 	DispatchResult handle_timer_destroy(ppu::PpuState& s);
 	DispatchResult handle_timer_get_information(ppu::PpuState& s);
@@ -1004,6 +1032,7 @@ private:
 	s32 find_event_port(u32 id) const;  // index into `event_ports_`, or -1
 	s32 find_event_flag(u32 id) const;  // index into `event_flags_`, or -1
 	s32 find_lwmutex(u32 id) const;     // index into `lwmutexes_`, or -1
+	s32 find_lwcond(u32 id) const;      // index into `lwconds_`, or -1
 	s32 find_timer(u32 id) const;       // index into `timers_`, or -1
 	s32 find_int_tag(u32 id) const;     // index into `int_tags_`, or -1
 	s32 find_int_serv(u32 id) const;    // index into `int_servs_`, or -1
@@ -1084,6 +1113,7 @@ private:
 	std::vector<KernelEventPort> event_ports_;
 	std::vector<KernelEventFlag> event_flags_;
 	std::vector<KernelLwmutex> lwmutexes_;
+	std::vector<KernelLwcond> lwconds_;
 	std::vector<KernelTimer> timers_;
 	std::vector<KernelIntTag> int_tags_;
 	std::vector<KernelIntServ> int_servs_;

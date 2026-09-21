@@ -114,7 +114,7 @@ void setup_syscall(PpuState& st, std::uint32_t id)
 
 TEST(SyscallTable, SemaphoreSyscallsRegisteredAndImplemented)
 {
-	for (const u32 id : {90u, 91u, 92u, 93u, 94u})
+	for (const u32 id : {90u, 91u, 92u, 93u, 94u, 114u})
 	{
 		const SyscallEntry* e = syscall_lookup(id);
 		ASSERT_TRUE(e != nullptr) << "missing entry for id " << id;
@@ -125,6 +125,7 @@ TEST(SyscallTable, SemaphoreSyscallsRegisteredAndImplemented)
 	EXPECT_EQ(syscall_lookup(92)->name, "sys_semaphore_wait");
 	EXPECT_EQ(syscall_lookup(93)->name, "sys_semaphore_trywait");
 	EXPECT_EQ(syscall_lookup(94)->name, "sys_semaphore_post");
+	EXPECT_EQ(syscall_lookup(114)->name, "sys_semaphore_get_value");
 }
 
 // ---------------------------------------------------------------------------
@@ -224,6 +225,60 @@ TEST(DispatchSemaphore, CreateRejectsBadProtocolOrPointer)
 	ASSERT_TRUE(k2.dispatch(st2).handled);
 	EXPECT_EQ(st2.gpr[3], kCellEfault);
 	EXPECT_EQ(k2.sema_count(), 0u);
+}
+
+TEST(DispatchSemaphore, GetValueWritesCount)
+{
+	MemorySpace mem;
+	sem_attr(mem, 0x1000, kSyncProtocolFifo);
+	PpuKernel k;
+
+	PpuState create{mem};
+	create.gpr[3] = 0x2000;
+	create.gpr[4] = 0x1000;
+	create.gpr[5] = 0; // initial count
+	create.gpr[6] = 4; // max
+	setup_syscall(create, kSysSemaphoreCreate);
+	ASSERT_TRUE(k.dispatch(create).handled);
+	ASSERT_EQ(k.sema_count(), 1u);
+
+	PpuState get{mem};
+	get.gpr[3] = 1;      // the created semaphore id
+	get.gpr[4] = 0x1100;
+	setup_syscall(get, kSysSemaphoreGetValue);
+	ASSERT_TRUE(k.dispatch(get).handled);
+	EXPECT_EQ(get.gpr[3], kCellOk);
+	EXPECT_EQ(rd32(mem.raw() + 0x1100), 0u); // initial count was 0
+
+	PpuState post{mem};
+	post.gpr[3] = 1;
+	post.gpr[4] = 2;
+	setup_syscall(post, kSysSemaphorePost);
+	ASSERT_TRUE(k.dispatch(post).handled);
+	EXPECT_EQ(post.gpr[3], kCellOk);
+
+	PpuState get2{mem};
+	get2.gpr[3] = 1;
+	get2.gpr[4] = 0x1100;
+	setup_syscall(get2, kSysSemaphoreGetValue);
+	ASSERT_TRUE(k.dispatch(get2).handled);
+	EXPECT_EQ(get2.gpr[3], kCellOk);
+	EXPECT_EQ(rd32(mem.raw() + 0x1100), 2u);
+
+	// Unknown id is ESRCH; a null output pointer is EFAULT.
+	PpuState unknown{mem};
+	unknown.gpr[3] = 999;
+	unknown.gpr[4] = 0x1100;
+	setup_syscall(unknown, kSysSemaphoreGetValue);
+	ASSERT_TRUE(k.dispatch(unknown).handled);
+	EXPECT_EQ(unknown.gpr[3], kCellEsrch);
+
+	PpuState bad{mem};
+	bad.gpr[3] = 1;
+	bad.gpr[4] = 0;
+	setup_syscall(bad, kSysSemaphoreGetValue);
+	ASSERT_TRUE(k.dispatch(bad).handled);
+	EXPECT_EQ(bad.gpr[3], kCellEfault);
 }
 
 TEST(DispatchSemaphore, DestroyById)

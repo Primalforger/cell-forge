@@ -327,6 +327,12 @@ const SyscallEntry kSyscallTable[] = {
 	{108, "sys_cond_signal", 1, true, "wakes one waiting thread"},
 	{109, "sys_cond_signal_all", 1, true, "wakes all waiting threads"},
 	{110, "sys_cond_signal_to", 2, true, "wakes one specific waiting thread"},
+	{111, "_sys_lwcond_create", 4, true, "creates a lightweight condition variable"},
+	{112, "_sys_lwcond_destroy", 1, true, "destroys a lightweight condition variable"},
+	{113, "_sys_lwcond_queue_wait", 3, true, "parks a thread and releases its lwmutex"},
+	{114, "sys_semaphore_get_value", 2, true, "reads the current semaphore count"},
+	{115, "_sys_lwcond_signal", 4, true, "wakes one specific lwcond waiter"},
+	{116, "_sys_lwcond_signal_all", 3, true, "wakes all lwcond waiters"},
 	{117, "_sys_lwmutex_unlock2", 1, true, "unlocks an lwmutex with an EBUSY handoff"},
 	{118, "sys_event_flag_clear", 2, true, "clears event flag pattern bits"},
 	{120, "sys_rwlock_create", 2, true, "creates a read-write lock"},
@@ -580,11 +586,17 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysCondSignal:               return {true, handle_cond_signal(state)};
 	case kSysCondSignalAll:            return {true, handle_cond_signal_all(state)};
 	case kSysCondSignalTo:             return {true, handle_cond_signal_to(state)};
+	case kSysLwcondCreate:             return {true, handle_lwcond_create(state)};
+	case kSysLwcondDestroy:            return {true, handle_lwcond_destroy(state)};
+	case kSysLwcondQueueWait:          return {true, handle_lwcond_queue_wait(state)};
+	case kSysLwcondSignal:             return {true, handle_lwcond_signal(state)};
+	case kSysLwcondSignalAll:          return {true, handle_lwcond_signal_all(state)};
 	case kSysSemaphoreCreate:          return {true, handle_semaphore_create(state)};
 	case kSysSemaphoreDestroy:         return {true, handle_semaphore_destroy(state)};
 	case kSysSemaphoreWait:            return {true, handle_semaphore_wait(state)};
 	case kSysSemaphoreTrywait:         return {true, handle_semaphore_trywait(state)};
 	case kSysSemaphorePost:            return {true, handle_semaphore_post(state)};
+	case kSysSemaphoreGetValue:        return {true, handle_semaphore_get_value(state)};
 	case kSysRwlockCreate:             return {true, handle_rwlock_create(state)};
 	case kSysRwlockDestroy:            return {true, handle_rwlock_destroy(state)};
 	case kSysRwlockRlock:              return {true, handle_rwlock_rlock(state)};
@@ -752,6 +764,18 @@ s32 PpuKernel::find_lwmutex(u32 id) const
 	for (std::size_t i = 0; i < lwmutexes_.size(); i++)
 	{
 		if (lwmutexes_[i].alive && lwmutexes_[i].id == id)
+		{
+			return static_cast<s32>(i);
+		}
+	}
+	return -1;
+}
+
+s32 PpuKernel::find_lwcond(u32 id) const
+{
+	for (std::size_t i = 0; i < lwconds_.size(); i++)
+	{
+		if (lwconds_[i].alive && lwconds_[i].id == id)
 		{
 			return static_cast<s32>(i);
 		}
@@ -1534,6 +1558,26 @@ DispatchResult PpuKernel::handle_semaphore_post(ppu::PpuState& s)
 		wake_thread(w);
 	}
 	sem.count += static_cast<s32>(remain);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_semaphore_get_value(ppu::PpuState& s)
+{
+	// sys_semaphore_get_value(id, s32* value): writes the current token count.
+	const s32 i = find_sem(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	const u32 value_ptr = static_cast<u32>(s.gpr[4]);
+	if (value_ptr == 0 || !s.mem.valid(value_ptr, 4))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	write_be_u32(s, value_ptr, static_cast<u32>(semaphores_[static_cast<std::size_t>(i)].count));
 	s.gpr[3] = kCellOk;
 	return DispatchResult::Continue;
 }
@@ -2505,6 +2549,234 @@ DispatchResult PpuKernel::handle_lwmutex_unlock2(ppu::PpuState& s)
 	return DispatchResult::Continue;
 }
 
+// ---- lightweight condition variables (slice W) ---------------------------
+
+DispatchResult PpuKernel::handle_lwcond_create(ppu::PpuState& s)
+{
+	// _sys_lwcond_create(u32* lwcond_id, u32 lwmutex_id, sys_lwcond_t* control,
+	// u64 name). The control block belongs to the guest fast path (like
+	// lwmutex); the kernel only records the paired lwmutex and validates that it
+	// exists (RPCS3 also derives the protocol from it).
+	const u32 id_ptr = static_cast<u32>(s.gpr[3]);
+	if (id_ptr == 0 || !s.mem.valid(id_ptr, 4))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	const u32 lwmutex_id = static_cast<u32>(s.gpr[4]);
+	if (find_lwmutex(lwmutex_id) < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+
+	KernelLwcond c;
+	c.alive = true;
+	c.id = next_sync_id_++;
+	c.lwmutex_id = lwmutex_id;
+	write_be_u32(s, id_ptr, c.id);
+	s.gpr[3] = kCellOk;
+	lwconds_.push_back(c);
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_lwcond_destroy(ppu::PpuState& s)
+{
+	// _sys_lwcond_destroy(lwcond_id): busy while waiters are parked (RPCS3
+	// refuses on a non-empty sleep queue).
+	const s32 i = find_lwcond(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelLwcond& c = lwconds_[static_cast<std::size_t>(i)];
+	if (!c.waiters.empty())
+	{
+		s.gpr[3] = kCellEbusy;
+		return DispatchResult::Continue;
+	}
+	c.alive = false;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_lwcond_queue_wait(ppu::PpuState& s)
+{
+	// _sys_lwcond_queue_wait(lwcond_id, lwmutex_id, timeout): parks the caller
+	// on the cond and releases the lwmutex (handed to its head waiter, or marked
+	// free). Either object missing is ESRCH (RPCS3). The timeout is accepted but
+	// not honored (codebase-wide convention).
+	const s32 ci = find_lwcond(static_cast<u32>(s.gpr[3]));
+	if (ci < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	const s32 mi = find_lwmutex(static_cast<u32>(s.gpr[4]));
+	if (mi < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelLwcond& c = lwconds_[static_cast<std::size_t>(ci)];
+	KernelLwmutex& m = lwmutexes_[static_cast<std::size_t>(mi)];
+
+	c.waiters.push_back(current_);
+	if (!m.waiters.empty())
+	{
+		const u32 w = m.waiters.front().thread;
+		m.waiters.erase(m.waiters.begin());
+		m.owner = static_cast<s32>(w);
+		wake_thread(w); // the released lock resumes its head waiter with CELL_OK
+		return DispatchResult::Blocked;
+	}
+	m.owner = kLwmutexNoOwner;
+	m.ebusy_pending = false; // releasing the lock clears any pending unlock2 bit
+	return DispatchResult::Blocked;
+}
+
+// Wakes/queues one lwcond waiter. `mode` follows RPCS3: 1 = hand the lwmutex to
+// the waiter (owner if free, otherwise queued behind existing waiters); 2 =
+// wake with CELL_EBUSY and no mutex touch (the lwmutex id is not even trusted);
+// 3 = caller keeps the mutex, waiter is only woken. `kSyncNoThread` selects the FIFO head.
+DispatchResult PpuKernel::handle_lwcond_signal(ppu::PpuState& s)
+{
+	const u32 mode = static_cast<u32>(s.gpr[6]);
+	if (mode < 1 || mode > 3)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	const s32 ci = find_lwcond(static_cast<u32>(s.gpr[3]));
+	if (ci < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	const u32 target = static_cast<u32>(s.gpr[5]);
+	if (target != kSyncNoThread && find_thread(target) < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	const s32 mi = mode == 2 ? -1 : find_lwmutex(static_cast<u32>(s.gpr[4]));
+	if (mode != 2 && mi < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelLwcond& c = lwconds_[static_cast<std::size_t>(ci)];
+
+	if (target == kSyncNoThread && c.waiters.empty())
+	{
+		switch (mode)
+		{
+		case 2: s.gpr[3] = kCellOk; break;     // try-signal, nobody waiting
+		case 3: s.gpr[3] = kCellEnoent; break; // must-wake, nobody waiting
+		default: s.gpr[3] = kCellEperm; break; // plain signal, nobody waiting
+		}
+		return DispatchResult::Continue;
+	}
+
+	u32 w;
+	if (target == kSyncNoThread)
+	{
+		w = c.waiters.front();
+		c.waiters.erase(c.waiters.begin());
+	}
+	else
+	{
+		const auto it = std::find(c.waiters.begin(), c.waiters.end(), target);
+		if (it == c.waiters.end())
+		{
+			s.gpr[3] = kCellEperm; // targeted id is not a waiter
+			return DispatchResult::Continue;
+		}
+		w = *it;
+		c.waiters.erase(it);
+	}
+
+	if (mode == 2)
+	{
+		wake_thread(w);
+		threads_[w].ctx.gpr[3] = kCellEbusy;
+		s.gpr[3] = kCellOk;
+		return DispatchResult::Continue;
+	}
+
+	KernelLwmutex& m = lwmutexes_[static_cast<std::size_t>(mi)];
+	if (mode == 3) // caller keeps the mutex; the waiter only wakes
+	{
+		wake_thread(w);
+	}
+	else if (m.owner == kLwmutexNoOwner && m.waiters.empty())
+	{
+		m.owner = static_cast<s32>(w);
+		wake_thread(w); // resumes the parked queue_wait with CELL_OK, now owner
+	}
+	else // mode 1: pass the mutex on; queue behind existing lock waiters
+	{
+		m.waiters.push_back(LwmutexWaiter{w, false});
+	}
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_lwcond_signal_all(ppu::PpuState& s)
+{
+	// _sys_lwcond_signal_all(lwcond_id, lwmutex_id, mode): only modes 1 and 2
+	// are valid (RPCS3). Mode 1 hands the lwmutex to the head waiter (the rest
+	// queue behind existing lock waiters) and returns the number of waiters
+	// (0 = CELL_OK when empty); mode 2 wakes every waiter with CELL_EBUSY.
+	const u32 mode = static_cast<u32>(s.gpr[5]);
+	if (mode < 1 || mode > 2)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	const s32 ci = find_lwcond(static_cast<u32>(s.gpr[3]));
+	if (ci < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	const s32 mi = mode == 2 ? -1 : find_lwmutex(static_cast<u32>(s.gpr[4]));
+	if (mode != 2 && mi < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelLwcond& c = lwconds_[static_cast<std::size_t>(ci)];
+
+	u32 woken = 0;
+	for (const u32 w : c.waiters)
+	{
+		if (mode == 2)
+		{
+			wake_thread(w);
+			threads_[w].ctx.gpr[3] = kCellEbusy;
+		}
+		else
+		{
+			KernelLwmutex& m = lwmutexes_[static_cast<std::size_t>(mi)];
+			if (m.owner == kLwmutexNoOwner && m.waiters.empty())
+			{
+				m.owner = static_cast<s32>(w);
+				wake_thread(w);
+			}
+			else
+			{
+				m.waiters.push_back(LwmutexWaiter{w, false});
+			}
+		}
+		woken++;
+	}
+	c.waiters.clear();
+	s.gpr[3] = mode == 1 ? static_cast<u32>(woken) : kCellOk;
+	return DispatchResult::Continue;
+}
+
 // ---- timers (slice I) ----------------------------------------------------
 
 void PpuKernel::timer_fire_due(KernelTimer& t)
@@ -3329,13 +3601,13 @@ DispatchResult PpuKernel::handle_process_get_number_of_object(ppu::PpuState& s)
 	case kSysSemaObject:              n = alive_like(semaphores_); break;
 	case kSysEventFlagObject:         n = alive_like(event_flags_); break;
 	case kSysPrxObject:               n = alive_like(prx_modules_); break;
+	case kSysLwcondObject:            n = alive_like(lwconds_); break;
 	case kSysMemObject:               // memory container
 	case kSysTraceObject:             // trace
 	case kSysSpuImageObject:          // spu image
 	case kSysSpuPortObject:           // spu port
 	case kSysOverlayObject:           // overlay
 	case kSysFsFdObject:              // file descriptor
-	case kSysLwcondObject:            // lwcond (unimplemented in CellForge)
 		break;
 	default:
 		s.gpr[3] = kCellEinval;
@@ -3377,11 +3649,11 @@ DispatchResult PpuKernel::handle_process_get_id(ppu::PpuState& s)
 	case kSysSemaObject:              collect_alive_ids(semaphores_, ids); break;
 	case kSysEventFlagObject:         collect_alive_ids(event_flags_, ids); break;
 	case kSysPrxObject:               collect_alive_ids(prx_modules_, ids); break;
+	case kSysLwcondObject:            collect_alive_ids(lwconds_, ids); break;
 	case kSysMemObject:               // non-modeled tables are empty
 	case kSysSpuImageObject:
 	case kSysOverlayObject:
 	case kSysFsFdObject:
-	case kSysLwcondObject:
 		break;
 	default:
 		s.gpr[3] = kCellEinval;
@@ -5611,6 +5883,7 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 	event_ports_.clear();
 	event_flags_.clear();
 	lwmutexes_.clear();
+	lwconds_.clear();
 	timers_.clear();
 	int_tags_.clear();
 	int_servs_.clear();
@@ -5872,6 +6145,16 @@ std::size_t PpuKernel::lwmutex_count() const
 const KernelLwmutex& PpuKernel::lwmutex_at(std::size_t i) const
 {
 	return lwmutexes_.at(i);
+}
+
+std::size_t PpuKernel::lwcond_count() const
+{
+	return lwconds_.size();
+}
+
+const KernelLwcond& PpuKernel::lwcond_at(std::size_t i) const
+{
+	return lwconds_.at(i);
 }
 
 std::size_t PpuKernel::timer_count() const
