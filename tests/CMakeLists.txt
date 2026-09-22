@@ -32,6 +32,7 @@ add_executable(cellforge_tests
     kernel/kernel_process_tests.cpp
     kernel/kernel_memory_tests.cpp
     kernel/kernel_mmapper_tests.cpp
+    kernel/kernel_memory_container_tests.cpp
     kernel/kernel_console_tests.cpp
     kernel/kernel_fs_tests.cpp
     kernel/kernel_prx_tests.cpp

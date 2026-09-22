@@ -388,6 +388,7 @@ const SyscallEntry kSyscallTable[] = {
 	{312, "sys_vm_get_statistics",   2, true, "reads vm statistics (addr, stat*)"},
 	{313, "sys_vm_memory_map_different", 6, true, "maps the same physical backing at a different address"},
 	{324, "sys_memory_container_create", 2, true, "creates a user memory container"},
+	{325, "sys_memory_container_destroy", 1, true, "destroys a user memory container (EBUSY while charged)"},
 	{326, "sys_mmapper_allocate_fixed_address", 0, true, "reserves the fixed mapper window (0xB0000000)"},
 	{327, "sys_mmapper_enable_page_fault_notification", 2, true, "arms a page-fault event port on an area (start, queue)"},
 	{328, "sys_mmapper_allocate_shared_memory_from_container_ext", 7, true, "creates shared memory charged to a container (shared raw basis)"},
@@ -402,9 +403,19 @@ const SyscallEntry kSyscallTable[] = {
 	{337, "sys_mmapper_search_and_map", 4, true, "maps shared memory into the first aligned free slot"},
 	{338, "sys_mmapper_get_shared_memory_attribute", 0, true, "null_func: returns OK, no-op"},
 	{339, "sys_mmapper_allocate_shared_memory_ext", 6, true, "creates shared memory from raw local entries"},
+	{341, "sys_memory_container_create2", 2, true, "DBG duplicate of sys_memory_container_create"},
+	{342, "sys_memory_container_destroy2", 1, true, "DBG duplicate of sys_memory_container_destroy"},
+	{343, "sys_memory_container_get_size", 2, true, "queries a container's total and available memory"},
+	{344, "sys_memory_budget_set", 0, true, "null_func: returns OK, no-op"},
+	{345, "sys_memory_container_destroy_parent_with_childs", 1, true, "destroys a container (must_0 must be zero)"},
 	{348, "sys_memory_allocate", 3, true, "allocates user memory"},
 	{349, "sys_memory_free", 1, true, "frees user memory"},
+	{350, "sys_memory_allocate_from_container", 4, true, "allocates user memory charged to a container"},
+	{351, "sys_memory_get_page_attribute", 2, true, "reads the page protections of an address"},
 	{352, "sys_memory_get_user_memory_size", 1, true, "queries user memory totals"},
+	{353, "sys_memory_get_user_memory_stat", 0, true, "todo no-op: returns OK, writes nothing"},
+	{356, "sys_memory_allocate_colored", 0, true, "null_func: returns OK, no-op"},
+	{361, "sys_memory_allocate_from_container_colored", 0, true, "null_func: returns OK, no-op"},
 	{362, "sys_mmapper_allocate_shared_memory_from_container", 5, true, "creates shared memory charged to a named container"},
 	{398, "sys_console_write", 2, true, "writes a diagnostic message to the console"},
 	{402, "sys_tty_read", 4, true, "reads from the TTY (no input available)"},
@@ -576,9 +587,20 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysPpuThreadRecoverPageFault:return {true, handle_ppu_thread_recover_page_fault(state)};
 	case kSysPpuThreadGetPageFaultContext: return {true, handle_ppu_thread_get_page_fault_context(state)};
 	case kSysMemoryContainerCreate:   return {true, handle_memory_container_create(state)};
+	case kSysMemoryContainerDestroy:   return {true, handle_memory_container_destroy(state)};
+	case kSysMemoryContainerCreate2:  return {true, handle_memory_container_create(state)};   // DBG dup
+	case kSysMemoryContainerDestroy2: return {true, handle_memory_container_destroy(state)}; // DBG dup
+	case kSysMemoryContainerGetSize:  return {true, handle_memory_container_get_size(state)};
+	case kSysMemoryBudgetSet:         return {true, handle_memory_null_noop(state)};
+	case kSysMemoryContainerDestroyParentWithChilds: return {true, handle_memory_container_destroy_parent(state)};
 	case kSysMemoryAllocate:          return {true, handle_memory_allocate(state)};
 	case kSysMemoryFree:              return {true, handle_memory_free(state)};
+	case kSysMemoryAllocateFromContainer: return {true, handle_memory_allocate_from_container(state)};
+	case kSysMemoryGetPageAttribute:  return {true, handle_memory_get_page_attribute(state)};
 	case kSysMemoryGetUserMemorySize: return {true, handle_memory_get_user_memory_size(state)};
+	case kSysMemoryGetUserMemoryStat: return {true, handle_memory_null_noop(state)};
+	case kSysMemoryAllocateColored:   return {true, handle_memory_null_noop(state)};
+	case kSysMemoryAllocateFromContainerColored: return {true, handle_memory_null_noop(state)};
 	case kSysMmapperAllocateAddress:  return {true, handle_mmapper_allocate_address(state)};
 	case kSysMmapperAllocateFixedAddress: return {true, handle_mmapper_allocate_fixed_address(state)};
 	case kSysMmapperFreeAddress:      return {true, handle_mmapper_free_address(state)};
@@ -3362,7 +3384,7 @@ void PpuKernel::mmap_shm_refund(u32 ct, u64 amount)
 	}
 }
 
-u32 PpuKernel::alloc_mem(u64 size, u32 align)
+u32 PpuKernel::alloc_mem(u64 size, u32 align, u32 cid)
 {
 	// First-fit over the sorted (coalesced) free-range list: carve the first
 	// range that can host an `align`-aligned block of `size` bytes.
@@ -3398,7 +3420,7 @@ u32 PpuKernel::alloc_mem(u64 size, u32 align)
 			mem_free_.insert(mem_free_.begin() + static_cast<std::ptrdiff_t>(i + 1),
 			                 KernelMemRange{static_cast<u32>(cand + size), static_cast<u32>(hi)});
 		}
-		mem_allocs_.push_back(KernelMemAlloc{static_cast<u32>(cand), static_cast<u32>(size)});
+		mem_allocs_.push_back(KernelMemAlloc{static_cast<u32>(cand), static_cast<u32>(size), cid, align});
 		return static_cast<u32>(cand);
 	}
 	return 0;
@@ -3421,8 +3443,9 @@ bool PpuKernel::release_mem(u32 addr)
 		return false;
 	}
 	const u32 size = mem_allocs_[ai].size;
+	const u32 cid = mem_allocs_[ai].cid;
 	mem_allocs_.erase(mem_allocs_.begin() + static_cast<std::ptrdiff_t>(ai));
-	budget_refund(size);
+	mmap_shm_refund(cid, size); // refunds the default budget when cid == 0
 
 	std::size_t i = 0;
 	while (i < mem_free_.size() && mem_free_[i].addr < addr)
@@ -4322,6 +4345,220 @@ DispatchResult PpuKernel::handle_memory_get_user_memory_size(ppu::PpuState& s)
 	const u64 avail = kDefaultUserMemorySize - mem_default_used_;
 	write_be_u32(s, info_ptr, static_cast<u32>(total));
 	write_be_u32(s, info_ptr + 4, static_cast<u32>(avail));
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+// ---- Slice W: user-memory containers & stat completion (RPCS3 sys_memory.cpp) ------
+//
+// Completes the sys_memory_* surface: container destroy / get_size /
+// destroy_parent_with_childs, allocate_from_container, get_page_attribute and
+// the todo/no-op stat and colored-allocation shims. Container-charged blocks
+// record their container in KernelMemAlloc::cid so sys_memory_free refunds the
+// right container (RPCS3's per-address container table). The DBG syscalls 341/
+// 342 are handled by the 324/325 handlers via the dispatch table.
+
+// Locates a user container by id. Returns the index or npos.
+static std::size_t find_mem_container(const std::vector<KernelMemContainer>& cts, u32 cid)
+{
+	for (std::size_t i = 0; i < cts.size(); i++)
+	{
+		if (cts[i].id == cid)
+		{
+			return i;
+		}
+	}
+	return std::string::npos;
+}
+
+DispatchResult PpuKernel::handle_memory_container_destroy(ppu::PpuState& s)
+{
+	// sys_memory_container_destroy(u32 cid): releases the container's reserved
+	// bytes back to the default container. ESRCH when the id is unknown; EBUSY
+	// while any memory is still charged to it (RPCS3: `used` must be zero).
+	// Unlike RPCS3's idm::withdraw (which drops the entry even on EBUSY), the
+	// container is left registered on failure so the caller can free its memory
+	// and retry.
+	const u32 cid = static_cast<u32>(s.gpr[3]);
+	const std::size_t i = find_mem_container(mem_containers_, cid);
+	if (i == std::string::npos)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	const KernelMemContainer& ct = mem_containers_[i];
+	if (ct.used != 0)
+	{
+		s.gpr[3] = kCellEbusy;
+		return DispatchResult::Continue;
+	}
+	budget_refund(ct.size); // return "physical memory" to the default container
+	mem_containers_.erase(mem_containers_.begin() + static_cast<std::ptrdiff_t>(i));
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_memory_container_get_size(ppu::PpuState& s)
+{
+	// sys_memory_container_get_size(sys_memory_info_t* info, u32 cid): writes
+	// {total, available} = {ct.size, ct.size - ct.used} (RPCS3 sys_memory_info_t
+	// is two BE u32s).
+	const u32 info_ptr = static_cast<u32>(s.gpr[3]);
+	const u32 cid = static_cast<u32>(s.gpr[4]);
+	const std::size_t i = find_mem_container(mem_containers_, cid);
+	if (i == std::string::npos)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	if (info_ptr == 0 || !s.mem.valid(info_ptr, 8))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	const KernelMemContainer& ct = mem_containers_[i];
+	write_be_u32(s, info_ptr, ct.size);
+	write_be_u32(s, info_ptr + 4, static_cast<u32>(static_cast<u64>(ct.size) - ct.used));
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_memory_container_destroy_parent(ppu::PpuState& s)
+{
+	// sys_memory_container_destroy_parent_with_childs(u32 cid, u32 must_0, u32*
+	// mc_child): EINVAL if must_0 is nonzero; child containers are only relevant
+	// to multi-process, so a zero must_0 just destroys the parent (RPCS3).
+	const u32 must_0 = static_cast<u32>(s.gpr[4]);
+	if (must_0 != 0)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	s.gpr[3] = static_cast<u32>(s.gpr[3]); // fall through to destroy, preserving cid
+	return handle_memory_container_destroy(s);
+}
+
+DispatchResult PpuKernel::handle_memory_allocate_from_container(ppu::PpuState& s)
+{
+	// sys_memory_allocate_from_container(u64 size, u32 cid, u64 flags, u32*
+	// alloc_addr): identical validation to sys_memory_allocate but charged to
+	// the named container. Ordering mirrors RPCS3: size/flag checks, container
+	// lookup (ESRCH), take (ENOMEM), address carve (ENOMEM refunding), out-param
+	// (a bad one deallocates via the normal path and is EFAULT).
+	const u64 size = s.gpr[3];
+	const u32 cid = static_cast<u32>(s.gpr[4]);
+	const u64 flags = s.gpr[5];
+	const u32 addr_ptr = static_cast<u32>(s.gpr[6]);
+
+	if (size == 0)
+	{
+		s.gpr[3] = kCellEalign;
+		return DispatchResult::Continue;
+	}
+	const u32 align = flags == kSysMemPageSize1M ? 0x100000u :
+	                  flags == kSysMemPageSize64K ? 0x10000u :
+	                  flags == 0 ? 0x100000u : 0;
+	if (align == 0)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	if (size % align != 0)
+	{
+		s.gpr[3] = kCellEalign;
+		return DispatchResult::Continue;
+	}
+	if (find_mem_container(mem_containers_, cid) == std::string::npos)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	if (!mmap_shm_charge(cid, size))
+	{
+		s.gpr[3] = kCellEnomem;
+		return DispatchResult::Continue;
+	}
+	const u32 addr = alloc_mem(size, align, cid);
+	if (addr == 0)
+	{
+		mmap_shm_refund(cid, size);
+		s.gpr[3] = kCellEnomem;
+		return DispatchResult::Continue;
+	}
+	if (addr_ptr == 0 || !s.mem.valid(addr_ptr, 4))
+	{
+		release_mem(addr); // full free path refunds the container
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	write_be_u32(s, addr_ptr, addr);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_memory_get_page_attribute(ppu::PpuState& s)
+{
+	// sys_memory_get_page_attribute(u32 addr, sys_page_attr_t* attr): fills the
+	// 32-byte attr with {SYS_MEMORY_PROT_READ_WRITE, access_right, page_size,
+	// 0}. Heap allocations report the granularity they were carved at and an
+	// ANY access right; a thread stack reports a 4K page and PPU_THR (RPCS3's
+	// stack fast path). Addresses in neither are EINVAL (RPCS3 EINVALs unknown
+	// VM pages).
+	const u32 addr = static_cast<u32>(s.gpr[3]);
+	const u32 attr_ptr = static_cast<u32>(s.gpr[4]);
+	if (attr_ptr == 0 || !s.mem.valid(attr_ptr, kSysPageAttrSize))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	u64 access_right = kSysMemAccessRightAny;
+	u32 page_size = 0;
+	bool known = false;
+	for (const KernelMemAlloc& a : mem_allocs_)
+	{
+		if (addr >= a.addr && addr < static_cast<u64>(a.addr) + a.size)
+		{
+			page_size = a.page_align;
+			known = true;
+			break;
+		}
+	}
+	if (!known)
+	{
+		// Stack fast path (RPCS3 sys_memory_get_page_attribute).
+		for (std::size_t t = 0; t < threads_.size(); t++)
+		{
+			const PpuVirtualThread& th = threads_[t];
+			if (th.exited || th.stack_size == 0)
+			{
+				continue;
+			}
+			if (addr >= th.stack_base && addr < th.stack_base + th.stack_size)
+			{
+				access_right = kSysMemAccessRightPpuThr;
+				page_size = 0x1000;
+				known = true;
+				break;
+			}
+		}
+	}
+	if (!known)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	write_be_u64(s, attr_ptr, kSysMemProtReadWrite);
+	write_be_u64(s, attr_ptr + 8, access_right);
+	write_be_u32(s, attr_ptr + 16, page_size);
+	write_be_u32(s, attr_ptr + 20, 0); // pad
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_memory_null_noop(ppu::PpuState& s)
+{
+	// RPCS3 NULL_FUNC / todo shims (sys_memory_budget_set, get_user_memory_stat,
+	// the colored allocate variants): ignored arguments, returns OK.
 	s.gpr[3] = kCellOk;
 	return DispatchResult::Continue;
 }

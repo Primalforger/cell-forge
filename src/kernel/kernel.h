@@ -141,6 +141,7 @@ enum SyscallId : u32
 	kSysVmGetStatistics           = 312,
 	kSysVmMemoryMapDifferent      = 313,
 kSysMemoryContainerCreate        = 324,
+	kSysMemoryContainerDestroy      = 325,
 	kSysMmapperAllocateFixedAddress = 326,
 	kSysMmapperEnablePageFaultNotification = 327,
 	kSysMmapperAllocateSharedMemoryFromContainerExt = 328,
@@ -155,9 +156,19 @@ kSysMemoryContainerCreate        = 324,
 	kSysMmapperSearchAndMap         = 337,
 	kSysMmapperGetSharedMemoryAttribute = 338,
 	kSysMmapperAllocateSharedMemoryExt = 339,
+	kSysMemoryContainerCreate2      = 341, // DBG duplicate of 324
+	kSysMemoryContainerDestroy2     = 342, // DBG duplicate of 325
+	kSysMemoryContainerGetSize      = 343,
+	kSysMemoryBudgetSet             = 344, // NULL_FUNC
+	kSysMemoryContainerDestroyParentWithChilds = 345,
 	kSysMemoryAllocate              = 348,
 	kSysMemoryFree                  = 349,
+	kSysMemoryAllocateFromContainer = 350,
+	kSysMemoryGetPageAttribute      = 351,
 	kSysMemoryGetUserMemorySize     = 352,
+	kSysMemoryGetUserMemoryStat     = 353,
+	kSysMemoryAllocateColored       = 356, // NULL_FUNC
+	kSysMemoryAllocateFromContainerColored = 361, // NULL_FUNC
 	kSysMmapperAllocateSharedMemoryFromContainer = 362,
 	kSysPrxGetModuleIdByAddress   = 461,
 	kSysPrxLoadModuleByFd         = 463,
@@ -327,6 +338,14 @@ constexpr u64 kSysMemPageSize64K   = 0x200ull;    // sys_memory_allocate flags
 constexpr u64 kSysMemPageSize1M    = 0x400ull;
 constexpr u32 kUserAllocStart      = 0x00200000u; // first allocatable address
 constexpr u32 kUserAllocEnd        = kStackRegionStart; // heap ceiling
+
+// sys_memory_get_page_attribute output constants (RPCS3 `sys_memory.h`): the
+// page attribute is the SYS_MEMORY_PROT_* protection and access_right is one
+// of SYS_MEMORY_ACCESS_RIGHT_* (a bitmask of permitted accessors).
+constexpr u64 kSysMemProtReadWrite = 0x40000ull; // SYS_MEMORY_PROT_READ_WRITE
+constexpr u64 kSysMemAccessRightAny    = 0xF;    // any accessor permitted
+constexpr u64 kSysMemAccessRightPpuThr = 0x8;    // PPU threads only
+constexpr u32 kSysPageAttrSize         = 32;     // sys_page_attr_t (8+8+4+4 BE)
 
 // Memory-mapper subsystem (slice Z, RPCS3 `sys_mmapper.cpp`): shared memory
 // lives in a synthetic address-space window (RPCS3 `vm::any`) that CellForge
@@ -698,11 +717,14 @@ struct KernelSpu
 	u64 mask[2] = {0, 0};             // interrupt mask per class 0/2
 };
 
-// One live user-memory allocation handed out by sys_memory_allocate.
+// One live user-memory allocation handed out by sys_memory_allocate (or
+// sys_memory_allocate_from_container, which records the charged container id).
 struct KernelMemAlloc
 {
 	u32 addr = 0;
-	u32 size = 0;                     // bytes charged to the default container
+	u32 size = 0;                     // bytes charged to `cid`
+	u32 cid = 0;                      // 0 = default container (sys_memory_allocate)
+	u32 page_align = 0x100000;        // page size reported by get_page_attribute
 };
 
 // One free range in the user-memory heap (sorted ascending, coalesced).
@@ -998,6 +1020,12 @@ private:
 	DispatchResult handle_memory_allocate(ppu::PpuState& s);
 	DispatchResult handle_memory_free(ppu::PpuState& s);
 	DispatchResult handle_memory_get_user_memory_size(ppu::PpuState& s);
+	DispatchResult handle_memory_container_destroy(ppu::PpuState& s);
+	DispatchResult handle_memory_container_get_size(ppu::PpuState& s);
+	DispatchResult handle_memory_container_destroy_parent(ppu::PpuState& s);
+	DispatchResult handle_memory_allocate_from_container(ppu::PpuState& s);
+	DispatchResult handle_memory_get_page_attribute(ppu::PpuState& s);
+	DispatchResult handle_memory_null_noop(ppu::PpuState& s);
 
 	DispatchResult handle_mmapper_allocate_address(ppu::PpuState& s);
 	DispatchResult handle_mmapper_allocate_fixed_address(ppu::PpuState& s);
@@ -1193,8 +1221,8 @@ private:
 	// User-memory heap helpers (slice L):
 	bool budget_take(u64 amount);      // reserve bytes from the default container
 	void budget_refund(u64 amount);    // release bytes back to the default container
-	u32 alloc_mem(u64 size, u32 align); // carve a `size`/`align` block, or 0
-	bool release_mem(u32 addr);        // free the block at `addr`, refund budget
+	u32 alloc_mem(u64 size, u32 align, u32 cid = 0); // carve a block charged to `cid`, or 0
+	bool release_mem(u32 addr);        // free the block at `addr`, refund its container
 	void reset_memory();               // reset heap/budget state (ctor + run)
 
 	// File subsystem helpers (slice N):
