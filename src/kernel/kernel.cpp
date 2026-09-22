@@ -388,9 +388,24 @@ const SyscallEntry kSyscallTable[] = {
 	{312, "sys_vm_get_statistics",   2, true, "reads vm statistics (addr, stat*)"},
 	{313, "sys_vm_memory_map_different", 6, true, "maps the same physical backing at a different address"},
 	{324, "sys_memory_container_create", 2, true, "creates a user memory container"},
+	{326, "sys_mmapper_allocate_fixed_address", 0, true, "reserves the fixed mapper window (0xB0000000)"},
+	{327, "sys_mmapper_enable_page_fault_notification", 2, true, "arms a page-fault event port on an area (start, queue)"},
+	{328, "sys_mmapper_allocate_shared_memory_from_container_ext", 7, true, "creates shared memory charged to a container (shared raw basis)"},
+	{329, "sys_mmapper_free_shared_memory", 1, true, "releases a shared-memory object (EBUSY while mapped)"},
+	{330, "sys_mmapper_allocate_address", 4, true, "reserves an aligned range of the mapper window"},
+	{331, "sys_mmapper_free_address", 1, true, "releases a reserved mapper range (EBUSY while mapped)"},
+	{332, "sys_mmapper_allocate_shared_memory", 4, true, "creates shared memory charged to the default container"},
+	{333, "sys_mmapper_set_shared_memory_flag", 0, true, "null_func: returns OK, no-op"},
+	{334, "sys_mmapper_map_shared_memory", 3, true, "maps shared memory at a fixed address in an area"},
+	{335, "sys_mmapper_unmap_shared_memory", 2, true, "unmaps shared memory (returns its id)"},
+	{336, "sys_mmapper_change_address_access_right", 2, true, "returns OK, no-op (as in RPCS3)"},
+	{337, "sys_mmapper_search_and_map", 4, true, "maps shared memory into the first aligned free slot"},
+	{338, "sys_mmapper_get_shared_memory_attribute", 0, true, "null_func: returns OK, no-op"},
+	{339, "sys_mmapper_allocate_shared_memory_ext", 6, true, "creates shared memory from raw local entries"},
 	{348, "sys_memory_allocate", 3, true, "allocates user memory"},
 	{349, "sys_memory_free", 1, true, "frees user memory"},
 	{352, "sys_memory_get_user_memory_size", 1, true, "queries user memory totals"},
+	{362, "sys_mmapper_allocate_shared_memory_from_container", 5, true, "creates shared memory charged to a named container"},
 	{398, "sys_console_write", 2, true, "writes a diagnostic message to the console"},
 	{402, "sys_tty_read", 4, true, "reads from the TTY (no input available)"},
 	{403, "sys_tty_write", 4, true, "writes to the TTY (host stderr)"},
@@ -486,6 +501,7 @@ PpuKernel::PpuKernel()
 	  console_(&std::cerr)
 {
 	reset_memory();
+	reset_mmapper();
 	reset_fs();
 	reset_prx();
 }
@@ -497,6 +513,14 @@ void PpuKernel::reset_memory()
 	mem_free_.push_back(KernelMemRange{kUserAllocStart, kUserAllocEnd - kUserAllocStart});
 	mem_containers_.clear();
 	mem_default_used_ = kPrimaryStackSize; // primary stack reservation (RPCS3 take())
+}
+
+void PpuKernel::reset_mmapper()
+{
+	mmap_areas_.clear();
+	mmap_shms_.clear();
+	mmap_pf_.clear();
+	next_mmap_shm_id_ = kMmapShmIdBase;
 }
 
 const SyscallEntry* PpuKernel::lookup(u32 id) const
@@ -555,6 +579,21 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysMemoryAllocate:          return {true, handle_memory_allocate(state)};
 	case kSysMemoryFree:              return {true, handle_memory_free(state)};
 	case kSysMemoryGetUserMemorySize: return {true, handle_memory_get_user_memory_size(state)};
+	case kSysMmapperAllocateAddress:  return {true, handle_mmapper_allocate_address(state)};
+	case kSysMmapperAllocateFixedAddress: return {true, handle_mmapper_allocate_fixed_address(state)};
+	case kSysMmapperFreeAddress:      return {true, handle_mmapper_free_address(state)};
+	case kSysMmapperAllocateSharedMemory: return {true, handle_mmapper_allocate_shared_memory(state)};
+	case kSysMmapperAllocateSharedMemoryExt: return {true, handle_mmapper_allocate_shared_memory_ext(state)};
+	case kSysMmapperAllocateSharedMemoryFromContainer: return {true, handle_mmapper_allocate_shared_memory_from_container(state)};
+	case kSysMmapperAllocateSharedMemoryFromContainerExt: return {true, handle_mmapper_allocate_shared_memory_from_container_ext(state)};
+	case kSysMmapperFreeSharedMemory: return {true, handle_mmapper_free_shared_memory(state)};
+	case kSysMmapperMapSharedMemory:  return {true, handle_mmapper_map_shared_memory(state)};
+	case kSysMmapperUnmapSharedMemory: return {true, handle_mmapper_unmap_shared_memory(state)};
+	case kSysMmapperSearchAndMap:     return {true, handle_mmapper_search_and_map(state)};
+	case kSysMmapperSetSharedMemoryFlag: return {true, handle_mmapper_set_shared_memory_flag(state)};
+	case kSysMmapperGetSharedMemoryAttribute: return {true, handle_mmapper_get_shared_memory_attribute(state)};
+	case kSysMmapperChangeAddressAccessRight: return {true, handle_mmapper_change_address_access_right(state)};
+	case kSysMmapperEnablePageFaultNotification: return {true, handle_mmapper_enable_page_fault_notification(state)};
 	case kSysPrxGetModuleIdByAddress: return {true, handle_prx_get_module_id_by_address(state)};
 	case kSysPrxLoadModuleByFd:       return {true, handle_prx_load_module_by_fd(state)};
 	case kSysPrxLoadModuleOnMemcontainerByFd: return {true, handle_prx_load_module_on_memcontainer_by_fd(state)};
@@ -776,6 +815,44 @@ s32 PpuKernel::find_event_port(u32 id) const
 	for (std::size_t i = 0; i < event_ports_.size(); i++)
 	{
 		if (event_ports_[i].alive && event_ports_[i].id == id)
+		{
+			return static_cast<s32>(i);
+		}
+	}
+	return -1;
+}
+
+s32 PpuKernel::find_mmap_area(u32 addr) const
+{
+	for (std::size_t i = 0; i < mmap_areas_.size(); i++)
+	{
+		if (mmap_areas_[i].alive && mmap_areas_[i].addr == addr)
+		{
+			return static_cast<s32>(i);
+		}
+	}
+	return -1;
+}
+
+s32 PpuKernel::find_mmap_area_cover(u32 addr) const
+{
+	for (std::size_t i = 0; i < mmap_areas_.size(); i++)
+	{
+		const KernelMmapArea& a = mmap_areas_[i];
+		if (a.alive && addr >= a.addr &&
+		    addr < static_cast<u64>(a.addr) + a.size)
+		{
+			return static_cast<s32>(i);
+		}
+	}
+	return -1;
+}
+
+s32 PpuKernel::find_mmap_shm(u32 id) const
+{
+	for (std::size_t i = 0; i < mmap_shms_.size(); i++)
+	{
+		if (mmap_shms_[i].alive && mmap_shms_[i].id == id)
 		{
 			return static_cast<s32>(i);
 		}
@@ -3247,6 +3324,44 @@ void PpuKernel::budget_refund(u64 amount)
 	mem_default_used_ -= amount;
 }
 
+bool PpuKernel::mmap_shm_charge(u32 ct, u64 amount)
+{
+	if (ct == 0)
+	{
+		return budget_take(amount);
+	}
+	for (KernelMemContainer& c : mem_containers_)
+	{
+		if (c.id == ct)
+		{
+			if (static_cast<u64>(c.used) + amount > c.size)
+			{
+				return false;
+			}
+			c.used += amount;
+			return true;
+		}
+	}
+	return false; // unknown container id
+}
+
+void PpuKernel::mmap_shm_refund(u32 ct, u64 amount)
+{
+	if (ct == 0)
+	{
+		budget_refund(amount);
+		return;
+	}
+	for (KernelMemContainer& c : mem_containers_)
+	{
+		if (c.id == ct)
+		{
+			c.used -= amount;
+			return;
+		}
+	}
+}
+
 u32 PpuKernel::alloc_mem(u64 size, u32 align)
 {
 	// First-fit over the sorted (coalesced) free-range list: carve the first
@@ -4207,6 +4322,734 @@ DispatchResult PpuKernel::handle_memory_get_user_memory_size(ppu::PpuState& s)
 	const u64 avail = kDefaultUserMemorySize - mem_default_used_;
 	write_be_u32(s, info_ptr, static_cast<u32>(total));
 	write_be_u32(s, info_ptr + 4, static_cast<u32>(avail));
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+// ---- Slice Z: memory mapper (RPCS3 sys_mmapper.cpp) ----
+//
+// The mapper doles out areas of a synthetic 2.5 GiB window
+// [0x20000000, 0xC0000000) (RPCS3 `vm::any`) that CellForge has no real pages
+// for, so areas and the shared-memory blocks mapped into them are pure
+// bookkeeping; a mapped address cannot be dereferenced. Shared-memory objects
+// are charged to a container (0x08000000 + n, RPCS3 `lv2_memory::id_base`)
+// like RPCS3's on_id_create/on_id_destroy, and free_address of a still-mapped
+// area fails EBUSY (RPCS3 `vm::unmap(must_be_empty=true)`).
+
+// Resolves SYS_MEMORY_GRANULARITY_*/SYS_MEMORY_PAGE_SIZE_* flags to a size
+// alignment; both flag sets share the 0xf00 mask (0x200 = 64K, 0x400 = 1M),
+// and "0" means the 1 MiB default. 0 result = invalid flags (EINVAL).
+static u32 mmapper_granularity_to_align(u64 flags)
+{
+	switch (flags & kSysMemGranularityMask)
+	{
+	case 0:
+	case kSysMemPageSize1M:
+		return 0x100000;
+	case kSysMemPageSize64K:
+		return 0x10000;
+	default:
+		return 0;
+	}
+}
+
+// Shared-memory size/granularity validation. Returns the alignment on success
+// with *err = CELL_OK; on failure returns 0 with *err set (EALIGN / EINVAL).
+static u32 mmapper_shm_align(u64 size, u64 flags, u32& err)
+{
+	const u32 align = mmapper_granularity_to_align(flags);
+	if (align == 0)
+	{
+		err = kCellEinval;
+		return 0;
+	}
+	if (size % align != 0)
+	{
+		err = kCellEalign;
+		return 0;
+	}
+	err = kCellOk;
+	return align;
+}
+
+// Validates a raw-entry array for the `_ext` shared-memory variants (RPCS3
+// mmapper_unk_entry_struct0: four u32s then a u64 type at 0x10, so 0x18/entry).
+// Returns CELL_OK, or the Cell error (CELL_EFault / CELL_EINVAL / CELL_EPERM).
+// Type 5 requires a debug-or-root process, which the reference model never is,
+// so a type-5 entry is always CELL_EPERM (RPCS3 filters it the same way).
+static u32 mmapper_entries_check(ppu::PpuState& s, u32 entries, s32 count)
+{
+	if (count <= 0 || count > 0x10)
+	{
+		return kCellEinval;
+	}
+	if (entries == 0 || !s.mem.valid(entries, static_cast<u32>(count) * 0x18u))
+	{
+		return kCellEfault;
+	}
+	bool perm = false;
+	for (s32 i = 0; i < count; i++)
+	{
+		const u64 type = read_be_u64(s, entries + static_cast<u32>(i) * 0x18u + 0x10u);
+		switch (type)
+		{
+		case 0:
+		case 1:
+		case 3:
+			break;
+		case 5:
+			perm = true;
+			break;
+		default:
+			return kCellEperm;
+		}
+	}
+	return perm ? kCellEperm : kCellOk;
+}
+
+// Finds the lowest guest address in the mapper window that can host a
+// contiguous `size`-byte area aligned to `alignment` without overlapping a
+// live area; 0 when the window is exhausted (RPCS3 vm::find_map first-fit).
+static u32 mmapper_find_free_area(const std::vector<KernelMmapArea>& areas,
+                                  u64 size, u32 alignment)
+{
+	u64 base = kMmapperAnyStart;
+	while (base < kMmapperAnyEnd)
+	{
+		const u64 aligned = (base + alignment - 1u) & ~(static_cast<u64>(alignment) - 1u);
+		if (aligned + size > kMmapperAnyEnd)
+		{
+			return 0;
+		}
+		bool overlaps = false;
+		for (const KernelMmapArea& a : areas)
+		{
+			if (!a.alive)
+			{
+				continue;
+			}
+			if (aligned < static_cast<u64>(a.addr) + a.size &&
+			    aligned + size > static_cast<u64>(a.addr))
+			{
+				base = static_cast<u64>(a.addr) + a.size; // jump past the collision
+				overlaps = true;
+				break;
+			}
+		}
+		if (!overlaps)
+		{
+			return static_cast<u32>(aligned);
+		}
+	}
+	return 0;
+}
+
+DispatchResult PpuKernel::handle_mmapper_allocate_address(ppu::PpuState& s)
+{
+	// sys_mmapper_allocate_address(u64 size, u64 flags, u64 alignment,
+	//                              vm::ptr<u32> alloc_addr): reserves an
+	// alignment-aligned range of the mapper window. Size must be a 32 MiB
+	// multiple, alignment must be 0x10000000..0x80000000 (0 = psl1ght default,
+	// RPCS3 line 148 workaround). Out-param, then first-fit placement, then
+	// the area (RPCS3 allocates the area before writing the out-param, but a
+	// bad pointer just faults: EFault preferred for the reference model).
+	const u64 size = s.gpr[3];
+	const u64 flags = s.gpr[4];
+	u64 alignment = s.gpr[5];
+	const u32 addr_ptr = static_cast<u32>(s.gpr[6]);
+
+	if (size == 0 || size % 0x10000000u != 0)
+	{
+		s.gpr[3] = kCellEalign;
+		return DispatchResult::Continue;
+	}
+	if (size > 0xffffffffull)
+	{
+		s.gpr[3] = kCellEnomem;
+		return DispatchResult::Continue;
+	}
+	if (alignment == 0)
+	{
+		alignment = 0x10000000u;
+	}
+	if (alignment != 0x10000000u && alignment != 0x20000000u &&
+	    alignment != 0x40000000u && alignment != 0x80000000u)
+	{
+		s.gpr[3] = kCellEalign;
+		return DispatchResult::Continue;
+	}
+	const u32 page_flags = static_cast<u32>(flags & kSysMemPageSizeMask);
+	if (addr_ptr == 0 || !s.mem.valid(addr_ptr, 4))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	const u32 addr = mmapper_find_free_area(mmap_areas_, size, static_cast<u32>(alignment));
+	if (addr == 0)
+	{
+		s.gpr[3] = kCellEnomem;
+		return DispatchResult::Continue;
+	}
+	write_be_u32(s, addr_ptr, addr);
+	mmap_areas_.push_back(KernelMmapArea{addr, static_cast<u32>(size), page_flags, true, {}});
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_mmapper_allocate_fixed_address(ppu::PpuState& s)
+{
+	// sys_mmapper_allocate_fixed_address(): maps the fixed 256 MiB window
+	// [0xB0000000, 0xC0000000) once; overlapping an existing area is EEXIST
+	// (RPCS3 vm::map returns false).
+	for (const KernelMmapArea& a : mmap_areas_)
+	{
+		if (a.alive && a.addr < kMmapperFixedAddr + kMmapperFixedSize &&
+		    static_cast<u64>(a.addr) + a.size > kMmapperFixedAddr)
+		{
+			s.gpr[3] = kCellEexist;
+			return DispatchResult::Continue;
+		}
+	}
+	mmap_areas_.push_back(KernelMmapArea{kMmapperFixedAddr, kMmapperFixedSize,
+	                                     static_cast<u32>(kSysMemPageSize1M), true, {}});
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+namespace mmapper_detail
+{
+// Index of the block mapped exactly at `addr` in area `a`, or -1.
+inline s32 block_at(const KernelMmapArea& a, u32 addr)
+{
+	for (std::size_t i = 0; i < a.blocks.size(); i++)
+	{
+		if (a.blocks[i].at == addr)
+		{
+			return static_cast<s32>(i);
+		}
+	}
+	return -1;
+}
+} // namespace mmapper_detail
+
+DispatchResult PpuKernel::handle_mmapper_free_address(ppu::PpuState& s)
+{
+	// sys_mmapper_free_address(u32 addr): releases an area by base address.
+	// EINVAL outside the window or for a non-base address; EBUSY while the
+	// area still holds mapped shared memory (RPCS3 vm::unmap must_be_empty);
+	// a page-fault notification on the area is disconnected here (RPCS3 line
+	// 552-570).
+	const u32 addr = static_cast<u32>(s.gpr[3]);
+	const s32 ai = find_mmap_area(addr);
+	if (ai < 0)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	KernelMmapArea& area = mmap_areas_[static_cast<std::size_t>(ai)];
+	if (!area.blocks.empty())
+	{
+		s.gpr[3] = kCellEbusy;
+		return DispatchResult::Continue;
+	}
+	for (std::size_t i = 0; i < mmap_pf_.size(); i++)
+	{
+		if (mmap_pf_[i].start_addr == addr)
+		{
+			const u32 port_id = mmap_pf_[i].port_id;
+			mmap_pf_.erase(mmap_pf_.begin() + static_cast<std::ptrdiff_t>(i));
+			for (KernelEventPort& p : event_ports_)
+			{
+				if (p.alive && p.id == port_id)
+				{
+					p.queue_id = 0; // disconnect, then destroy
+					p.alive = false;
+				}
+			}
+			break;
+		}
+	}
+	area.alive = false;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_mmapper_allocate_shared_memory(ppu::PpuState& s)
+{
+	// sys_mmapper_allocate_shared_memory(u64 ipc_key, u64 size, u64 flags,
+	//                                    vm::ptr<u32> mem_id): creates shared
+	// memory charged to the default container. ipc_key == SYS_MMAPPER_NO_SHM_KEY
+	// means not process-shared (key cleared). A dedicated ipc_key is never
+	// deduplicated across calls (single-process divergence from RPCS3 idm).
+	const u64 ipc_key = s.gpr[3];
+	const u64 size = s.gpr[4];
+	const u64 flags = s.gpr[5];
+	const u32 mem_ptr = static_cast<u32>(s.gpr[6]);
+
+	if (size == 0)
+	{
+		s.gpr[3] = kCellEalign;
+		return DispatchResult::Continue;
+	}
+	if (mem_ptr == 0 || !s.mem.valid(mem_ptr, 4))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	u32 err = kCellOk;
+	const u32 align = mmapper_shm_align(size, flags, err);
+	if (err != kCellOk)
+	{
+		s.gpr[3] = err;
+		return DispatchResult::Continue;
+	}
+	if (!mmap_shm_charge(0, size))
+	{
+		s.gpr[3] = kCellEnomem;
+		return DispatchResult::Continue;
+	}
+	const bool pshared = ipc_key != kMmapperNoShmKey;
+	KernelMmapShm m;
+	m.alive = true;
+	m.id = next_mmap_shm_id_++;
+	m.size = static_cast<u32>(size);
+	m.align = align;
+	m.flags = flags;
+	m.key = pshared ? ipc_key : 0;
+	m.pshared = pshared;
+	m.ct = 0;
+	write_be_u32(s, mem_ptr, m.id);
+	mmap_shms_.push_back(m);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_mmapper_allocate_shared_memory_from_container(ppu::PpuState& s)
+{
+	// sys_mmapper_allocate_shared_memory_from_container(u64 ipc_key, u64 size,
+	//     u32 cid, u64 flags, vm::ptr<u32> mem_id): charged to a named
+	// container; unknown cid is ESRCH (RPCS3 lv2_memory_container look-up).
+	const u64 ipc_key = s.gpr[3];
+	const u64 size = s.gpr[4];
+	const u32 cid = static_cast<u32>(s.gpr[5]);
+	const u64 flags = s.gpr[6];
+	const u32 mem_ptr = static_cast<u32>(s.gpr[7]);
+
+	if (size == 0)
+	{
+		s.gpr[3] = kCellEalign;
+		return DispatchResult::Continue;
+	}
+	if (mem_ptr == 0 || !s.mem.valid(mem_ptr, 4))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	u32 err = kCellOk;
+	const u32 align = mmapper_shm_align(size, flags, err);
+	if (err != kCellOk)
+	{
+		s.gpr[3] = err;
+		return DispatchResult::Continue;
+	}
+	bool found = false;
+	for (const KernelMemContainer& c : mem_containers_)
+	{
+		if (c.id == cid)
+		{
+			found = true;
+			break;
+		}
+	}
+	if (!found)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	if (!mmap_shm_charge(cid, size))
+	{
+		s.gpr[3] = kCellEnomem;
+		return DispatchResult::Continue;
+	}
+	const bool pshared = ipc_key != kMmapperNoShmKey;
+	KernelMmapShm m;
+	m.alive = true;
+	m.id = next_mmap_shm_id_++;
+	m.size = static_cast<u32>(size);
+	m.align = align;
+	m.flags = flags;
+	m.key = pshared ? ipc_key : 0;
+	m.pshared = pshared;
+	m.ct = cid;
+	write_be_u32(s, mem_ptr, m.id);
+	mmap_shms_.push_back(m);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_mmapper_allocate_shared_memory_ext(ppu::PpuState& s)
+{
+	// sys_mmapper_allocate_shared_memory_ext(u64 ipc_key, u64 size, u32 flags,
+	//     vm::ptr<mmapper_unk_entry_struct0> entries, s32 entry_count,
+	//     vm::ptr<u32> mem_id): always process-shared; flag bits outside the
+	//     granularity mask are EINVAL.
+	const u64 ipc_key = s.gpr[3];
+	const u64 size = s.gpr[4];
+	const u64 flags = s.gpr[5];
+	const u32 entries = static_cast<u32>(s.gpr[6]);
+	const s32 count = static_cast<s32>(s.gpr[7]);
+	const u32 mem_ptr = static_cast<u32>(s.gpr[8]);
+
+	if (size == 0)
+	{
+		s.gpr[3] = kCellEalign;
+		return DispatchResult::Continue;
+	}
+	if (flags & ~kSysMemGranularityMask)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	if (mem_ptr == 0 || !s.mem.valid(mem_ptr, 4))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	const u32 entry_err = mmapper_entries_check(s, entries, count);
+	if (entry_err != kCellOk)
+	{
+		s.gpr[3] = entry_err;
+		return DispatchResult::Continue;
+	}
+	u32 err = kCellOk;
+	const u32 align = mmapper_shm_align(size, flags, err);
+	if (err != kCellOk)
+	{
+		s.gpr[3] = err;
+		return DispatchResult::Continue;
+	}
+	if (!mmap_shm_charge(0, size))
+	{
+		s.gpr[3] = kCellEnomem;
+		return DispatchResult::Continue;
+	}
+	KernelMmapShm m;
+	m.alive = true;
+	m.id = next_mmap_shm_id_++;
+	m.size = static_cast<u32>(size);
+	m.align = align;
+	m.flags = flags;
+	m.key = ipc_key;
+	m.pshared = true;
+	m.ct = 0;
+	write_be_u32(s, mem_ptr, m.id);
+	mmap_shms_.push_back(m);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_mmapper_allocate_shared_memory_from_container_ext(ppu::PpuState& s)
+{
+	// sys_mmapper_allocate_shared_memory_from_container_ext(u64 ipc_key,
+	//     u64 size, u64 flags, u32 cid,
+	//     vm::ptr<mmapper_unk_entry_struct0> entries, s32 entry_count,
+	//     vm::ptr<u32> mem_id): like the non-ext from_container variant but
+	//     always process-shared, with entry validation. Uses the page-size
+	//     flag mask (RPCS3 line 409-439).
+	const u64 ipc_key = s.gpr[3];
+	const u64 size = s.gpr[4];
+	const u64 flags = s.gpr[5];
+	const u32 cid = static_cast<u32>(s.gpr[6]);
+	const u32 entries = static_cast<u32>(s.gpr[7]);
+	const s32 count = static_cast<s32>(s.gpr[8]);
+	const u32 mem_ptr = static_cast<u32>(s.gpr[9]);
+
+	if (size == 0)
+	{
+		s.gpr[3] = kCellEalign;
+		return DispatchResult::Continue;
+	}
+	if (flags & ~kSysMemPageSizeMask)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	if (mem_ptr == 0 || !s.mem.valid(mem_ptr, 4))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	const u32 entry_err = mmapper_entries_check(s, entries, count);
+	if (entry_err != kCellOk)
+	{
+		s.gpr[3] = entry_err;
+		return DispatchResult::Continue;
+	}
+	u32 err = kCellOk;
+	const u32 align = mmapper_shm_align(size, flags, err);
+	if (err != kCellOk)
+	{
+		s.gpr[3] = err;
+		return DispatchResult::Continue;
+	}
+	bool found = false;
+	for (const KernelMemContainer& c : mem_containers_)
+	{
+		if (c.id == cid)
+		{
+			found = true;
+			break;
+		}
+	}
+	if (!found)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	if (!mmap_shm_charge(cid, size))
+	{
+		s.gpr[3] = kCellEnomem;
+		return DispatchResult::Continue;
+	}
+	KernelMmapShm m;
+	m.alive = true;
+	m.id = next_mmap_shm_id_++;
+	m.size = static_cast<u32>(size);
+	m.align = align;
+	m.flags = flags;
+	m.key = ipc_key;
+	m.pshared = true;
+	m.ct = cid;
+	write_be_u32(s, mem_ptr, m.id);
+	mmap_shms_.push_back(m);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_mmapper_free_shared_memory(ppu::PpuState& s)
+{
+	// sys_mmapper_free_shared_memory(u32 mem_id): refunds the object's bytes to
+	// its container, EBUSY while any mapping exists, ESRCH for a bad id.
+	const u32 mem_id = static_cast<u32>(s.gpr[3]);
+	const s32 mi = find_mmap_shm(mem_id);
+	if (mi < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelMmapShm& m = mmap_shms_[static_cast<std::size_t>(mi)];
+	if (m.counter != 0)
+	{
+		s.gpr[3] = kCellEbusy;
+		return DispatchResult::Continue;
+	}
+	mmap_shm_refund(m.ct, m.size);
+	m.alive = false;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_mmapper_map_shared_memory(ppu::PpuState& s)
+{
+	// sys_mmapper_map_shared_memory(u32 addr, u32 mem_id, u64 flags): maps a
+	// shared-memory object at a fixed address inside any area (flags unused).
+	// The object's alignment must cover the area's page size and the address
+	// must be page-aligned; falloc is EBUSY on overlap or out-of-bounds.
+	const u32 addr = static_cast<u32>(s.gpr[3]);
+	const u32 mem_id = static_cast<u32>(s.gpr[4]);
+	const s32 ai = find_mmap_area_cover(addr);
+	if (ai < 0 || addr < kMmapperAnyStart || addr >= kMmapperAnyEnd)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	const s32 mi = find_mmap_shm(mem_id);
+	if (mi < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelMmapArea& area = mmap_areas_[static_cast<std::size_t>(ai)];
+	KernelMmapShm& m = mmap_shms_[static_cast<std::size_t>(mi)];
+	const u32 page_alignment = area.page_flags == kSysMemPageSize64K ? 0x10000u : 0x100000u;
+	if (m.align < page_alignment)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	if (addr % page_alignment != 0)
+	{
+		s.gpr[3] = kCellEalign;
+		return DispatchResult::Continue;
+	}
+	if (static_cast<u64>(addr) + m.size > static_cast<u64>(area.addr) + area.size ||
+	    mmapper_detail::block_at(area, addr) >= 0)
+	{
+		s.gpr[3] = kCellEbusy;
+		return DispatchResult::Continue;
+	}
+	area.blocks.push_back(KernelMmapBlock{addr, m.size, m.id});
+	m.counter++;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_mmapper_unmap_shared_memory(ppu::PpuState& s)
+{
+	// sys_mmapper_unmap_shared_memory(u32 addr, vm::ptr<u32> mem_id): removes
+	// the mapping at `addr` and returns the shared-memory id it referenced.
+	const u32 addr = static_cast<u32>(s.gpr[3]);
+	const u32 mem_ptr = static_cast<u32>(s.gpr[4]);
+	const s32 ai = find_mmap_area_cover(addr);
+	if (ai < 0 || addr < kMmapperAnyStart || addr >= kMmapperAnyEnd)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	KernelMmapArea& area = mmap_areas_[static_cast<std::size_t>(ai)];
+	const s32 bi = mmapper_detail::block_at(area, addr);
+	if (bi < 0)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	if (mem_ptr == 0 || !s.mem.valid(mem_ptr, 4))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	const u32 id = area.blocks[static_cast<std::size_t>(bi)].shm;
+	area.blocks.erase(area.blocks.begin() + static_cast<std::ptrdiff_t>(bi));
+	const s32 mi = find_mmap_shm(id);
+	if (mi >= 0)
+	{
+		mmap_shms_[static_cast<std::size_t>(mi)].counter--;
+	}
+	write_be_u32(s, mem_ptr, id);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_mmapper_search_and_map(ppu::PpuState& s)
+{
+	// sys_mmapper_search_and_map(u32 start_addr, u32 mem_id, u64 flags,
+	//     vm::ptr<u32> alloc_addr): start_addr must be an area base; maps the
+	//     object into the first free slot aligned to its own alignment.
+	const u32 start_addr = static_cast<u32>(s.gpr[3]);
+	const u32 mem_id = static_cast<u32>(s.gpr[4]);
+	const u32 addr_ptr = static_cast<u32>(s.gpr[6]);
+	const s32 ai = find_mmap_area(start_addr);
+	if (ai < 0 || start_addr < kMmapperAnyStart || start_addr >= kMmapperAnyEnd)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	const s32 mi = find_mmap_shm(mem_id);
+	if (mi < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelMmapArea& area = mmap_areas_[static_cast<std::size_t>(ai)];
+	KernelMmapShm& m = mmap_shms_[static_cast<std::size_t>(mi)];
+	const u32 page_alignment = area.page_flags == kSysMemPageSize64K ? 0x10000u : 0x100000u;
+	if (m.align < page_alignment)
+	{
+		s.gpr[3] = kCellEalign; // RPCS3 returns EALIGN here (EINVAL for map, line 707)
+		return DispatchResult::Continue;
+	}
+	if (addr_ptr == 0 || !s.mem.valid(addr_ptr, 4))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	// First slot at/after the area base aligned to the object, overlapping no
+	// existing block (RPCS3 area->alloc first-fit).
+	u64 cand = (static_cast<u64>(area.addr) + m.align - 1u) &
+	           ~(static_cast<u64>(m.align) - 1u);
+	while (cand + m.size <= static_cast<u64>(area.addr) + area.size)
+	{
+		bool overlaps = false;
+		for (const KernelMmapBlock& b : area.blocks)
+		{
+			if (cand < static_cast<u64>(b.at) + b.size && cand + m.size > b.at)
+			{
+				overlaps = true;
+				cand = static_cast<u64>(b.at) + b.size;
+				cand = (cand + m.align - 1u) & ~(static_cast<u64>(m.align) - 1u);
+				break;
+			}
+		}
+		if (!overlaps)
+		{
+			area.blocks.push_back(KernelMmapBlock{static_cast<u32>(cand), m.size, m.id});
+			m.counter++;
+			write_be_u32(s, addr_ptr, static_cast<u32>(cand));
+			s.gpr[3] = kCellOk;
+			return DispatchResult::Continue;
+		}
+	}
+	s.gpr[3] = kCellEnomem;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_mmapper_set_shared_memory_flag(ppu::PpuState& s)
+{
+	s.gpr[3] = kCellOk; // RPCS3 null_func
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_mmapper_get_shared_memory_attribute(ppu::PpuState& s)
+{
+	s.gpr[3] = kCellOk; // RPCS3 null_func
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_mmapper_change_address_access_right(ppu::PpuState& s)
+{
+	s.gpr[3] = kCellOk; // RPCS3 sys_mapper.cpp line 500-507
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_mmapper_enable_page_fault_notification(ppu::PpuState& s)
+{
+	// sys_mmapper_enable_page_fault_notification(u32 start_addr, u32
+	//     event_queue_id): wires a dedicated local event port (key
+	//     SYS_MEMORY_PAGE_FAULT_EVENT_KEY) for the area base to the queue.
+	//     Duplicate registrations are EBUSY (the freshly created port is torn
+	//     down, mirroring RPCS3), and free_address releases the entry/port.
+	const u32 start_addr = static_cast<u32>(s.gpr[3]);
+	const u32 queue_id = static_cast<u32>(s.gpr[4]);
+	const s32 ai = find_mmap_area(start_addr);
+	if (ai < 0 || start_addr < kMmapperAnyStart || start_addr >= kMmapperAnyEnd)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	const s32 qi = find_event_queue(queue_id);
+	if (qi < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelEventPort p;
+	p.alive = true;
+	p.id = next_sync_id_++;
+	p.type = kEventPortLocal;
+	p.name = kPageFaultEventKey;
+	p.queue_id = event_queues_[static_cast<std::size_t>(qi)].id;
+	for (const KernelMmapPf& e : mmap_pf_)
+	{
+		if (e.start_addr == start_addr)
+		{
+			p.alive = false; // duplicate: RPCS3 disconnects + destroys the port
+			s.gpr[3] = kCellEbusy;
+			return DispatchResult::Continue;
+		}
+	}
+	const u32 port_id = p.id;
+	mmap_pf_.push_back(KernelMmapPf{start_addr, queue_id, port_id});
+	event_ports_.push_back(std::move(p));
 	s.gpr[3] = kCellOk;
 	return DispatchResult::Continue;
 }
@@ -6233,6 +7076,7 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 	spu_initialized_ = false;
 	spu_max_raw_ = 0;
 	reset_memory();
+	reset_mmapper();
 	reset_fs();
 	reset_prx();
 	next_sync_id_ = 1;
@@ -6572,6 +7416,52 @@ const KernelMemContainer& PpuKernel::mem_container_at(std::size_t i) const
 u64 PpuKernel::mem_default_used() const
 {
 	return mem_default_used_;
+}
+
+std::size_t PpuKernel::mmap_area_count() const
+{
+	std::size_t n = 0;
+	for (const KernelMmapArea& a : mmap_areas_)
+	{
+		if (a.alive)
+		{
+			n++;
+		}
+	}
+	return n;
+}
+
+const KernelMmapArea& PpuKernel::mmap_area_at(std::size_t i) const
+{
+	return mmap_areas_.at(i);
+}
+
+std::size_t PpuKernel::mmap_shm_count() const
+{
+	std::size_t n = 0;
+	for (const KernelMmapShm& m : mmap_shms_)
+	{
+		if (m.alive)
+		{
+			n++;
+		}
+	}
+	return n;
+}
+
+const KernelMmapShm& PpuKernel::mmap_shm_at(std::size_t i) const
+{
+	return mmap_shms_.at(i);
+}
+
+std::size_t PpuKernel::mmap_pf_count() const
+{
+	return mmap_pf_.size();
+}
+
+const KernelMmapPf& PpuKernel::mmap_pf_at(std::size_t i) const
+{
+	return mmap_pf_.at(i);
 }
 
 std::size_t PpuKernel::fs_file_count() const

@@ -140,10 +140,25 @@ enum SyscallId : u32
 	kSysVmTest                    = 311,
 	kSysVmGetStatistics           = 312,
 	kSysVmMemoryMapDifferent      = 313,
-	kSysMemoryContainerCreate     = 324,
-	kSysMemoryAllocate            = 348,
-	kSysMemoryFree                = 349,
-	kSysMemoryGetUserMemorySize   = 352,
+kSysMemoryContainerCreate        = 324,
+	kSysMmapperAllocateFixedAddress = 326,
+	kSysMmapperEnablePageFaultNotification = 327,
+	kSysMmapperAllocateSharedMemoryFromContainerExt = 328,
+	kSysMmapperFreeSharedMemory     = 329,
+	kSysMmapperAllocateAddress      = 330,
+	kSysMmapperFreeAddress          = 331,
+	kSysMmapperAllocateSharedMemory = 332,
+	kSysMmapperSetSharedMemoryFlag  = 333,
+	kSysMmapperMapSharedMemory      = 334,
+	kSysMmapperUnmapSharedMemory    = 335,
+	kSysMmapperChangeAddressAccessRight = 336,
+	kSysMmapperSearchAndMap         = 337,
+	kSysMmapperGetSharedMemoryAttribute = 338,
+	kSysMmapperAllocateSharedMemoryExt = 339,
+	kSysMemoryAllocate              = 348,
+	kSysMemoryFree                  = 349,
+	kSysMemoryGetUserMemorySize     = 352,
+	kSysMmapperAllocateSharedMemoryFromContainer = 362,
 	kSysPrxGetModuleIdByAddress   = 461,
 	kSysPrxLoadModuleByFd         = 463,
 	kSysPrxLoadModuleOnMemcontainerByFd = 464,
@@ -312,6 +327,20 @@ constexpr u64 kSysMemPageSize64K   = 0x200ull;    // sys_memory_allocate flags
 constexpr u64 kSysMemPageSize1M    = 0x400ull;
 constexpr u32 kUserAllocStart      = 0x00200000u; // first allocatable address
 constexpr u32 kUserAllocEnd        = kStackRegionStart; // heap ceiling
+
+// Memory-mapper subsystem (slice Z, RPCS3 `sys_mmapper.cpp`): shared memory
+// lives in a synthetic address-space window (RPCS3 `vm::any`) that CellForge
+// has no real pages for, so areas and blocks are pure bookkeeping (like the
+// sys_vm window). Shared-memory objects are charged to a container.
+constexpr u32 kMmapperAnyStart     = 0x20000000u; // start of the mapper window
+constexpr u32 kMmapperAnyEnd       = 0xC0000000u; // end (exclusive) of the window
+constexpr u32 kMmapperFixedAddr    = 0xB0000000u; // allocate_fixed_address base
+constexpr u32 kMmapperFixedSize    = 0x10000000u; // fixed-address window length
+constexpr u64 kMmapperNoShmKey     = 0xffff000000000000ull; // free-address flag
+constexpr u64 kPageFaultEventKey   = 0xfffe000000000000ull; // notification port key
+constexpr u32 kMmapShmIdBase       = 0x08000000u; // RPCS3 lv2_memory::id_base
+constexpr u64 kSysMemPageSizeMask     = 0xf00ull; // SYS_MEMORY_PAGE_SIZE_MASK
+constexpr u64 kSysMemGranularityMask  = 0xf00ull; // SYS_MEMORY_GRANULARITY_MASK
 
 // File subsystem (slice N, RPCS3 `sys_fs.cpp`/`sys_fs.h`). CELL_FS_O_* are
 // octal flags; the hex below is the exact value. The model keeps files in a
@@ -688,6 +717,55 @@ struct KernelMemContainer
 {
 	u32 id = 0;
 	u32 size = 0;                     // bytes reserved from the default container
+	u64 used = 0;                     // bytes handed out (shared memory slices)
+};
+
+// One shared-memory object (sys_mmapper_allocate_shared_memory{,ext} and the
+// from-container variants, RPCS3 `lv2_memory`). `ct` records the container it
+// was charged against (0 = default container); `counter` counts active
+// mappings so free_shared_memory can fail EBUSY while still mapped.
+struct KernelMmapShm
+{
+	u32 id = 0;                       // kMmapShmIdBase + n (RPCS3 lv2_memory id_base)
+	bool alive = false;
+	u32 size = 0;                     // bytes charged to the container
+	u32 align = 0;                    // mapping granularity (0x10000 / 0x100000)
+	u64 flags = 0;                    // sys_memory page flags (0x200 / 0x400)
+	u64 key = 0;                      // ipc key (0 when !pshared)
+	bool pshared = false;             // SYS_SYNC_NEWLY created / !NO_SHM_KEY
+	u32 ct = 0;                       // charged container id (0 = default)
+	u32 counter = 0;                  // number of live mappings of this shm
+};
+
+// A block of shared memory placed inside an area ("mapped"). Kept as a small
+// per-area table keyed by address so unmap/search can find the owning shm.
+struct KernelMmapBlock
+{
+	u32 at = 0;                       // absolute guest address of the mapping
+	u32 size = 0;                     // mapped length (shm size at map time)
+	u32 shm = 0;                      // back-pointer KernelMmapShm::id
+};
+
+// One reserved range of the mapper window handed out by
+// sys_mmapper_allocate_address (first fit) or allocate_fixed_address (fixed
+// window). `blocks` holds the shared-memory mappings placed inside it.
+struct KernelMmapArea
+{
+	u32 addr = 0;
+	u32 size = 0;
+	u32 page_flags = 0;               // 0x200 (64K) / 0x400 (1M) page size hint
+	bool alive = false;
+	std::vector<KernelMmapBlock> blocks; // sorted ascending by `at`
+};
+
+// One page-fault notification registration (slice Z, RPCS3
+// `sys_event_port` machinery): a dedicated event port (key kPageFaultEventKey)
+// connected to the caller's queue; torn down by free_address.
+struct KernelMmapPf
+{
+	u32 start_addr = 0;               // area base the notification covers
+	u32 queue_id = 0;                 // caller's event queue
+	u32 port_id = 0;                  // local event port created for the pipe
 };
 
 // One in-memory file (slice N). Content is shared by path across opens; the
@@ -856,6 +934,12 @@ public:
 	std::size_t mem_container_count() const;
 	const KernelMemContainer& mem_container_at(std::size_t i) const;
 	u64 mem_default_used() const;  // bytes charged to the default container
+	std::size_t mmap_area_count() const;   // reserved mapper-window areas
+	const KernelMmapArea& mmap_area_at(std::size_t i) const;
+	std::size_t mmap_shm_count() const;    // live shared-memory objects
+	const KernelMmapShm& mmap_shm_at(std::size_t i) const;
+	std::size_t mmap_pf_count() const;     // page-fault notification entries
+	const KernelMmapPf& mmap_pf_at(std::size_t i) const;
 	std::size_t fs_file_count() const;    // distinct in-memory files
 	std::size_t fs_open_fd_count() const; // currently open descriptors
 	std::size_t fs_dir_count() const;     // currently open directory descriptors
@@ -914,6 +998,22 @@ private:
 	DispatchResult handle_memory_allocate(ppu::PpuState& s);
 	DispatchResult handle_memory_free(ppu::PpuState& s);
 	DispatchResult handle_memory_get_user_memory_size(ppu::PpuState& s);
+
+	DispatchResult handle_mmapper_allocate_address(ppu::PpuState& s);
+	DispatchResult handle_mmapper_allocate_fixed_address(ppu::PpuState& s);
+	DispatchResult handle_mmapper_free_address(ppu::PpuState& s);
+	DispatchResult handle_mmapper_allocate_shared_memory(ppu::PpuState& s);
+	DispatchResult handle_mmapper_allocate_shared_memory_ext(ppu::PpuState& s);
+	DispatchResult handle_mmapper_allocate_shared_memory_from_container(ppu::PpuState& s);
+	DispatchResult handle_mmapper_allocate_shared_memory_from_container_ext(ppu::PpuState& s);
+	DispatchResult handle_mmapper_free_shared_memory(ppu::PpuState& s);
+	DispatchResult handle_mmapper_map_shared_memory(ppu::PpuState& s);
+	DispatchResult handle_mmapper_unmap_shared_memory(ppu::PpuState& s);
+	DispatchResult handle_mmapper_search_and_map(ppu::PpuState& s);
+	DispatchResult handle_mmapper_set_shared_memory_flag(ppu::PpuState& s);
+	DispatchResult handle_mmapper_get_shared_memory_attribute(ppu::PpuState& s);
+	DispatchResult handle_mmapper_change_address_access_right(ppu::PpuState& s);
+	DispatchResult handle_mmapper_enable_page_fault_notification(ppu::PpuState& s);
 
 	DispatchResult handle_fs_open(ppu::PpuState& s);
 	DispatchResult handle_fs_read(ppu::PpuState& s);
@@ -1121,6 +1221,16 @@ private:
 	s32 find_fs_dir_entry(std::string_view path) const;
 	bool fs_dir_has_children(std::string_view path) const;
 
+	// Mapper helpers (slice Z). `find_mmap_area` matches an area base exactly
+	// (free_address / search_and_map / enable_page_fault_notification);
+	// `find_mmap_area_cover` finds the area containing `addr` (map/unmap).
+	s32 find_mmap_area(u32 addr) const;
+	s32 find_mmap_area_cover(u32 addr) const;
+	s32 find_mmap_shm(u32 id) const;
+	void reset_mmapper();                // clears areas/shms/pf entries
+	bool mmap_shm_charge(u32 ct, u64 amount); // shared-memory container take (0 = default)
+	void mmap_shm_refund(u32 ct, u64 amount); // shared-memory container free
+
 	// Directory helpers (slice O): collect the direct children of `path`
 	// (including "." and "..") from the flat file table, sorted by name.
 	void collect_fs_dir_entries(std::string_view path,
@@ -1161,6 +1271,10 @@ private:
 	std::vector<KernelMemContainer> mem_containers_; // user memory containers
 	u64 mem_default_used_ = 0;            // bytes charged to the default container
 	u32 vm_next_ea_ = 0x10000000;         // next free sys_vm mapping base address
+	std::vector<KernelMmapArea> mmap_areas_;  // reserved mapper-window areas
+	std::vector<KernelMmapShm> mmap_shms_;    // shared-memory objects (slice Z)
+	std::vector<KernelMmapPf> mmap_pf_;       // page-fault notification entries
+	u32 next_mmap_shm_id_ = kMmapShmIdBase;   // id for the next shared-memory object
 	std::vector<KernelFsFile> fs_files_;  // in-memory files keyed by guest path
 	std::vector<std::string> fs_dir_paths_; // explicit directories (slice Q)
 	std::vector<KernelFsDir> fs_dirs_;    // directory handles (slice O)
