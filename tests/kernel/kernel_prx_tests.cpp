@@ -1084,7 +1084,7 @@ TEST(DispatchPrx, LoadModuleListRollback)
 	EXPECT_EQ(load_module_list(k, mem, 3, 0x3020, 0, 0x3220), kCellEfault);
 	EXPECT_EQ(prx_object_count(k, mem, 0x3308), 0u);
 	EXPECT_FALSE(k.prx_module_at(2).alive);
-	EXPECT_FALSE(k.prx_module_at(3).alive);
+	EXPECT_EQ(k.prx_module_count(), 3u);
 	EXPECT_EQ(rd32(mem.raw() + 0x3220), 0xffffffffu);
 
 	// A clean list still loads; ids continue from the register counter past the

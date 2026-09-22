@@ -373,6 +373,20 @@ const SyscallEntry kSyscallTable[] = {
 	{169, "sys_spu_initialize", 2, true, "initializes the spu subsystem limits"},
 	{233, "sys_isolated_spu_create_interrupt_tag", 4, true, "interrupt tag for an isolated spu (ROOT context)"},
 	{234, "sys_isolated_spu_set_int_mask", 3, true, "sets an isolated spu interrupt class mask (ROOT context)"},
+	{300, "sys_vm_memory_map",       6, true, "maps a virtual memory region (vsize, psize, cid, flag, policy, addr*)"},
+	{301, "sys_vm_unmap",            1, true, "unmaps a virtual memory region (addr)"},
+	{302, "sys_vm_append_memory",    2, true, "appends memory to a mapped region (addr, size)"},
+	{303, "sys_vm_return_memory",    2, true, "returns memory from a mapped region (addr, size)"},
+	{304, "sys_vm_lock",             2, true, "locks a virtual memory region (addr, size)"},
+	{305, "sys_vm_unlock",           2, true, "unlocks a virtual memory region (addr, size)"},
+	{306, "sys_vm_touch",            2, true, "touches pages of a mapped region (addr, size)"},
+	{307, "sys_vm_flush",            2, true, "flushes a mapped region to backing (addr, size)"},
+	{308, "sys_vm_invalidate",       2, true, "invalidates a mapped region (addr, size)"},
+	{309, "sys_vm_store",            2, true, "stores a mapped region (addr, size)"},
+	{310, "sys_vm_sync",             2, true, "syncs a mapped region (addr, size)"},
+	{311, "sys_vm_test",             2, true, "returns region status (addr, result*)"},
+	{312, "sys_vm_get_statistics",   2, true, "reads vm statistics (addr, stat*)"},
+	{313, "sys_vm_memory_map_different", 6, true, "maps the same physical backing at a different address"},
 	{324, "sys_memory_container_create", 2, true, "creates a user memory container"},
 	{348, "sys_memory_allocate", 3, true, "allocates user memory"},
 	{349, "sys_memory_free", 1, true, "frees user memory"},
@@ -661,6 +675,20 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysSpuInitialize: return {true, handle_spu_initialize(state)};
 	case kSysIsolatedSpuCreateInterruptTag: return {true, handle_isolated_spu_create_interrupt_tag(state)};
 	case kSysIsolatedSpuSetIntMask: return {true, handle_isolated_spu_set_int_mask(state)};
+	case kSysVmMemoryMap:               return {true, handle_vm_memory_map(state)};
+	case kSysVmUnmap:                   return {true, handle_vm_unmap(state)};
+	case kSysVmAppendMemory:            return {true, handle_vm_append_memory(state)};
+	case kSysVmReturnMemory:            return {true, handle_vm_return_memory(state)};
+	case kSysVmLock:                    return {true, handle_vm_lock(state)};
+	case kSysVmUnlock:                  return {true, handle_vm_unlock(state)};
+	case kSysVmTouch:                   return {true, handle_vm_touch(state)};
+	case kSysVmFlush:                   return {true, handle_vm_flush(state)};
+	case kSysVmInvalidate:              return {true, handle_vm_invalidate(state)};
+	case kSysVmStore:                   return {true, handle_vm_store(state)};
+	case kSysVmSync:                    return {true, handle_vm_sync(state)};
+	case kSysVmTest:                    return {true, handle_vm_test(state)};
+	case kSysVmGetStatistics:           return {true, handle_vm_get_statistics(state)};
+	case kSysVmMemoryMapDifferent:      return {true, handle_vm_memory_map_different(state)};
 	case kSysTimeGetCurrentTime:       return {true, syscall_time_get_current_time(*this, state)};
 	case kSysTimeGetTimebaseFrequency: return {true, syscall_time_get_timebase_frequency(*this, state)};
 	case kSysTtyRead:                  return {true, syscall_tty_read(*this, state)};
@@ -3540,6 +3568,227 @@ DispatchResult PpuKernel::handle_isolated_spu_set_int_mask(ppu::PpuState& s)
 		return DispatchResult::Continue;
 	}
 	s.gpr[3] = kCellEsrch;
+	return DispatchResult::Continue;
+}
+
+// ---- Slice Y: sys_vm virtual memory (RPCS3 sys_vm.cpp) ---------------------
+
+DispatchResult PpuKernel::handle_vm_memory_map(ppu::PpuState& s)
+{
+	// sys_vm_memory_map(vsize, psize, cid, flag, policy, addr*): maps a
+	// virtual-memory region into the caller's address spacecommona. Mirrors the
+	// alignment contract in RPCS3 (vsize 32MiB-multiple, psize 64KiB-multiple).
+	const u64 vsize = s.gpr[4];
+	const u64 psize = s.gpr[5];
+	const u32 addr_ptr = static_cast<u32>(s.gpr[9]);
+
+	if (vsize == 0 || (vsize & 0x1ffffffu) != 0 || psize == 0 || (psize & 0xffffu) != 0)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	if (addr_ptr == 0 || !s.mem.valid(addr_ptr, 4))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	const u32 region = static_cast<u32>(vm_next_ea_);
+	vm_next_ea_ += static_cast<u32>(vsize);
+	write_be_u32(s, addr_ptr, region);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_vm_unmap(ppu::PpuState& s)
+{
+	// sys_vm_unmap(addr): unmaps a previously mapped region.
+	const u32 addr = static_cast<u32>(s.gpr[4]);
+	if (addr == 0 || !s.mem.valid(addr, 4))
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_vm_append_memory(ppu::PpuState& s)
+{
+	// sys_vm_append_memory(addr, size): appends physical memory to a region.
+	const u32 addr = static_cast<u32>(s.gpr[4]);
+	const u64 size = s.gpr[5];
+	if (addr == 0 || size == 0)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_vm_return_memory(ppu::PpuState& s)
+{
+	// sys_vm_return_memory(addr, size): returns physical memory from a region.
+	const u32 addr = static_cast<u32>(s.gpr[4]);
+	const u64 size = s.gpr[5];
+	if (addr == 0 || size == 0)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_vm_lock(ppu::PpuState& s)
+{
+	// sys_vm_lock(addr, size): locks a region so its pages stay resident.
+	const u32 addr = static_cast<u32>(s.gpr[4]);
+	const u64 size = s.gpr[5];
+	if (addr == 0 || size == 0)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_vm_unlock(ppu::PpuState& s)
+{
+	// sys_vm_unlock(addr, size): releases a region lock.
+	const u32 addr = static_cast<u32>(s.gpr[4]);
+	const u64 size = s.gpr[5];
+	if (addr == 0 || size == 0)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_vm_touch(ppu::PpuState& s)
+{
+	// sys_vm_touch(addr, size): touches pages of a region (no-op here).
+	const u32 addr = static_cast<u32>(s.gpr[4]);
+	const u64 size = s.gpr[5];
+	if (addr == 0 || size == 0)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_vm_flush(ppu::PpuState& s)
+{
+	// sys_vm_flush(addr, size): flushes a region to its backing store.
+	const u32 addr = static_cast<u32>(s.gpr[4]);
+	const u64 size = s.gpr[5];
+	if (addr == 0 || size == 0)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_vm_invalidate(ppu::PpuState& s)
+{
+	// sys_vm_invalidate(addr, size): invalidates a region's pages.
+	const u32 addr = static_cast<u32>(s.gpr[4]);
+	const u64 size = s.gpr[5];
+	if (addr == 0 || size == 0)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_vm_store(ppu::PpuState& s)
+{
+	// sys_vm_store(addr, size): stores a region (no-op here).
+	const u32 addr = static_cast<u32>(s.gpr[4]);
+	const u64 size = s.gpr[5];
+	if (addr == 0 || size == 0)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_vm_sync(ppu::PpuState& s)
+{
+	// sys_vm_sync(addr, size): syncs a region to its backing store.
+	const u32 addr = static_cast<u32>(s.gpr[4]);
+	const u64 size = s.gpr[5];
+	if (addr == 0 || size == 0)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_vm_test(ppu::PpuState& s)
+{
+	// sys_vm_test(addr, result*): writes the region's status word.
+	const u32 addr = static_cast<u32>(s.gpr[4]);
+	const u32 result_ptr = static_cast<u32>(s.gpr[5]);
+	if (addr == 0 || result_ptr == 0 || !s.mem.valid(result_ptr, 4))
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	write_be_u32(s, result_ptr, 0); // not touched / mapped
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_vm_get_statistics(ppu::PpuState& s)
+{
+	// sys_vm_get_statistics(vm_statistics* stat): fills a statistics struct.
+	const u32 stat_ptr = static_cast<u32>(s.gpr[4]);
+	if (stat_ptr == 0 || !s.mem.valid(stat_ptr, 40))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	u8* dst = s.mem.ptr(stat_ptr);
+	std::memset(dst, 0, 40);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_vm_memory_map_different(ppu::PpuState& s)
+{
+	// sys_vm_memory_map_different(vsize, psize, cid, flag, policy, addr*):
+	// maps at a different address than a prior pointer (legacy "different" ABI).
+	const u64 vsize = s.gpr[4];
+	const u64 psize = s.gpr[5];
+	const u32 addr_ptr = static_cast<u32>(s.gpr[9]);
+	if (vsize == 0 || (vsize & 0x1ffffffu) != 0 || psize == 0 || (psize & 0xffffu) != 0)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	if (addr_ptr == 0 || !s.mem.valid(addr_ptr, 4))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	const u32 region = static_cast<u32>(vm_next_ea_);
+	vm_next_ea_ += static_cast<u32>(vsize);
+	write_be_u32(s, addr_ptr, region);
+	s.gpr[3] = kCellOk;
 	return DispatchResult::Continue;
 }
 

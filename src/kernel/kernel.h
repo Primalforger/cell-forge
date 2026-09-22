@@ -126,6 +126,20 @@ enum SyscallId : u32
 	kSysSpuInitialize             = 169,
 	kSysIsolatedSpuCreateInterruptTag = 233,
 	kSysIsolatedSpuSetIntMask     = 234,
+	kSysVmMemoryMap               = 300,
+	kSysVmUnmap                   = 301,
+	kSysVmAppendMemory            = 302,
+	kSysVmReturnMemory            = 303,
+	kSysVmLock                    = 304,
+	kSysVmUnlock                  = 305,
+	kSysVmTouch                   = 306,
+	kSysVmFlush                   = 307,
+	kSysVmInvalidate              = 308,
+	kSysVmStore                   = 309,
+	kSysVmSync                    = 310,
+	kSysVmTest                    = 311,
+	kSysVmGetStatistics           = 312,
+	kSysVmMemoryMapDifferent      = 313,
 	kSysMemoryContainerCreate     = 324,
 	kSysMemoryAllocate            = 348,
 	kSysMemoryFree                = 349,
@@ -1030,6 +1044,20 @@ private:
 	DispatchResult handle_spu_unsupported(ppu::PpuState& s);
 	DispatchResult handle_isolated_spu_create_interrupt_tag(ppu::PpuState& s);
 	DispatchResult handle_isolated_spu_set_int_mask(ppu::PpuState& s);
+	DispatchResult handle_vm_memory_map(ppu::PpuState& s);
+	DispatchResult handle_vm_unmap(ppu::PpuState& s);
+	DispatchResult handle_vm_append_memory(ppu::PpuState& s);
+	DispatchResult handle_vm_return_memory(ppu::PpuState& s);
+	DispatchResult handle_vm_lock(ppu::PpuState& s);
+	DispatchResult handle_vm_unlock(ppu::PpuState& s);
+	DispatchResult handle_vm_touch(ppu::PpuState& s);
+	DispatchResult handle_vm_flush(ppu::PpuState& s);
+	DispatchResult handle_vm_invalidate(ppu::PpuState& s);
+	DispatchResult handle_vm_store(ppu::PpuState& s);
+	DispatchResult handle_vm_sync(ppu::PpuState& s);
+	DispatchResult handle_vm_test(ppu::PpuState& s);
+	DispatchResult handle_vm_get_statistics(ppu::PpuState& s);
+	DispatchResult handle_vm_memory_map_different(ppu::PpuState& s);
 
 	s32 find_thread(u32 id) const;   // index into `threads_`, or -1
 	s32 find_mutex(u32 id) const;    // index into `mutexes_`, or -1
@@ -1132,6 +1160,7 @@ private:
 	std::vector<KernelMemRange> mem_free_;       // free ranges (sorted, coalesced)
 	std::vector<KernelMemContainer> mem_containers_; // user memory containers
 	u64 mem_default_used_ = 0;            // bytes charged to the default container
+	u32 vm_next_ea_ = 0x10000000;         // next free sys_vm mapping base address
 	std::vector<KernelFsFile> fs_files_;  // in-memory files keyed by guest path
 	std::vector<std::string> fs_dir_paths_; // explicit directories (slice Q)
 	std::vector<KernelFsDir> fs_dirs_;    // directory handles (slice O)
