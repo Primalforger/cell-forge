@@ -47,9 +47,12 @@ enum SyscallId : u32
 	kSysPpuThreadRestart          = 51, // ROOT stub in rpcs3 (returns OK)
 	kSysPpuThreadCreateDebug      = 52, // DBG: raw create, thread starts stopped
 	kSysPpuThreadStart            = 53, // runs a thread created via 52
+	kSysPpuThreadAtexitSpawn      = 54, // register a spawn-style atexit hook
+	kSysPpuThreadAtexitRegister   = 55, // register an inline atexit hook
 	kSysPpuThreadRename           = 56,
 	kSysPpuThreadRecoverPageFault = 57,
 	kSysPpuThreadGetPageFaultContext = 58,
+	kSysPpuThreadAtexitUnregister = 59, // drop hooks matching func+flags
 	kSysTimerCreate               = 70,
 	kSysTimerDestroy              = 71,
 	kSysTimerGetInformation       = 72,
@@ -309,6 +312,14 @@ constexpr u32 kSyncNoThread          = 0xffffffff; // lwcond signal FIFO-head se
 constexpr u32 kThreadCreateJoinable     = 0x1; // SYS_PPU_THREAD_CREATE_JOINABLE
 constexpr u32 kThreadCreateInterrupt    = 0x2; // SYS_PPU_THREAD_CREATE_INTERRUPT
 
+// Thread atexit hooks (sys 54/55/59, rpcs3 `ppu_thread::atexit_*`). The per-
+// thread table is a fixed small ring of hooks (rpcs3 uses a fixed array too);
+// once full, a further register/spawn returns CELL_EAGAIN. Inline hooks run on
+// the exiting thread LIFO; spawn hooks launch a fresh thread that inherits the
+// parent's priority and a fixed (16 KiB) guard stack.
+constexpr u32 kMaxAtexitHandlers    = 8;
+constexpr u32 kAtexitSpawnStackSize = 0x4000;
+
 // SYS_*_OBJECT type ids (RPCS3 `Emu/Cell/lv2/sys_process.h`), consumed by
 // sys_process_get_number_of_object (12) and sys_process_get_id (13).
 constexpr u32 kSysMemObject               = 0x08; // mem container
@@ -522,6 +533,21 @@ struct PpuVirtualThread
 
 	// True once `_sys_interrupt_thread_establish` bound this thread to a tag.
 	bool interrupt_thread = false;
+
+	// Atexit hook (sys 54/55/59): a pending cleanup function. `spawn` hooks
+	// launch a dedicated thread on exit; the others run inline on the exiting
+	// thread (LIFO), re-entering the kernel through a stack trampoline.
+	struct AtexitEntry
+	{
+		u64 func = 0;   // guest entry address
+		u64 arg = 0;    // passed in r3
+		u32 flags = 0;  // opaque, matched by sys_ppu_thread_atexitunregister
+		bool spawn = false;
+	};
+
+	std::vector<AtexitEntry> atexit_;       // registered hooks (drained on exit)
+	bool atexit_running = false;            // exit+atexit drain has started
+	s64 atexit_exit_value = 0;              // saved original exit value
 };
 
 // LV2 mutex object (sys_mutex_*, ids 100-104), kernel side. Waiters are
@@ -1022,6 +1048,15 @@ private:
 	DispatchResult handle_ppu_thread_restart(ppu::PpuState& s);
 	DispatchResult handle_ppu_thread_create_debug(ppu::PpuState& s);
 	DispatchResult handle_ppu_thread_start(ppu::PpuState& s);
+	DispatchResult handle_ppu_thread_atexitspawn(ppu::PpuState& s);
+	DispatchResult handle_ppu_thread_atexitregister(ppu::PpuState& s);
+	DispatchResult handle_ppu_thread_atexitunregister(ppu::PpuState& s);
+
+	// Atexit drain helpers (called only with `current_` valid): `arm` plants a
+	// 2-word trampoline on the exiting thread's stack and jumps it into
+	// `h.func`; `spawn` launches the hook's dedicated thread.
+	bool arm_atexit_inline(ppu::PpuState& c, const PpuVirtualThread::AtexitEntry& h);
+	void spawn_atexit_thread(const PpuVirtualThread& parent, const PpuVirtualThread::AtexitEntry& h);
 
 	DispatchResult handle_process_wait_for_child(ppu::PpuState& s);
 	DispatchResult handle_process_get_status(ppu::PpuState& s);

@@ -294,9 +294,12 @@ const SyscallEntry kSyscallTable[] = {
 	{51, "sys_ppu_thread_restart", 0, true, "restarts a stopped thread (root-stub: OK)"},
 	{52, "_sys_ppu_thread_create", 8, true, "creates a thread in the stopped state"},
 	{53, "sys_ppu_thread_start", 1, true, "runs a thread created by _sys_ppu_thread_create"},
+	{54, "sys_ppu_thread_atexitspawn", 3, true, "registers a spawn-style atexit hook (dedicated thread on exit)"},
+	{55, "sys_ppu_thread_atexitregister", 3, true, "registers an inline atexit hook (runs on the exiting thread)"},
 	{56, "sys_ppu_thread_rename", 2, true, "renames a thread"},
 	{57, "sys_ppu_thread_recover_page_fault", 1, true, "recovers a suspended page-fault thread"},
 	{58, "sys_ppu_thread_get_page_fault_context", 2, true, "snapshots a page-fault thread's context"},
+	{59, "sys_ppu_thread_atexitunregister", 2, true, "removes atexit hooks matching func+flags"},
 	{70, "sys_timer_create", 1, true, "creates a timer object"},
 	{71, "sys_timer_destroy", 1, true, "destroys a timer object"},
 	{72, "sys_timer_get_information", 2, true, "reads timer state/expiry/period"},
@@ -558,6 +561,8 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	if (threads_.empty() &&
 	    (id == kSysPpuThreadExit || id == kSysPpuThreadYield ||
 	     id == kSysPpuThreadJoin || id == kSysPpuThreadDetach ||
+	     id == kSysPpuThreadAtexitSpawn || id == kSysPpuThreadAtexitRegister ||
+	     id == kSysPpuThreadAtexitUnregister ||
 	     id == kSysMutexLock || id == kSysMutexTrylock ||
 	     id == kSysMutexUnlock || id == kSysCondWait ||
 	     id == kSysSemaphoreWait ||
@@ -591,6 +596,9 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysPpuThreadRestart:     return {true, handle_ppu_thread_restart(state)};
 	case kSysPpuThreadCreateDebug: return {true, handle_ppu_thread_create_debug(state)};
 	case kSysPpuThreadStart:       return {true, handle_ppu_thread_start(state)};
+	case kSysPpuThreadAtexitSpawn:   return {true, handle_ppu_thread_atexitspawn(state)};
+	case kSysPpuThreadAtexitRegister:return {true, handle_ppu_thread_atexitregister(state)};
+	case kSysPpuThreadAtexitUnregister: return {true, handle_ppu_thread_atexitunregister(state)};
 	case kSysPpuThreadRename:          return {true, handle_ppu_thread_rename(state)};
 	case kSysPpuThreadRecoverPageFault:return {true, handle_ppu_thread_recover_page_fault(state)};
 	case kSysPpuThreadGetPageFaultContext: return {true, handle_ppu_thread_get_page_fault_context(state)};
@@ -1318,17 +1326,171 @@ DispatchResult PpuKernel::handle_ppu_thread_start(ppu::PpuState& s)
 DispatchResult PpuKernel::handle_ppu_thread_exit(ppu::PpuState& s)
 {
 	// sys_ppu_thread_exit(value): the value is delivered to joiners (and, for
-	// the primary thread, becomes the process exit status).
-	PpuVirtualThread& t = threads_[current_];
-	t.exit_value = static_cast<s64>(s.gpr[3]);
-	t.exited = true;
-	if (t.primary)
+	// the primary thread, becomes the process exit status). Before the thread
+	// actually leaves, its atexit hooks (sys 54/55) are drained LIFO: inline
+	// hooks run on this thread (re-entering here via a stack trampoline after
+	// the hook returns), spawn hooks launch a fresh thread and the drain
+	// continues without pausing.
+	const s64 value = static_cast<s64>(s.gpr[3]);
+
+	// First pass (the caller's real exit): stash the value so the drain's
+	// re-entries (trampoline `sc`s carrying a hook's return value) keep it.
 	{
-		exit_code_ = static_cast<s32>(static_cast<u32>(t.exit_value));
-		return DispatchResult::ProcessExit;
+		PpuVirtualThread& t = threads_[current_];
+		if (!t.atexit_running)
+		{
+			t.atexit_running = true;
+			t.atexit_exit_value = value;
+		}
 	}
-	complete_joins(current_);
-	return DispatchResult::ThreadExit;
+
+	for (;;)
+	{
+		// Re-fetch every iteration: spawn hooks `push_back` into `threads_`,
+		// which may reallocate and invalidate `s`/earlier references.
+		PpuVirtualThread& t = threads_[current_];
+		if (t.atexit_.empty())
+		{
+			t.exit_value = t.atexit_exit_value;
+			t.exited = true;
+			if (t.primary)
+			{
+				exit_code_ = static_cast<s32>(static_cast<u32>(t.exit_value));
+				return DispatchResult::ProcessExit;
+			}
+			complete_joins(current_);
+			return DispatchResult::ThreadExit;
+		}
+
+		const PpuVirtualThread::AtexitEntry h = t.atexit_.back();
+		t.atexit_.pop_back();
+
+		if (h.spawn)
+		{
+			spawn_atexit_thread(t, h);
+			continue;
+		}
+
+		if (arm_atexit_inline(t.ctx, h))
+		{
+			return DispatchResult::Continue;
+		}
+		// Unarmable hook (no usable stack): drop it and keep draining.
+	}
+}
+
+DispatchResult PpuKernel::handle_ppu_thread_atexitspawn(ppu::PpuState& s)
+{
+	// sys_ppu_thread_atexitspawn(func_addr, arg, flags): registers a hook that
+	// launches a dedicated thread calling func(arg) when the current thread
+	// exits (rpcs3 atexit_spawn). Null func faults; a full table overflows.
+	const u64 func = s.gpr[3];
+	const u64 arg = s.gpr[4];
+	const u32 flags = static_cast<u32>(s.gpr[5]);
+	if (func == 0)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	PpuVirtualThread& t = threads_[current_];
+	if (t.atexit_.size() >= kMaxAtexitHandlers)
+	{
+		s.gpr[3] = kCellEagain;
+		return DispatchResult::Continue;
+	}
+	t.atexit_.push_back({func, arg, flags, true});
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_ppu_thread_atexitregister(ppu::PpuState& s)
+{
+	// sys_ppu_thread_atexitregister(func_addr, arg, flags): registers a hook
+	// that runs func(arg) inline on the exiting thread (rpcs3 atexit_register).
+	const u64 func = s.gpr[3];
+	const u64 arg = s.gpr[4];
+	const u32 flags = static_cast<u32>(s.gpr[5]);
+	if (func == 0)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	PpuVirtualThread& t = threads_[current_];
+	if (t.atexit_.size() >= kMaxAtexitHandlers)
+	{
+		s.gpr[3] = kCellEagain;
+		return DispatchResult::Continue;
+	}
+	t.atexit_.push_back({func, arg, flags, false});
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_ppu_thread_atexitunregister(ppu::PpuState& s)
+{
+	// sys_ppu_thread_atexitunregister(func_addr, flags): forgets every hook
+	// whose function and flags match (spawn or inline, arg irrelevant).
+	const u64 func = s.gpr[3];
+	const u32 flags = static_cast<u32>(s.gpr[4]);
+	PpuVirtualThread& t = threads_[current_];
+	std::erase_if(t.atexit_, [func, flags](const PpuVirtualThread::AtexitEntry& e)
+	{
+		return e.func == func && e.flags == flags;
+	});
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+bool PpuKernel::arm_atexit_inline(ppu::PpuState& c, const PpuVirtualThread::AtexitEntry& h)
+{
+	// Plant a 2-word return trampoline at the top of the exiting thread's
+	// stack and call h.func(h.arg) the way a caller would (r3 = arg, LR =
+	// trampoline): the hook's `blr` lands on
+	//     li r11, CBT_EXIT ; sc
+	// whose dispatch brings the drain loop in handle_ppu_thread_exit back for
+	// the next hook. The trampoline lives at (unchanged) `sp`, so a hook's own
+	// frame (allocated below `sp`) cannot clobber it. The run loop resumes a
+	// Continue result 4 past `nia` (skipping the serviced `sc`), so park the
+	// entry 4 below the hook.
+	const u32 sp = static_cast<u32>(c.gpr[1]);
+	if ((sp & 3u) != 0 || !c.mem.valid(sp, 8))
+	{
+		return false;
+	}
+	write_be_u32(c, sp,     (14u << 26) | (11u << 21) | static_cast<u32>(kSysPpuThreadExit));
+	write_be_u32(c, sp + 4, 17u << 26);
+	c.gpr[3] = h.arg;
+	c.lr = static_cast<u64>(sp);
+	c.nia = h.func - 4;
+	c.halted = false;
+	return true;
+}
+
+void PpuKernel::spawn_atexit_thread(const PpuVirtualThread& parent, const PpuVirtualThread::AtexitEntry& h)
+{
+	// Launch the hook's dedicated thread: a fixed-size stack slice from the
+	// bump-down allocator, the parent's priority, not joinable, already
+	// runnable. Out of stack, the hook is dropped (best-effort cleanup that
+	// must never fail the exiting thread).
+	const u64 base = stack_cur_ - kAtexitSpawnStackSize;
+	if (base < kStackRegionStart)
+	{
+		return;
+	}
+	PpuVirtualThread child{parent.ctx.mem};
+	child.id = next_tid_++;
+	child.priority = parent.priority;
+	child.started = true;
+	child.stack_base = base;
+	child.stack_size = kAtexitSpawnStackSize;
+	std::strncpy(child.name.data(), "atexit", child.name.size());
+	child.ctx.gpr[3] = h.arg;
+	child.ctx.gpr[1] = base + kAtexitSpawnStackSize;
+	child.ctx.nia = h.func;
+	const u32 idx = static_cast<u32>(threads_.size());
+	threads_.push_back(std::move(child));
+	ready_.push_back(idx);
+	stack_cur_ = base;
 }
 
 DispatchResult PpuKernel::handle_ppu_thread_yield(ppu::PpuState& s)
