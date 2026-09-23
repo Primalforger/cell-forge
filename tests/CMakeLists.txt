@@ -33,6 +33,7 @@ add_executable(cellforge_tests
     kernel/kernel_memory_tests.cpp
     kernel/kernel_mmapper_tests.cpp
     kernel/kernel_memory_container_tests.cpp
+    kernel/kernel_ppu_thread_lifecycle_tests.cpp
     kernel/kernel_console_tests.cpp
     kernel/kernel_fs_tests.cpp
     kernel/kernel_prx_tests.cpp
@@ -51,6 +52,12 @@ target_link_libraries(cellforge_tests PRIVATE
     cellforge_kernel
     GTest::gtest_main
 )
+
+# SPU tests keep several 256-KiB SpuState frames live at once; MSVC's default
+# 1-MiB exe stack is too small for that in Debug, so raise it for the binary.
+if(MSVC)
+    target_link_options(cellforge_tests PRIVATE /STACK:8388608)
+endif()
 
 include(GoogleTest)
 gtest_discover_tests(cellforge_tests)

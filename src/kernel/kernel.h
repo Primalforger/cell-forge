@@ -43,6 +43,10 @@ enum SyscallId : u32
 	kSysPpuThreadSetPriority      = 47,
 	kSysPpuThreadGetPriority      = 48,
 	kSysPpuThreadGetStackInformation = 49,
+	kSysPpuThreadStop             = 50, // ROOT stub in rpcs3 (existence check)
+	kSysPpuThreadRestart          = 51, // ROOT stub in rpcs3 (returns OK)
+	kSysPpuThreadCreateDebug      = 52, // DBG: raw create, thread starts stopped
+	kSysPpuThreadStart            = 53, // runs a thread created via 52
 	kSysPpuThreadRename           = 56,
 	kSysPpuThreadRecoverPageFault = 57,
 	kSysPpuThreadGetPageFaultContext = 58,
@@ -300,6 +304,11 @@ constexpr u32 kMinStackSize          = 0x1000; // 4 KiB guest stack minimum
 constexpr u32 kPrimaryStackSize      = 0x10000; // primary thread stack (no SELF to read)
 constexpr u32 kSyncNoThread          = 0xffffffff; // lwcond signal FIFO-head selector
 
+// _sys_ppu_thread_create (52) flag bits (rpcs3 `lv2/sys_ppu_thread.h`):
+// joinable and interrupt-only are mutually exclusive ((flags & 3) == 3 -> EPERM).
+constexpr u32 kThreadCreateJoinable     = 0x1; // SYS_PPU_THREAD_CREATE_JOINABLE
+constexpr u32 kThreadCreateInterrupt    = 0x2; // SYS_PPU_THREAD_CREATE_INTERRUPT
+
 // SYS_*_OBJECT type ids (RPCS3 `Emu/Cell/lv2/sys_process.h`), consumed by
 // sys_process_get_number_of_object (12) and sys_process_get_id (13).
 constexpr u32 kSysMemObject               = 0x08; // mem container
@@ -497,6 +506,7 @@ struct PpuVirtualThread
 	u64 stack_size = 0;
 	bool joinable = false; // created with kThreadJoinable (+ not detached)
 	bool primary = false;  // root thread created by the process loader
+	bool started = true;   // false while created-but-not-yet-started (sys 52/53)
 	bool exited = false;
 	s64 exit_value = 0;
 
@@ -1008,6 +1018,10 @@ private:
 	DispatchResult handle_ppu_thread_rename(ppu::PpuState& s);
 	DispatchResult handle_ppu_thread_recover_page_fault(ppu::PpuState& s);
 	DispatchResult handle_ppu_thread_get_page_fault_context(ppu::PpuState& s);
+	DispatchResult handle_ppu_thread_stop(ppu::PpuState& s);
+	DispatchResult handle_ppu_thread_restart(ppu::PpuState& s);
+	DispatchResult handle_ppu_thread_create_debug(ppu::PpuState& s);
+	DispatchResult handle_ppu_thread_start(ppu::PpuState& s);
 
 	DispatchResult handle_process_wait_for_child(ppu::PpuState& s);
 	DispatchResult handle_process_get_status(ppu::PpuState& s);

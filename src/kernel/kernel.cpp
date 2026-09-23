@@ -290,6 +290,10 @@ const SyscallEntry kSyscallTable[] = {
 	{47, "sys_ppu_thread_set_priority", 2, true, "sets thread priority"},
 	{48, "sys_ppu_thread_get_priority", 2, true, "queries thread priority"},
 	{49, "sys_ppu_thread_get_stack_information", 1, true, "queries current thread stack info"},
+	{50, "sys_ppu_thread_stop", 1, true, "stops a thread (root-stub: existence check)"},
+	{51, "sys_ppu_thread_restart", 0, true, "restarts a stopped thread (root-stub: OK)"},
+	{52, "_sys_ppu_thread_create", 8, true, "creates a thread in the stopped state"},
+	{53, "sys_ppu_thread_start", 1, true, "runs a thread created by _sys_ppu_thread_create"},
 	{56, "sys_ppu_thread_rename", 2, true, "renames a thread"},
 	{57, "sys_ppu_thread_recover_page_fault", 1, true, "recovers a suspended page-fault thread"},
 	{58, "sys_ppu_thread_get_page_fault_context", 2, true, "snapshots a page-fault thread's context"},
@@ -583,6 +587,10 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysPpuThreadSetPriority:     return {true, handle_ppu_thread_set_priority(state)};
 	case kSysPpuThreadGetPriority:     return {true, handle_ppu_thread_get_priority(state)};
 	case kSysPpuThreadGetStackInformation: return {true, handle_ppu_thread_get_stack_information(state)};
+	case kSysPpuThreadStop:        return {true, handle_ppu_thread_stop(state)};
+	case kSysPpuThreadRestart:     return {true, handle_ppu_thread_restart(state)};
+	case kSysPpuThreadCreateDebug: return {true, handle_ppu_thread_create_debug(state)};
+	case kSysPpuThreadStart:       return {true, handle_ppu_thread_start(state)};
 	case kSysPpuThreadRename:          return {true, handle_ppu_thread_rename(state)};
 	case kSysPpuThreadRecoverPageFault:return {true, handle_ppu_thread_recover_page_fault(state)};
 	case kSysPpuThreadGetPageFaultContext: return {true, handle_ppu_thread_get_page_fault_context(state)};
@@ -1121,6 +1129,189 @@ DispatchResult PpuKernel::handle_ppu_thread_create(ppu::PpuState& s)
 	ready_.push_back(idx);
 	stack_cur_ = base;
 
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_ppu_thread_stop(ppu::PpuState& s)
+{
+	// sys_ppu_thread_stop(thread_id): ROOT-gated in rpcs3, which only checks
+	// the thread exists and returns CELL_OK (the target is not actually
+	// halted). CellForge has no permission model, so the root gate is elided;
+	// the observable contract is ESRCH for an unknown id, OK otherwise.
+	const s32 idx = find_thread(static_cast<u32>(s.gpr[3]));
+	if (idx < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_ppu_thread_restart(ppu::PpuState& s)
+{
+	// sys_ppu_thread_restart(): ROOT-gated in rpcs3 and a no-op that returns
+	// CELL_OK unconditionally. Mirrored as-is (no permission model).
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_ppu_thread_create_debug(ppu::PpuState& s)
+{
+	// _sys_ppu_thread_create(u64* tid, ppu_thread_param_t* param, arg, unk,
+	// prio, stacksize, flags, name): the raw syscall behind the friendly
+	// sys_ppu_thread_create (41). rpcs3 creates the thread *stopped*
+	// (cpu_flag::stop); sys_ppu_thread_start (53) launches it. Arg layout
+	// (guest): gpr[3]=tid_out, gpr[4]=param, gpr[5]=arg, gpr[6]=unk,
+	// gpr[7]=prio, gpr[8]=stacksize, gpr[9]=flags, gpr[10]=name.
+	const u32 tid_out = static_cast<u32>(s.gpr[3]);
+	const u32 param_ea = static_cast<u32>(s.gpr[4]);
+	const u64 arg = s.gpr[5];
+	// gpr[6] (unk) is only passed on to the thread's ABI in rpcs3 (arg1); the
+	// public path always supplies 0, and CellForge threads receive it in r4.
+	const u64 unk = s.gpr[6];
+	const s32 prio = static_cast<s32>(static_cast<u32>(s.gpr[7]));
+	const u64 stack_size_raw = s.gpr[8];
+	const u64 flags = s.gpr[9];
+	const u64 name_ea = s.gpr[10];
+
+	// param / param->entry may not be null (struct {u64 entry; u32 tls}).
+	if (param_ea == 0 || !s.mem.valid(param_ea, 12))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	const u64 entry = read_be_u64(s, param_ea);
+	if (entry == 0)
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+
+	if (prio < static_cast<s32>(kThreadPriorityMin) || prio > static_cast<s32>(kThreadPriorityMax))
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	// Joinable + interrupt-only simultaneously is forbidden (rpcs3 EPERM).
+	if ((flags & 3) == 3)
+	{
+		s.gpr[3] = kCellEperm;
+		return DispatchResult::Continue;
+	}
+
+	// stack_size: 0 and UINT64_MAX both rasterize to 4096, then round up to a
+	// page (rpcs3 `utils::align`). Oversized values fail in the bump-down
+	// allocator below (base < kStackRegionStart -> ENOMEM).
+	u64 stack_size = 0;
+	if (stack_size_raw == 0 || stack_size_raw == 0xffffffffffffffffull)
+	{
+		stack_size = kMinStackSize;
+	}
+	else
+	{
+		const u64 rem = stack_size_raw & 0xfffull;
+		stack_size = rem == 0 ? stack_size_raw : stack_size_raw + (0x1000ull - rem); // may overflow
+		if (stack_size < stack_size_raw)
+		{
+			stack_size = 0xffffffffffffffffull; // overflow -> clamped oversized
+		}
+	}
+	if (stack_size > static_cast<u64>(kStackRegionEnd - kStackRegionStart))
+	{
+		s.gpr[3] = kCellEnomem;
+		return DispatchResult::Continue;
+	}
+
+	// Name: bounded copy from guest memory (null, or up to 31 chars), matching
+	// handle_ppu_thread_create's reader.
+	std::array<char, 32> name{};
+	if (name_ea != 0)
+	{
+		std::size_t n = 0;
+		while (n + 1 < name.size())
+		{
+			const u32 ea = static_cast<u32>(name_ea + n);
+			if (!s.mem.valid(ea, 1))
+			{
+				s.gpr[3] = kCellEfault;
+				return DispatchResult::Continue;
+			}
+			const char c = static_cast<char>(s.mem.raw()[ea]);
+			name[n++] = c;
+			if (c == '\0')
+			{
+				break;
+			}
+		}
+	}
+	if (name[0] == '\0')
+	{
+		std::strncpy(name.data(), "unknown", name.size() - 1);
+	}
+
+	const u64 base = stack_cur_ - stack_size;
+	if (base < kStackRegionStart)
+	{
+		s.gpr[3] = kCellEnomem;
+		return DispatchResult::Continue;
+	}
+
+	const u32 tid = next_tid_++;
+
+	// Out-param written before `push_back` (which may reallocate `threads_`
+	// and invalidate `s`'s view; see handle_ppu_thread_create).
+	if (tid_out == 0 || !s.mem.valid(tid_out, 8))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	write_be_u64(s, tid_out, static_cast<u64>(tid));
+	s.gpr[3] = kCellOk;
+
+	PpuVirtualThread child{s.mem};
+	child.id = tid;
+	child.priority = static_cast<u32>(prio);
+	child.joinable = (flags & kThreadCreateJoinable) != 0;
+	child.started = false; // created stopped; sys (53) sys_ppu_thread_start runs it
+	child.stack_base = base;
+	child.stack_size = static_cast<u32>(stack_size);
+	child.name = name;
+	child.ctx.gpr[3] = arg;
+	child.ctx.gpr[4] = unk;
+	child.ctx.gpr[1] = base + stack_size;
+	child.ctx.nia = entry;
+
+	const u32 idx = static_cast<u32>(threads_.size());
+	threads_.push_back(std::move(child));
+	// Do NOT push to `ready_`: the thread is stopped until 53 starts it.
+	stack_cur_ = base;
+
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_ppu_thread_start(ppu::PpuState& s)
+{
+	// sys_ppu_thread_start(thread_id): launches a thread created by 52. ESRCH
+	// for an unknown id, EBUSY if already started (rpcs3
+	// `state.test_and_reset(cpu_flag::stop)`), otherwise marked runnable and
+	// queued onto the scheduler FIFO.
+	const u32 tid = static_cast<u32>(s.gpr[3]);
+	const s32 idx = find_thread(tid);
+	if (idx < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	PpuVirtualThread& th = threads_[static_cast<std::size_t>(idx)];
+	if (th.started)
+	{
+		s.gpr[3] = kCellEbusy;
+		return DispatchResult::Continue;
+	}
+	th.started = true;
+	ready_.push_back(static_cast<u32>(idx));
+	s.gpr[3] = kCellOk;
 	return DispatchResult::Continue;
 }
 
