@@ -2,6 +2,7 @@
 
 #include "../memory/memory_space.h"
 #include "../ppu/interpreter.h"
+#include "../ppu/loader.h"
 #include "../ppu/state.h"
 
 #include <algorithm>
@@ -184,8 +185,17 @@ DispatchResult syscall_process_getpid(PpuKernel& k, ppu::PpuState& s)
 DispatchResult syscall_process_exit(PpuKernel& k, ppu::PpuState& s)
 {
 	// _sys_process_exit(status): terminates the process; r3 holds the status.
-	k.set_exit_code(static_cast<s32>(static_cast<u32>(s.gpr[3])));
-	return DispatchResult::ProcessExit;
+	// The root process ends the run (RPCS3 exits the emulator). A spawned child
+	// process (its pid differs from the kernel's) instead terminates its record
+	// and this thread, leaving the root's run to continue.
+	const s32 status = static_cast<s32>(static_cast<u32>(s.gpr[3]));
+	if (k.current_pid() == k.pid())
+	{
+		k.set_exit_code(status);
+		return DispatchResult::ProcessExit;
+	}
+	k.mark_process_exited(k.current_pid(), status);
+	return DispatchResult::ThreadExit;
 }
 
 DispatchResult syscall_time_get_timebase_frequency(PpuKernel&, ppu::PpuState& s)
@@ -282,6 +292,7 @@ const SyscallEntry kSyscallTable[] = {
 	{12, "sys_process_get_number_of_object", 2, true, "counts live objects of a given SYS_*_OBJECT type"},
 	{13, "sys_process_get_id", 4, true, "lists live object ids of a given type"},
 	{18, "sys_process_getppid", 0, true, "returns the parent process id"},
+	{21, "_sys_process_spawn", 7, true, "spawns a child process from the registered spawn image"},
 	{25, "sys_process_get_sdk_version", 2, true, "queries the SDK version"},
 	{41, "sys_ppu_thread_create", 7, true, "creates a virtual PPU thread"},
 	{42, "sys_ppu_thread_exit", 1, true, "exits the current thread"},
@@ -595,6 +606,7 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysProcessGetNumberOfObject: return {true, handle_process_get_number_of_object(state)};
 	case kSysProcessGetId:             return {true, handle_process_get_id(state)};
 	case kSysProcessGetppid:           return {true, handle_process_getppid(state)};
+	case kSysProcessSpawn:             return {true, handle_process_spawn(state)};
 	case kSysProcessGetSdkVersion:     return {true, handle_process_get_sdk_version(state)};
 	case kSysPpuThreadCreate:          return {true, handle_ppu_thread_create(state)};
 	case kSysPpuThreadExit:            return {true, handle_ppu_thread_exit(state)};
@@ -1392,10 +1404,18 @@ DispatchResult PpuKernel::handle_ppu_thread_exit(ppu::PpuState& s)
 		{
 			t.exit_value = t.atexit_exit_value;
 			t.exited = true;
+			// A primary thread's exit terminates its process. The root process
+			// (pid == pid_) ends the whole run; a spawned child marks its record
+			// dead and just leaves the scheduler (the parent keeps running).
 			if (t.primary)
 			{
-				exit_code_ = static_cast<s32>(static_cast<u32>(t.exit_value));
-				return DispatchResult::ProcessExit;
+				const s32 st = static_cast<s32>(static_cast<u32>(t.exit_value));
+				if (t.pid == pid_)
+				{
+					exit_code_ = st;
+					return DispatchResult::ProcessExit;
+				}
+				mark_process_exited(t.pid, st);
 			}
 			complete_joins(current_);
 			return DispatchResult::ThreadExit;
@@ -4449,6 +4469,92 @@ DispatchResult PpuKernel::handle_process_get_sdk_version(ppu::PpuState& s)
 	}
 	write_be_u32(s, version_ea, process_sdk_version_);
 	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_process_spawn(ppu::PpuState& s)
+{
+	// _sys_process_spawn(u32* pid_out, s32 prio, u64 flags, void* stack,
+	//                     u32 stack_size, u64 unk1, u64 unk2):
+	// CellForge contract (RPCS3 leaves this syscall unimplemented): spawns a
+	// child process from the host-registered spawn image (set_spawn_image),
+	// loaded into the shared address space -- the RPCS3 single-vm model, where
+	// every process shares one MemorySpace and scheduler pass. `pid_out`
+	// receives the new pid; on success the child's primary thread reaches the
+	// loaded entry on a fresh primary stack. `flags`/`stack`/`stack_size` are
+	// accepted and ignored (per-process stacks need a memory model CellForge
+	// does not have).
+	const u32 pid_out = static_cast<u32>(s.gpr[3]);
+	const s32 prio = static_cast<s32>(static_cast<u32>(s.gpr[4]));
+
+	if (pid_out == 0 || !s.mem.valid(pid_out, 4))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	if (prio < static_cast<s32>(kThreadPriorityMin) || prio > static_cast<s32>(kThreadPriorityMax))
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	if (spawn_image_.empty())
+	{
+		s.gpr[3] = kCellEnoent;
+		return DispatchResult::Continue;
+	}
+
+	// A child primary stack is carved from the shared stack region like any
+	// other thread's (checked before the pid is allocated so ENOMEM leaves no
+	// allocator gap).
+	const u64 base = stack_cur_ - kPrimaryStackSize;
+	if (base < kStackRegionStart)
+	{
+		s.gpr[3] = kCellEnomem;
+		return DispatchResult::Continue;
+	}
+
+	// Load the child image into the shared address space and read its entry.
+	ppu::PpuState image{s.mem};
+	const ppu::PpuLoadResult load =
+	    ppu::ppu_load_elf(image, spawn_image_.data(), spawn_image_.size());
+	if (!load.ok)
+	{
+		s.gpr[3] = kCellEnoent;
+		return DispatchResult::Continue;
+	}
+
+	const u32 child_pid = next_pid_++;
+
+	// Out-params before `threads_` grows (push_back may reallocate `threads_`
+	// and invalidate `s`; see handle_ppu_thread_create).
+	write_be_u32(s, pid_out, child_pid);
+	s.gpr[3] = kCellOk;
+
+	// Process record first: the parent is the calling process.
+	processes_.push_back(PpuProcess{child_pid, current_pid(), true, 0, spawn_image_name_});
+
+	const u32 tid = next_tid_++;
+	PpuVirtualThread child{s.mem};
+	child.id = tid;
+	child.pid = child_pid;
+	child.priority = static_cast<u32>(prio);
+	child.primary = true; // a spawned process's root thread
+	child.stack_base = base;
+	child.stack_size = kPrimaryStackSize;
+	const std::string& nm = spawn_image_name_;
+	std::strncpy(child.name.data(), nm.empty() ? "spawn" : nm.c_str(), child.name.size() - 1);
+	child.ctx.gpr[1] = base + kPrimaryStackSize;
+	child.ctx.nia = load.entry;
+
+	const u32 idx = static_cast<u32>(threads_.size());
+	threads_.push_back(std::move(child));
+	ready_.push_back(idx);
+	stack_cur_ = base;
+
+	// One-shot: the image is exhausted by this spawn.
+	spawn_image_.clear();
+	spawn_image_name_.clear();
+
 	return DispatchResult::Continue;
 }
 
@@ -7980,6 +8086,45 @@ s32 PpuKernel::find_process(u32 pid) const
 		}
 	}
 	return -1;
+}
+
+void PpuKernel::mark_process_exited(u32 pid, s32 status)
+{
+	// Marks a non-root process terminated. Waiter wakeups (wait_for_child) are
+	// owned by the spawn-model wait mechanism.
+	if (pid == pid_)
+	{
+		return;
+	}
+	const s32 idx = find_process(pid);
+	if (idx < 0)
+	{
+		return;
+	}
+	PpuProcess& p = processes_[static_cast<std::size_t>(idx)];
+	p.alive = false;
+	p.exit_status = status;
+}
+
+void PpuKernel::set_spawn_image(std::vector<u8> bytes, std::string name)
+{
+	spawn_image_ = std::move(bytes);
+	spawn_image_name_ = std::move(name);
+}
+
+bool PpuKernel::has_spawn_image() const
+{
+	return !spawn_image_.empty();
+}
+
+const std::vector<u8>& PpuKernel::spawn_image() const
+{
+	return spawn_image_;
+}
+
+const std::string& PpuKernel::spawn_image_name() const
+{
+	return spawn_image_name_;
 }
 
 s32 PpuKernel::exit_code() const

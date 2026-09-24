@@ -1,4 +1,4 @@
-#include <cstdint>
+﻿#include <cstdint>
 #include <cstring>
 
 #include <gtest/gtest.h>
@@ -28,11 +28,6 @@ std::uint32_t lis(std::uint32_t rt, std::int16_t imm)
 	return (15u << 26) | (rt << 21) | (0u << 16) | (static_cast<std::uint32_t>(imm) & 0xffffu);
 }
 
-std::uint32_t ori(std::uint32_t ra, std::uint32_t rs, std::int16_t imm)
-{
-	return (24u << 26) | (ra << 21) | (rs << 16) | (static_cast<std::uint32_t>(imm) & 0xffffu);
-}
-
 std::uint32_t ld(std::uint32_t rt, std::uint32_t ra, std::int32_t ds)
 {
 	const std::uint32_t d = (static_cast<std::uint32_t>(ds) >> 2) & 0x3fffu;
@@ -43,6 +38,16 @@ std::uint32_t std_inst(std::uint32_t rs, std::uint32_t ra, std::int32_t ds)
 {
 	const std::uint32_t d = (static_cast<std::uint32_t>(ds) >> 2) & 0x3fffu;
 	return (62u << 26) | (rs << 21) | (ra << 16) | (d << 2);
+}
+
+std::uint32_t lwz(std::uint32_t rt, std::uint32_t ra, std::int16_t d)
+{
+	return (32u << 26) | (rt << 21) | (ra << 16) | (static_cast<std::uint32_t>(d) & 0xffffu);
+}
+
+std::uint32_t stw(std::uint32_t rs, std::uint32_t ra, std::int16_t d)
+{
+	return (36u << 26) | (rs << 21) | (ra << 16) | (static_cast<std::uint32_t>(d) & 0xffffu);
 }
 
 std::uint32_t sc_inst()
@@ -82,6 +87,66 @@ void program(MemorySpace& mem, std::uint32_t ea, std::initializer_list<std::uint
 		put32(mem.raw() + at, w);
 		at += 4;
 	}
+}
+
+void be16(std::uint8_t* p, std::uint16_t v)
+{
+	p[0] = static_cast<std::uint8_t>(v >> 8);
+	p[1] = static_cast<std::uint8_t>(v);
+}
+
+void be32(std::uint8_t* p, std::uint32_t v)
+{
+	put32(p, v);
+}
+
+void be64(std::uint8_t* p, std::uint64_t v)
+{
+	for (int i = 7; i >= 0; i--)
+	{
+		p[i] = static_cast<std::uint8_t>(v);
+		v >>= 8;
+	}
+}
+
+// Minimal big-endian ELF64 ET_EXEC (EM_PPC64) with a single PT_LOAD holding
+// `words` at `vaddr` and optional trailing BSS -- enough for ppu_load_elf.
+std::vector<std::uint8_t> build_elf(std::uint32_t entry, std::uint32_t vaddr,
+                                    std::initializer_list<std::uint32_t> words,
+                                    std::uint32_t bss = 0)
+{
+	std::vector<std::uint8_t> b(64 + 56);
+	b[0] = 0x7f;
+	b[1] = 'E';
+	b[2] = 'L';
+	b[3] = 'F';
+	b[4] = 2; // ELFCLASS64
+	b[5] = 2; // big-endian
+	b[6] = 1;
+	be16(b.data() + 16, 2);  // ET_EXEC
+	be16(b.data() + 18, 21); // EM_PPC64
+	be32(b.data() + 20, 1);  // e_version
+	be64(b.data() + 24, entry);
+	be64(b.data() + 32, 64); // e_phoff
+	be16(b.data() + 54, 56); // e_phentsize
+	be16(b.data() + 56, 1);  // e_phnum
+	std::uint8_t* ph = b.data() + 64;
+	const std::uint32_t filesz = static_cast<std::uint32_t>(words.size()) * 4;
+	be32(ph + 0, 1);     // PT_LOAD
+	be64(ph + 8, 120);   // p_offset: payload after the 64+56 headers
+	be64(ph + 16, vaddr);
+	be64(ph + 24, vaddr);
+	be64(ph + 32, filesz);
+	be64(ph + 40, filesz + bss);
+	const std::size_t pos = b.size();
+	b.resize(pos + filesz);
+	std::size_t i = 0;
+	for (std::uint32_t w : words)
+	{
+		be32(b.data() + pos + i, w);
+		i += 4;
+	}
+	return b;
 }
 
 void setup_syscall(PpuState& st, std::uint32_t id)
@@ -242,4 +307,203 @@ TEST(ProcessTable, GetppidBareKernelIsZero)
 	const DispatchOutcome out = k.dispatch(c);
 	ASSERT_TRUE(out.handled);
 	EXPECT_EQ(c.gpr[3], 0u);
+}
+
+// ---------------------------------------------------------------------------
+// _sys_process_spawn (slice S2)
+// ---------------------------------------------------------------------------
+
+TEST(ProcessSpawn, RegisteredAndImplemented)
+{
+	const SyscallEntry* e = syscall_lookup(kSysProcessSpawn);
+	ASSERT_TRUE(e != nullptr);
+	EXPECT_TRUE(e->implemented);
+	EXPECT_EQ(e->name, "_sys_process_spawn");
+	EXPECT_EQ(e->nargs, 7u);
+}
+
+TEST(ProcessSpawn, ArgValidation)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	k.set_spawn_image(build_elf(0x1000, 0x1000, {li(3, 0), sc_inst()}), "probe");
+
+	// Null pid_out -> EFAULT.
+	{
+		PpuState c{mem};
+		c.gpr[3] = 0;
+		c.gpr[4] = 600;
+		setup_syscall(c, kSysProcessSpawn);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		EXPECT_EQ(c.gpr[3], kCellEfault);
+	}
+	// Out-of-range priority -> EINVAL.
+	for (const std::int32_t bad : {-1, 4000})
+	{
+		PpuState c{mem};
+		c.gpr[3] = 0x2000;
+		c.gpr[4] = static_cast<std::uint32_t>(bad);
+		setup_syscall(c, kSysProcessSpawn);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		EXPECT_EQ(c.gpr[3], kCellEinval);
+	}
+	EXPECT_EQ(k.process_count(), 0u);
+}
+
+TEST(ProcessSpawn, MissingImageReportsEnoent)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	PpuState c{mem};
+	c.gpr[3] = 0x2000;
+	c.gpr[4] = 600;
+	setup_syscall(c, kSysProcessSpawn);
+	const DispatchOutcome out = k.dispatch(c);
+	ASSERT_TRUE(out.handled);
+	EXPECT_EQ(c.gpr[3], kCellEnoent);
+	EXPECT_EQ(k.process_count(), 0u);
+	EXPECT_EQ(rd32(mem.raw() + 0x2000), 0u); // pid_out untouched
+}
+
+TEST(ProcessSpawn, InvalidImageReportsEnoent)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	// A bogus (non-ELF) payload cannot be loaded.
+	k.set_spawn_image(std::vector<u8>{1, 2, 3}, "bad");
+	PpuState c{mem};
+	c.gpr[3] = 0x2000;
+	c.gpr[4] = 600;
+	setup_syscall(c, kSysProcessSpawn);
+	ASSERT_TRUE(k.dispatch(c).handled);
+	EXPECT_EQ(c.gpr[3], kCellEnoent);
+	EXPECT_EQ(k.process_count(), 0u);
+}
+
+TEST(ProcessSpawn, BareDispatchCreatesRecordAndChildThread)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	k.set_spawn_image(build_elf(0x1000, 0x1000, {
+		li(3, 0), li(11, kSysPpuThreadExit), sc_inst(),
+	}), "dolly");
+
+	PpuState c{mem};
+	c.gpr[3] = 0x2000;
+	c.gpr[4] = 600;
+	setup_syscall(c, kSysProcessSpawn);
+	ASSERT_TRUE(k.dispatch(c).handled);
+	EXPECT_EQ(c.gpr[3], kCellOk);
+	EXPECT_EQ(rd32(mem.raw() + 0x2000), 2u); // first child: root is pid 1
+
+	ASSERT_EQ(k.process_count(), 1u);
+	EXPECT_EQ(k.process_at(0).pid, 2u);
+	EXPECT_EQ(k.process_at(0).parent_pid, 1u);
+	EXPECT_TRUE(k.process_at(0).alive);
+	EXPECT_EQ(k.process_at(0).image, "dolly");
+
+	ASSERT_EQ(k.thread_count(), 1u);
+	const PpuVirtualThread& ch = k.thread_at(0);
+	EXPECT_EQ(ch.pid, 2u);
+	EXPECT_TRUE(ch.primary);
+	EXPECT_EQ(ch.ctx.nia, 0x1000u);
+	EXPECT_EQ(ch.stack_size, kPrimaryStackSize);
+	EXPECT_GT(ch.ctx.gpr[1], ch.stack_base); // fresh primary stack pointer
+	EXPECT_FALSE(k.has_spawn_image());       // image consumed on spawn
+}
+
+TEST(ProcessSpawn, ChildRunsInSharedMemory)
+{
+	MemorySpace mem;
+// Child: increments the shared u32 counter at 0x2100, exits 0.
+	const auto child = build_elf(0x1000, 0x1000, {
+		li(5, 0x2100),
+		lwz(3, 5, 0), addi(3, 3, 1), stw(3, 5, 0),
+		li(3, 0), li(11, kSysPpuThreadExit), sc_inst(),
+	});
+	// Root: spawns the child, yields, exits 0x41.
+	program(mem, 0x100, {
+		li(3, 0x2030), li(4, kDefaultThreadPriority), li(5, 0), li(6, 0), li(7, 0), li(8, 0), li(9, 0),
+		li(11, kSysProcessSpawn), sc_inst(),
+		std_inst(3, 0, 0x2038),
+		li(11, kSysPpuThreadYield), sc_inst(),
+		li(3, 0x41), li(11, kSysProcessExit), sc_inst(),
+	});
+	PpuState st{mem};
+	st.nia = 0x100;
+	PpuKernel k;
+	k.set_spawn_image(child, "counter");
+
+	const KernelRunResult r = k.run(st, 512);
+	ASSERT_TRUE(r.exited);
+	EXPECT_FALSE(r.deadlock);
+	EXPECT_FALSE(r.illegal);
+	EXPECT_EQ(r.exit_code, 0x41);
+	EXPECT_EQ(rdu64(mem.raw() + 0x2038), static_cast<std::uint64_t>(kCellOk));
+	EXPECT_EQ(rd32(mem.raw() + 0x2100), 1u); // child incremented shared RAM
+
+	ASSERT_EQ(k.process_count(), 2u);
+	EXPECT_EQ(k.process_at(1).pid, 2u);
+	EXPECT_EQ(k.process_at(1).parent_pid, 1u);
+	EXPECT_FALSE(k.process_at(1).alive); // child primary exited
+	EXPECT_EQ(k.process_at(1).exit_status, 0);
+	// Thread pids distinguish the two processes after the run.
+	EXPECT_EQ(k.thread_at(0).pid, 1u);
+	EXPECT_EQ(k.thread_at(1).pid, 2u);
+}
+
+TEST(ProcessSpawn, ChildGetsOwnPid)
+{
+	MemorySpace mem;
+	const auto child = build_elf(0x1000, 0x1000, {
+		li(11, kSysProcessGetpid), sc_inst(),
+		std_inst(3, 0, 0x2110),
+		li(3, 0), li(11, kSysPpuThreadExit), sc_inst(),
+	});
+	program(mem, 0x100, {
+		li(11, kSysProcessGetpid), sc_inst(),
+		std_inst(3, 0, 0x2120),
+		li(3, 0x2130), li(4, kDefaultThreadPriority), li(5, 0), li(6, 0), li(7, 0), li(8, 0), li(9, 0),
+		li(11, kSysProcessSpawn), sc_inst(),
+		li(11, kSysPpuThreadYield), sc_inst(),
+		li(3, 0), li(11, kSysProcessExit), sc_inst(),
+	});
+	PpuState st{mem};
+	st.nia = 0x100;
+	PpuKernel k;
+	k.set_spawn_image(child, "self-identity");
+
+	const KernelRunResult r = k.run(st, 512);
+	ASSERT_TRUE(r.exited);
+	EXPECT_EQ(rdu64(mem.raw() + 0x2120), 1ull); // root keeps pid 1
+	EXPECT_EQ(rdu64(mem.raw() + 0x2110), 2ull); // child sees pid 2
+}
+
+TEST(ProcessSpawn, ChildProcessExitKillsOnlyChild)
+{
+	MemorySpace mem;
+	// Child calls _sys_process_exit(0x33): its process must terminate without
+	// ending the root's run.
+	const auto child = build_elf(0x1000, 0x1000, {
+		li(3, 0x33), li(11, kSysProcessExit), sc_inst(),
+	});
+	program(mem, 0x100, {
+		li(3, 0x2030), li(4, kDefaultThreadPriority), li(5, 0), li(6, 0), li(7, 0), li(8, 0), li(9, 0),
+		li(11, kSysProcessSpawn), sc_inst(),
+		li(11, kSysPpuThreadYield), sc_inst(),
+		li(3, 0x41), li(11, kSysProcessExit), sc_inst(),
+	});
+	PpuState st{mem};
+	st.nia = 0x100;
+	PpuKernel k;
+	k.set_spawn_image(child, "exiter");
+
+	const KernelRunResult r = k.run(st, 512);
+	ASSERT_TRUE(r.exited);
+	EXPECT_FALSE(r.deadlock);
+	EXPECT_FALSE(r.illegal);
+	EXPECT_EQ(r.exit_code, 0x41); // root still controls the run exit
+	ASSERT_EQ(k.process_count(), 2u);
+	EXPECT_FALSE(k.process_at(1).alive);
+EXPECT_EQ(k.process_at(1).exit_status, 0x33);
 }

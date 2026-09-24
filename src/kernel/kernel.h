@@ -33,6 +33,7 @@ enum SyscallId : u32
 	kSysProcessGetNumberOfObject  = 12,
 	kSysProcessGetId              = 13,
 	kSysProcessGetppid            = 18,
+	kSysProcessSpawn              = 21, // _sys_process_spawn (child from set_spawn_image)
 	kSysProcessGetSdkVersion      = 25,
 	kSysPpuThreadCreate           = 41,
 	kSysPpuThreadExit             = 42,
@@ -1088,6 +1089,21 @@ public:
 	const PpuProcess& process_at(std::size_t i) const;
 	u32 current_pid() const;
 
+	// Spawn image backing _sys_process_spawn (21). The host registers the child
+	// image (a big-endian PPU64 ET_EXEC) before `run`; the syscall consumes it
+	// on success (one-shot). `name` labels the process record / its primary
+	// thread. Empty image -> the spawn syscall reports CELL_ENOENT.
+	void set_spawn_image(std::vector<u8> bytes, std::string name = {});
+	bool has_spawn_image() const;
+	const std::vector<u8>& spawn_image() const;
+	const std::string& spawn_image_name() const;
+
+	// Marks a child process record terminated (alive=false, exit_status set),
+	// which is how a non-root process's primary threads and sys_process_exit
+	// signal completion. The root process (pid == pid()) never goes through
+	// this: its exit is the run's ProcessExit path.
+	void mark_process_exited(u32 pid, s32 status);
+
 private:
 	DispatchResult handle_ppu_thread_create(ppu::PpuState& s);
 	DispatchResult handle_ppu_thread_exit(ppu::PpuState& s);
@@ -1123,6 +1139,7 @@ private:
 	DispatchResult handle_process_get_id(ppu::PpuState& s);
 	DispatchResult handle_process_getppid(ppu::PpuState& s);
 	DispatchResult handle_process_get_sdk_version(ppu::PpuState& s);
+	DispatchResult handle_process_spawn(ppu::PpuState& s);
 
 	DispatchResult handle_memory_container_create(ppu::PpuState& s);
 	DispatchResult handle_memory_allocate(ppu::PpuState& s);
@@ -1379,6 +1396,8 @@ private:
 	u32 process_sdk_version_ = 0; // SYS_PROCESS_PARAM sdk version (0 until a loader sets it)
 	std::vector<PpuProcess> processes_; // spawn-model process records (root first)
 	u32 next_pid_ = 2;            // pid for the next spawned child (root is pid_)
+	std::vector<u8> spawn_image_; // host-registered child image (consumed on spawn)
+	std::string spawn_image_name_; // label for the child process / primary thread
 	NowFn clock_;
 	std::ostream* console_;
 
