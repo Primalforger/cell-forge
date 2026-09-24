@@ -394,3 +394,148 @@ TEST(PpuThreadTls, DestroyFreedBlockIsReallocatedFirstFit)
 	    static_cast<std::uint32_t>(rdu64(mem.raw() + 0x4018)));
 	EXPECT_EQ(k.thread_at(0).tls_size, 0x40u);
 }
+
+// ---------------------------------------------------------------------------
+// Create-time TLS preset (_sys_ppu_thread_create, 52)
+// ---------------------------------------------------------------------------
+
+// Installs a ppu_thread_param_t {u64 entry; u32 tls} at `ea` and drives the
+// stop/start/join lifecycle from the root program at 0x100.
+void install_param(MemorySpace& mem, std::uint32_t ea, std::uint32_t entry,
+    std::uint32_t tls)
+{
+	put32(mem.raw() + ea, 0);
+	put32(mem.raw() + ea + 4, entry);
+	put32(mem.raw() + ea + 8, tls);
+}
+
+TEST(PpuThreadTls, CreatePresetTlsSetsChildR13)
+{
+	// Child created via 52 with param->tls = 0x9000 must start with r13 =
+	// 0x9000 (recorded by the child and kept in the thread state), and the
+	// area must be marked external so sys 61 can never free it.
+	MemorySpace mem;
+	install_param(mem, 0x4400, 0x600, 0x9000);
+	program(mem, 0x600, {
+		li(4, 0x4020), stw(13, 4, 0), // record r13 (TLS pointer) in guest RAM
+		li(3, 7), li(11, kSysPpuThreadExit), sc_inst(),
+	});
+	program(mem, 0x100, {
+		stdu(1, 1, -0x4000),
+		li(3, 0x4000), li(4, 0x4400), li(5, 0), li(6, 0), li(7, 10), li(8, 0x1000),
+		li(9, 1), li(10, 0), li(11, kSysPpuThreadCreateDebug), sc_inst(),
+		ld(3, 0, 0x4000), li(11, kSysPpuThreadStart), sc_inst(),
+		ld(3, 0, 0x4000), li(4, 0x4010), li(11, kSysPpuThreadJoin), sc_inst(),
+		li(3, 0), li(11, kSysProcessExit), sc_inst(),
+	});
+	PpuState st{mem};
+	st.nia = 0x100;
+	PpuKernel k;
+
+	const KernelRunResult r = k.run(st, 256);
+	ASSERT_TRUE(r.exited);
+	EXPECT_FALSE(r.deadlock);
+	EXPECT_FALSE(r.illegal);
+	EXPECT_FALSE(r.unhandled_syscall);
+	EXPECT_FALSE(r.step_limit);
+	EXPECT_EQ(r.exit_code, 0);
+	EXPECT_EQ(rdu64(mem.raw() + 0x4010), 7u);        // joined child value
+
+	EXPECT_EQ(rdu32(mem.raw() + 0x4020), 0x9000u);   // child saw r13 = TLS ptr
+
+	ASSERT_EQ(k.thread_count(), 2u);
+	const PpuVirtualThread& child = k.thread_at(1);
+	EXPECT_TRUE(child.exited);
+	EXPECT_EQ(child.tls_ea, 0x9000u);
+	EXPECT_EQ(child.tls_size, 0u);
+	EXPECT_TRUE(child.tls_external);
+	EXPECT_EQ(child.ctx.gpr[13], 0x9000u);
+	const PpuVirtualThread& root = k.thread_at(0);
+	EXPECT_EQ(root.tls_ea, 0u);
+	EXPECT_FALSE(root.tls_external);
+}
+
+TEST(PpuThreadTls, CreatePresetTlsCannotBeDestroyed)
+{
+	// A preset TLS area belongs to the creator, so the child's destroy_tls on
+	// its own r13 value must be CELL_EINVAL and leave the area untouched.
+	MemorySpace mem;
+	install_param(mem, 0x4400, 0x600, 0x9000);
+	program(mem, 0x600, {
+		li(3, 0x9000), li(11, kSysPpuThreadDestroyTls), sc_inst(),
+		li(4, 0x4020), stw(3, 4, 0), // record the result
+		li(3, 7), li(11, kSysPpuThreadExit), sc_inst(),
+	});
+	program(mem, 0x100, {
+		stdu(1, 1, -0x4000),
+		li(3, 0x4000), li(4, 0x4400), li(5, 0), li(6, 0), li(7, 10), li(8, 0x1000),
+		li(9, 1), li(10, 0), li(11, kSysPpuThreadCreateDebug), sc_inst(),
+		ld(3, 0, 0x4000), li(11, kSysPpuThreadStart), sc_inst(),
+		ld(3, 0, 0x4000), li(4, 0x4010), li(11, kSysPpuThreadJoin), sc_inst(),
+		li(3, 0), li(11, kSysProcessExit), sc_inst(),
+	});
+	PpuState st{mem};
+	st.nia = 0x100;
+	PpuKernel k;
+
+	const KernelRunResult r = k.run(st, 256);
+	ASSERT_TRUE(r.exited);
+	EXPECT_FALSE(r.deadlock);
+	EXPECT_FALSE(r.illegal);
+	EXPECT_FALSE(r.unhandled_syscall);
+	EXPECT_EQ(r.exit_code, 0);
+
+	EXPECT_EQ(rdu32(mem.raw() + 0x4020), kCellEinval); // refused, area kept
+
+	ASSERT_EQ(k.thread_count(), 2u);
+	const PpuVirtualThread& child = k.thread_at(1);
+	EXPECT_TRUE(child.exited);
+	EXPECT_EQ(child.tls_ea, 0x9000u);
+	EXPECT_TRUE(child.tls_external);
+	EXPECT_EQ(child.ctx.gpr[13], 0x9000u);
+}
+
+TEST(PpuThreadTls, CreateWithoutTlsAllowsRuntimeInitAndDestroy)
+{
+	// A null param->tls leaves the child free to run the normal 60/61 pair
+	// (tls_external defaults false): it initializes its own area and frees it.
+	MemorySpace mem;
+	put32(mem.raw() + 0x4000, 0x11223344);
+	install_param(mem, 0x4400, 0x600, 0);
+	program(mem, 0x600, {
+		li(3, 0x4000), li(4, 0x4010), li(11, kSysPpuThreadInitializeTls), sc_inst(),
+		ld(3, 0, 0x4010), li(11, kSysPpuThreadDestroyTls), sc_inst(),
+		li(3, 7), li(11, kSysPpuThreadExit), sc_inst(),
+	});
+	program(mem, 0x100, {
+		stdu(1, 1, -0x4000),
+		li(3, 0x4000), li(4, 0x4400), li(5, 0), li(6, 0), li(7, 10), li(8, 0x1000),
+		li(9, 1), li(10, 0), li(11, kSysPpuThreadCreateDebug), sc_inst(),
+		ld(3, 0, 0x4000), li(11, kSysPpuThreadStart), sc_inst(),
+		ld(3, 0, 0x4000), li(4, 0x4018), li(11, kSysPpuThreadJoin), sc_inst(),
+		li(3, 0), li(11, kSysProcessExit), sc_inst(),
+	});
+	PpuState st{mem};
+	st.nia = 0x100;
+	PpuKernel k;
+	k.set_process_tls(4, 8);
+
+	const KernelRunResult r = k.run(st, 256);
+	ASSERT_TRUE(r.exited);
+	EXPECT_FALSE(r.deadlock);
+	EXPECT_FALSE(r.illegal);
+	EXPECT_FALSE(r.unhandled_syscall);
+	EXPECT_EQ(r.exit_code, 0);
+
+	// init carved a block (rdu64 at 0x4010), destroy returned it to the heap,
+	// and the child reset its TLS state.
+	const std::uint32_t block = static_cast<std::uint32_t>(rdu64(mem.raw() + 0x4010));
+	EXPECT_GE(block, kUserAllocStart);
+	ASSERT_EQ(k.thread_count(), 2u);
+	const PpuVirtualThread& child = k.thread_at(1);
+	EXPECT_TRUE(child.exited);
+	EXPECT_EQ(child.tls_ea, 0u);
+	EXPECT_EQ(child.tls_size, 0u);
+	EXPECT_FALSE(child.tls_external);
+	EXPECT_EQ(child.ctx.gpr[13], 0u);
+}

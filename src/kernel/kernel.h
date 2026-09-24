@@ -564,8 +564,11 @@ struct PpuVirtualThread
 	// Per-thread TLS (sys 60/61). `tls_ea` is the block base handed out by
 	// sys_ppu_thread_initialize_tls and reclaimed by destroy_tls (0 = unset);
 	// r13 (ctx) points at tls_ea + kTlsSysAreaSize while the area is live.
+	// `tls_external` marks a TLS area supplied by _sys_ppu_thread_create's
+	// ppu_thread_param_t.tls: the kernel presets r13 but must never free it.
 	u32 tls_ea = 0;
 	u32 tls_size = 0;
+	bool tls_external = false;
 };
 
 // LV2 mutex object (sys_mutex_*, ids 100-104), kernel side. Waiters are

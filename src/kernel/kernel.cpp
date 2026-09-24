@@ -1188,7 +1188,11 @@ DispatchResult PpuKernel::handle_ppu_thread_create_debug(ppu::PpuState& s)
 	const u64 flags = s.gpr[9];
 	const u64 name_ea = s.gpr[10];
 
-	// param / param->entry may not be null (struct {u64 entry; u32 tls}).
+	// param / param->entry may not be null. Struct is {u64 entry; u32 tls}:
+	// `tls`, when non-null, is the pre-built TLS pointer the runtime hands the
+	// child (its r13 value, e.g. a block built by sys 60). The kernel presets
+	// the child's r13 but records the area as external (never reclaimed by
+	// sys 61), matching rpcs3's `param.tls` handling.
 	if (param_ea == 0 || !s.mem.valid(param_ea, 12))
 	{
 		s.gpr[3] = kCellEfault;
@@ -1200,6 +1204,7 @@ DispatchResult PpuKernel::handle_ppu_thread_create_debug(ppu::PpuState& s)
 		s.gpr[3] = kCellEfault;
 		return DispatchResult::Continue;
 	}
+	const u64 tls = read_be_u32(s, param_ea + 8);
 
 	if (prio < static_cast<s32>(kThreadPriorityMin) || prio > static_cast<s32>(kThreadPriorityMax))
 	{
@@ -1294,6 +1299,15 @@ DispatchResult PpuKernel::handle_ppu_thread_create_debug(ppu::PpuState& s)
 	child.ctx.gpr[4] = unk;
 	child.ctx.gpr[1] = base + stack_size;
 	child.ctx.nia = entry;
+	if (tls != 0)
+	{
+		// Pre-built TLS area from the creator: preset r13 at start, but mark
+		// it foreign so sys 61 refuses to free it (initializing one's own area
+		// via sys 60 is likewise refused: tls_ea is already set).
+		child.ctx.gpr[13] = tls;
+		child.tls_ea = static_cast<u32>(tls);
+		child.tls_external = true;
+	}
 
 	const u32 idx = static_cast<u32>(threads_.size());
 	threads_.push_back(std::move(child));
@@ -1519,11 +1533,12 @@ DispatchResult PpuKernel::handle_ppu_thread_destroy_tls(ppu::PpuState& s)
 	// by sys_ppu_thread_initialize_tls (the out-param, not r13). Only the
 	// owning thread may free its own area: a null or foreign address (that is,
 	// any call without a live, matching block) is CELL_EINVAL, since real lv2
-	// ties one TLS area to its thread. On success the area and r13 reset so a
-	// later initialize allocates a fresh block.
+	// ties one TLS area to its thread. TLS presets from _sys_ppu_thread_create
+	// (tls_external) belong to the creator and are never freed here. On success
+	// the area and r13 reset so a later initialize allocates a fresh block.
 	const u32 block = static_cast<u32>(s.gpr[3]);
 	PpuVirtualThread& t = threads_[current_];
-	if (block == 0 || t.tls_ea != block)
+	if (block == 0 || t.tls_external || t.tls_ea != block)
 	{
 		s.gpr[3] = kCellEinval;
 		return DispatchResult::Continue;
