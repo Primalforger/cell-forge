@@ -294,6 +294,8 @@ const SyscallEntry kSyscallTable[] = {
 	{18, "sys_process_getppid", 0, true, "returns the parent process id"},
 	{21, "_sys_process_spawn", 7, true, "spawns a child process from the registered spawn image"},
 	{25, "sys_process_get_sdk_version", 2, true, "queries the SDK version"},
+	{30, "_sys_process_get_paramsfo", 1, true, "reports the host title id (0x40 bytes, string at +1)"},
+	{31, "sys_process_get_ppu_guid", 1, true, "reports the caller process identity (its pid)"},
 	{41, "sys_ppu_thread_create", 7, true, "creates a virtual PPU thread"},
 	{42, "sys_ppu_thread_exit", 1, true, "exits the current thread"},
 	{43, "sys_ppu_thread_yield", 0, true, "yields the current thread"},
@@ -608,6 +610,8 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysProcessGetppid:           return {true, handle_process_getppid(state)};
 	case kSysProcessSpawn:             return {true, handle_process_spawn(state)};
 	case kSysProcessGetSdkVersion:     return {true, handle_process_get_sdk_version(state)};
+	case kSysProcessGetParamsfo:       return {true, handle_process_get_paramsfo(state)};
+	case kSysProcessGetPpuGuid:        return {true, handle_process_get_ppu_guid(state)};
 	case kSysPpuThreadCreate:          return {true, handle_ppu_thread_create(state)};
 	case kSysPpuThreadExit:            return {true, handle_ppu_thread_exit(state)};
 	case kSysPpuThreadYield:           return {true, handle_ppu_thread_yield(state)};
@@ -4472,6 +4476,45 @@ DispatchResult PpuKernel::handle_process_get_sdk_version(ppu::PpuState& s)
 	return DispatchResult::Continue;
 }
 
+DispatchResult PpuKernel::handle_process_get_paramsfo(ppu::PpuState& s)
+{
+	// _sys_process_get_paramsfo(u8* buffer): snapshots the host title id into
+	// a 0x40-byte buffer with the string at offset 1 (rpcs3 contract). With no
+	// configured title the syscall reports CELL_ENOENT without touching the
+	// buffer.
+	const u32 buf = static_cast<u32>(s.gpr[3]);
+	if (buf == 0 || !s.mem.valid(buf, 0x40))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	if (title_id_.empty())
+	{
+		s.gpr[3] = kCellEnoent;
+		return DispatchResult::Continue;
+	}
+	std::memset(s.mem.ptr(buf), 0, 0x40);
+	std::memcpy(s.mem.ptr(buf) + 1, title_id_.c_str(), std::min<std::size_t>(title_id_.size(), 9));
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_process_get_ppu_guid(ppu::PpuState& s)
+{
+	// sys_process_get_ppu_guid(u64* guid): CellForge contract (RPCS3 NULL_FUNC).
+	// Every CellForge process shares one address space, so the meaningful
+	// identity is its pid; that is what the syscall reports.
+	const u32 guid_ea = static_cast<u32>(s.gpr[3]);
+	if (guid_ea == 0 || !s.mem.valid(guid_ea, 8))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	write_be_u64(s, guid_ea, current_pid());
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
 DispatchResult PpuKernel::handle_process_spawn(ppu::PpuState& s)
 {
 	// _sys_process_spawn(u32* pid_out, s32 prio, u64 flags, void* stack,
@@ -8200,6 +8243,16 @@ const std::vector<u8>& PpuKernel::spawn_image() const
 const std::string& PpuKernel::spawn_image_name() const
 {
 	return spawn_image_name_;
+}
+
+void PpuKernel::set_title_id(std::string id)
+{
+	title_id_ = std::move(id);
+}
+
+const std::string& PpuKernel::title_id() const
+{
+	return title_id_;
 }
 
 s32 PpuKernel::exit_code() const

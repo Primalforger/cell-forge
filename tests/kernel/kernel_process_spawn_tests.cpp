@@ -651,3 +651,108 @@ TEST(ProcessWait, NullStatusPointerAllowed)
 	EXPECT_FALSE(k.process_at(1).alive);
 	EXPECT_EQ(k.process_at(1).exit_status, 0x15);
 }
+
+TEST(ProcessGuid, ParamsfoNoTitleReportsEnoent)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	PpuState c{mem};
+	c.gpr[3] = 0x2000;
+	setup_syscall(c, kSysProcessGetParamsfo);
+	ASSERT_TRUE(k.dispatch(c).handled);
+	EXPECT_EQ(c.gpr[3], kCellEnoent);
+	EXPECT_EQ(rd32(mem.raw() + 0x2000), 0u); // buffer untouched
+}
+
+TEST(ProcessGuid, ParamsfoReportsConfiguredTitle)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	k.set_title_id("BLUS30001");
+	PpuState c{mem};
+	c.gpr[3] = 0x2000;
+	setup_syscall(c, kSysProcessGetParamsfo);
+	ASSERT_TRUE(k.dispatch(c).handled);
+	EXPECT_EQ(c.gpr[3], kCellOk);
+	EXPECT_EQ(mem.raw()[0x2000], 0); // offset 0 stays zeroed
+	EXPECT_EQ(mem.raw()[0x2001], 'B');
+	EXPECT_EQ(mem.raw()[0x2009], '1');
+	EXPECT_EQ(mem.raw()[0x200A], 0); // 9-byte cap, rest zeroed
+	EXPECT_EQ(mem.raw()[0x203F], 0); // tail of the 0x40 buffer
+}
+
+TEST(ProcessGuid, ParamsfoBadBufferFaults)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	for (const std::uint32_t bad : {0u, 0xffffffffu})
+	{
+		PpuState c{mem};
+		c.gpr[3] = bad;
+		setup_syscall(c, kSysProcessGetParamsfo);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		EXPECT_EQ(c.gpr[3], kCellEfault);
+	}
+}
+
+TEST(ProcessGuid, PpuGuidReportsPid)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	PpuState c{mem};
+	c.gpr[3] = 0x2040;
+	setup_syscall(c, kSysProcessGetPpuGuid);
+	ASSERT_TRUE(k.dispatch(c).handled);
+	EXPECT_EQ(c.gpr[3], kCellOk);
+	EXPECT_EQ(rdu64(mem.raw() + 0x2040), 1ull); // bare kernel's own pid
+}
+
+TEST(ProcessGuid, PpuGuidBadPointerFaults)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	PpuState c{mem};
+	c.gpr[3] = 0;
+	setup_syscall(c, kSysProcessGetPpuGuid);
+	ASSERT_TRUE(k.dispatch(c).handled);
+	EXPECT_EQ(c.gpr[3], kCellEfault);
+}
+
+TEST(ProcessGuid, IdentitiesDuringRun)
+{
+	MemorySpace mem;
+	// Child reads paramsfo (title configured) and its own ppu guid.
+	const auto child = build_elf(0x1000, 0x1000, {
+		li(3, 0x2300), li(11, kSysProcessGetParamsfo), sc_inst(),
+		std_inst(3, 0, 0x2310),
+		li(3, 0x2320), li(11, kSysProcessGetPpuGuid), sc_inst(),
+		std_inst(3, 0, 0x2330),
+		li(3, 0), li(11, kSysPpuThreadExit), sc_inst(),
+	});
+	program(mem, 0x100, {
+		// root ppu guid before spawning: pid 1
+		li(3, 0x2200), li(11, kSysProcessGetPpuGuid), sc_inst(),
+		std_inst(3, 0, 0x2210),
+		li(3, 0x2000), li(4, kDefaultThreadPriority), li(5, 0), li(6, 0), li(7, 0), li(8, 0), li(9, 0),
+		li(11, kSysProcessSpawn), sc_inst(),
+		li(11, kSysPpuThreadYield), sc_inst(),
+		li(3, 0x41), li(11, kSysProcessExit), sc_inst(),
+	});
+	PpuState st{mem};
+	st.nia = 0x100;
+	PpuKernel k;
+	k.set_spawn_image(child, "guid");
+	k.set_title_id("PS3TEST01");
+
+	const KernelRunResult r = k.run(st, 512);
+	ASSERT_TRUE(r.exited);
+	EXPECT_FALSE(r.deadlock);
+	EXPECT_EQ(r.exit_code, 0x41);
+	EXPECT_EQ(rdu64(mem.raw() + 0x2200), 1ull); // root guid = pid 1
+	EXPECT_EQ(rdu64(mem.raw() + 0x2320), 2ull); // child guid = pid 2
+	EXPECT_EQ(rdu64(mem.raw() + 0x2330), static_cast<std::uint64_t>(kCellOk));
+	EXPECT_EQ(rdu64(mem.raw() + 0x2310), static_cast<std::uint64_t>(kCellOk));
+	EXPECT_EQ(mem.raw()[0x2301], 'P');
+	EXPECT_EQ(mem.raw()[0x2309], '1');
+	EXPECT_EQ(mem.raw()[0x230A], 0);
+}

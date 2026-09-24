@@ -35,6 +35,8 @@ enum SyscallId : u32
 	kSysProcessGetppid            = 18,
 	kSysProcessSpawn              = 21, // _sys_process_spawn (child from set_spawn_image)
 	kSysProcessGetSdkVersion      = 25,
+	kSysProcessGetParamsfo        = 30, // _sys_process_get_paramsfo (title snapshot)
+	kSysProcessGetPpuGuid         = 31, // sys_process_get_ppu_guid (identity: the pid)
 	kSysPpuThreadCreate           = 41,
 	kSysPpuThreadExit             = 42,
 	kSysPpuThreadYield            = 43,
@@ -1105,6 +1107,12 @@ public:
 	const std::vector<u8>& spawn_image() const;
 	const std::string& spawn_image_name() const;
 
+	// Title id backing _sys_process_get_paramsfo (30). Empty (default) makes
+	// the syscall report CELL_ENOENT; otherwise up to the first 9 characters
+	// are copied to guest buffer+1 (rpcs3 contract).
+	void set_title_id(std::string id);
+	const std::string& title_id() const;
+
 	// Marks a child process record terminated (alive=false, exit_status set),
 	// which is how a non-root process's primary threads and sys_process_exit
 	// signal completion. The root process (pid == pid()) never goes through
@@ -1146,6 +1154,8 @@ private:
 	DispatchResult handle_process_get_id(ppu::PpuState& s);
 	DispatchResult handle_process_getppid(ppu::PpuState& s);
 	DispatchResult handle_process_get_sdk_version(ppu::PpuState& s);
+	DispatchResult handle_process_get_paramsfo(ppu::PpuState& s);
+	DispatchResult handle_process_get_ppu_guid(ppu::PpuState& s);
 	DispatchResult handle_process_spawn(ppu::PpuState& s);
 
 	DispatchResult handle_memory_container_create(ppu::PpuState& s);
@@ -1406,6 +1416,7 @@ private:
 	u32 next_pid_ = 2;            // pid for the next spawned child (root is pid_)
 	std::vector<u8> spawn_image_; // host-registered child image (consumed on spawn)
 	std::string spawn_image_name_; // label for the child process / primary thread
+	std::string title_id_; // host title id reported by _sys_process_get_paramsfo
 	NowFn clock_;
 	std::ostream* console_;
 
