@@ -55,6 +55,14 @@ enum SyscallId : u32
 	kSysPpuThreadAtexitUnregister = 59, // drop hooks matching func+flags
 	kSysPpuThreadInitializeTls    = 60, // old-SDK: allocate TLS for the current thread
 	kSysPpuThreadDestroyTls       = 61, // old-SDK: free the current thread's TLS
+	kSysTraceStop               = 62, // DECR/DEX only: stub (ENOSYS)
+	kSysTraceUpdateTopIndex     = 63, // DECR/DEX only: stub (ENOSYS)
+	kSysTraceDestroy            = 64, // DECR/DEX only: stub (ENOSYS)
+	kSysTraceDrain              = 65, // DECR/DEX only: stub (ENOSYS)
+	kSysTraceAttachProcess      = 66, // DECR/DEX only: stub (ENOSYS)
+	kSysTraceAllocateBuffer     = 67, // DECR/DEX only: stub (ENOSYS)
+	kSysTraceFreeBuffer         = 68, // DECR/DEX only: stub (ENOSYS)
+	kSysTraceCreate2            = 69, // DECR/DEX only: stub (ENOSYS)
 	kSysTimerCreate               = 70,
 	kSysTimerDestroy              = 71,
 	kSysTimerGetInformation       = 72,
@@ -1247,6 +1255,7 @@ private:
 	DispatchResult handle_spu_thread_set_argument(ppu::PpuState& s);
 	DispatchResult handle_spu_thread_group_start_on_exit(ppu::PpuState& s);
 	DispatchResult handle_spu_unsupported(ppu::PpuState& s);
+	DispatchResult handle_trace_stub(ppu::PpuState& s);
 	DispatchResult handle_isolated_spu_create_interrupt_tag(ppu::PpuState& s);
 	DispatchResult handle_isolated_spu_set_int_mask(ppu::PpuState& s);
 	DispatchResult handle_vm_memory_map(ppu::PpuState& s);

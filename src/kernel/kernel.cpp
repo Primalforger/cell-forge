@@ -302,6 +302,14 @@ const SyscallEntry kSyscallTable[] = {
 	{59, "sys_ppu_thread_atexitunregister", 2, true, "removes atexit hooks matching func+flags"},
 	{60, "sys_ppu_thread_initialize_tls", 2, true, "allocates and copies the TLS image for the current thread"},
 	{61, "sys_ppu_thread_destroy_tls", 1, true, "releases the current thread's TLS block"},
+	{62, "sys_trace_stop", 1, true, "debug-console trace (stub: ENOSYS)"},
+	{63, "sys_trace_update_top_index", 2, true, "debug-console trace (stub: ENOSYS)"},
+	{64, "sys_trace_destroy", 1, true, "debug-console trace (stub: ENOSYS)"},
+	{65, "sys_trace_drain", 1, true, "debug-console trace (stub: ENOSYS)"},
+	{66, "sys_trace_attach_process", 3, true, "debug-console trace (stub: ENOSYS)"},
+	{67, "sys_trace_allocate_buffer", 4, true, "debug-console trace (stub: ENOSYS)"},
+	{68, "sys_trace_free_buffer", 1, true, "debug-console trace (stub: ENOSYS)"},
+	{69, "sys_trace_create2", 5, true, "debug-console trace (stub: ENOSYS)"},
 	{70, "sys_timer_create", 1, true, "creates a timer object"},
 	{71, "sys_timer_destroy", 1, true, "destroys a timer object"},
 	{72, "sys_timer_get_information", 2, true, "reads timer state/expiry/period"},
@@ -604,6 +612,14 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysPpuThreadAtexitUnregister: return {true, handle_ppu_thread_atexitunregister(state)};
 	case kSysPpuThreadInitializeTls:   return {true, handle_ppu_thread_initialize_tls(state)};
 	case kSysPpuThreadDestroyTls:      return {true, handle_ppu_thread_destroy_tls(state)};
+	case kSysTraceStop:              return {true, handle_trace_stub(state)};
+	case kSysTraceUpdateTopIndex:    return {true, handle_trace_stub(state)};
+	case kSysTraceDestroy:           return {true, handle_trace_stub(state)};
+	case kSysTraceDrain:             return {true, handle_trace_stub(state)};
+	case kSysTraceAttachProcess:     return {true, handle_trace_stub(state)};
+	case kSysTraceAllocateBuffer:    return {true, handle_trace_stub(state)};
+	case kSysTraceFreeBuffer:        return {true, handle_trace_stub(state)};
+	case kSysTraceCreate2:           return {true, handle_trace_stub(state)};
 	case kSysPpuThreadRename:          return {true, handle_ppu_thread_rename(state)};
 	case kSysPpuThreadRecoverPageFault:return {true, handle_ppu_thread_recover_page_fault(state)};
 	case kSysPpuThreadGetPageFaultContext: return {true, handle_ppu_thread_get_page_fault_context(state)};
@@ -4139,6 +4155,17 @@ DispatchResult PpuKernel::handle_spu_thread_group_start_on_exit(ppu::PpuState& s
 DispatchResult PpuKernel::handle_spu_unsupported(ppu::PpuState& s)
 {
 	// Unused syscall id (rpcs3 `uns_func`): logs and returns CELL_ENOSYS.
+	s.gpr[3] = kCellEnosys;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_trace_stub(ppu::PpuState& s)
+{
+	// sys_trace_* (62-69): the kernel trace facility exists only on DECR/DEX
+	// debug consoles and is absent from retail CEX. CellForge targets the
+	// user-facing surface, so the whole family is a stub: dispatchable but
+	// returning CELL_ENOSYS (the same "feature not implemented" rpcs3's
+	// `uns_func` yields). The current thread, if any, is left untouched.
 	s.gpr[3] = kCellEnosys;
 	return DispatchResult::Continue;
 }
