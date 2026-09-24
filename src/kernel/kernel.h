@@ -53,6 +53,8 @@ enum SyscallId : u32
 	kSysPpuThreadRecoverPageFault = 57,
 	kSysPpuThreadGetPageFaultContext = 58,
 	kSysPpuThreadAtexitUnregister = 59, // drop hooks matching func+flags
+	kSysPpuThreadInitializeTls    = 60, // old-SDK: allocate TLS for the current thread
+	kSysPpuThreadDestroyTls       = 61, // old-SDK: free the current thread's TLS
 	kSysTimerCreate               = 70,
 	kSysTimerDestroy              = 71,
 	kSysTimerGetInformation       = 72,
@@ -320,6 +322,16 @@ constexpr u32 kThreadCreateInterrupt    = 0x2; // SYS_PPU_THREAD_CREATE_INTERRUP
 constexpr u32 kMaxAtexitHandlers    = 8;
 constexpr u32 kAtexitSpawnStackSize = 0x4000;
 
+// Per-thread TLS (sys 60/61). These two syscalls only existed in the old SDK
+// (removed from later firmware, the same surface that left atexit 54/55/59),
+// where every thread initialized its TLS area at start and freed it at exit.
+// The loader registers the process TLS image (PT_TLS file/mem sizes) before
+// user code runs; sys 60 carves a per-thread block from the user heap with a
+// zeroed 0x30-byte system area followed by a copy of the image and zeroed BSS,
+// points r13 at the image (block + 0x30), and stores the block base in the
+// caller's tls_addr out-param (the handle sys 61 later frees).
+constexpr u32 kTlsSysAreaSize = 0x30; // per-thread system area before the image
+
 // SYS_*_OBJECT type ids (RPCS3 `Emu/Cell/lv2/sys_process.h`), consumed by
 // sys_process_get_number_of_object (12) and sys_process_get_id (13).
 constexpr u32 kSysMemObject               = 0x08; // mem container
@@ -548,6 +560,12 @@ struct PpuVirtualThread
 	std::vector<AtexitEntry> atexit_;       // registered hooks (drained on exit)
 	bool atexit_running = false;            // exit+atexit drain has started
 	s64 atexit_exit_value = 0;              // saved original exit value
+
+	// Per-thread TLS (sys 60/61). `tls_ea` is the block base handed out by
+	// sys_ppu_thread_initialize_tls and reclaimed by destroy_tls (0 = unset);
+	// r13 (ctx) points at tls_ea + kTlsSysAreaSize while the area is live.
+	u32 tls_ea = 0;
+	u32 tls_size = 0;
 };
 
 // LV2 mutex object (sys_mutex_*, ids 100-104), kernel side. Waiters are
@@ -1031,6 +1049,11 @@ public:
 	void set_console(std::ostream* out);
 	std::ostream* console() const;
 
+	// Process TLS image backing sys 60/61 (PT_TLS filesz/memsz). A loader (or
+	// a test) registers this before creating user threads; `mem_size` is forced
+	// at least `seg_size` so callers may pass a raw ELF PT_TLS pair as-is.
+	void set_process_tls(u32 seg_size, u32 mem_size);
+
 private:
 	DispatchResult handle_ppu_thread_create(ppu::PpuState& s);
 	DispatchResult handle_ppu_thread_exit(ppu::PpuState& s);
@@ -1051,6 +1074,8 @@ private:
 	DispatchResult handle_ppu_thread_atexitspawn(ppu::PpuState& s);
 	DispatchResult handle_ppu_thread_atexitregister(ppu::PpuState& s);
 	DispatchResult handle_ppu_thread_atexitunregister(ppu::PpuState& s);
+	DispatchResult handle_ppu_thread_initialize_tls(ppu::PpuState& s);
+	DispatchResult handle_ppu_thread_destroy_tls(ppu::PpuState& s);
 
 	// Atexit drain helpers (called only with `current_` valid): `arm` plants a
 	// 2-word trampoline on the exiting thread's stack and jumps it into
@@ -1326,6 +1351,8 @@ private:
 	u32 next_tid_ = 0;                    // id for the next created thread
 	u64 stack_cur_ = kStackRegionEnd;     // next free stack byte (grows down)
 	u64 quantum_ = 4096;                  // guest instructions per thread slice
+	u32 tls_seg_size_ = 0;                // PT_TLS image bytes (set_process_tls)
+	u32 tls_mem_size_ = 0;                // PT_TLS mem size incl. BSS (0 = unset)
 
 	// ---- LV2 sync objects (sys_mutex_* / sys_cond_* / sys_semaphore_* / rwlock)
 	std::vector<KernelMutex> mutexes_;

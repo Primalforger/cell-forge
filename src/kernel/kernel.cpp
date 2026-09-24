@@ -300,6 +300,8 @@ const SyscallEntry kSyscallTable[] = {
 	{57, "sys_ppu_thread_recover_page_fault", 1, true, "recovers a suspended page-fault thread"},
 	{58, "sys_ppu_thread_get_page_fault_context", 2, true, "snapshots a page-fault thread's context"},
 	{59, "sys_ppu_thread_atexitunregister", 2, true, "removes atexit hooks matching func+flags"},
+	{60, "sys_ppu_thread_initialize_tls", 2, true, "allocates and copies the TLS image for the current thread"},
+	{61, "sys_ppu_thread_destroy_tls", 1, true, "releases the current thread's TLS block"},
 	{70, "sys_timer_create", 1, true, "creates a timer object"},
 	{71, "sys_timer_destroy", 1, true, "destroys a timer object"},
 	{72, "sys_timer_get_information", 2, true, "reads timer state/expiry/period"},
@@ -563,6 +565,7 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	     id == kSysPpuThreadJoin || id == kSysPpuThreadDetach ||
 	     id == kSysPpuThreadAtexitSpawn || id == kSysPpuThreadAtexitRegister ||
 	     id == kSysPpuThreadAtexitUnregister ||
+	     id == kSysPpuThreadInitializeTls || id == kSysPpuThreadDestroyTls ||
 	     id == kSysMutexLock || id == kSysMutexTrylock ||
 	     id == kSysMutexUnlock || id == kSysCondWait ||
 	     id == kSysSemaphoreWait ||
@@ -599,6 +602,8 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysPpuThreadAtexitSpawn:   return {true, handle_ppu_thread_atexitspawn(state)};
 	case kSysPpuThreadAtexitRegister:return {true, handle_ppu_thread_atexitregister(state)};
 	case kSysPpuThreadAtexitUnregister: return {true, handle_ppu_thread_atexitunregister(state)};
+	case kSysPpuThreadInitializeTls:   return {true, handle_ppu_thread_initialize_tls(state)};
+	case kSysPpuThreadDestroyTls:      return {true, handle_ppu_thread_destroy_tls(state)};
 	case kSysPpuThreadRename:          return {true, handle_ppu_thread_rename(state)};
 	case kSysPpuThreadRecoverPageFault:return {true, handle_ppu_thread_recover_page_fault(state)};
 	case kSysPpuThreadGetPageFaultContext: return {true, handle_ppu_thread_get_page_fault_context(state)};
@@ -1437,6 +1442,96 @@ DispatchResult PpuKernel::handle_ppu_thread_atexitunregister(ppu::PpuState& s)
 	{
 		return e.func == func && e.flags == flags;
 	});
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_ppu_thread_initialize_tls(ppu::PpuState& s)
+{
+	// sys_ppu_thread_initialize_tls(segment_addr, tls_addr): old-SDK one-shot
+	// TLS setup for the calling thread. The loader registered the process TLS
+	// image via set_process_tls; this call hands `segment_addr`, which usually
+	// holds the `.tbss`-stripped first-instance image. A block
+	//
+	//     [ 0x30 zeroed system area | seg_size image bytes | zeroed BSS ]
+	//
+	// (16-aligned, sized from the mem size) is carved from the user heap, r13
+	// points at the image (block + 0x30), and `*tls_addr` holds the block base
+	// that sys_ppu_thread_destroy_tls later frees. A thread may initialize
+	// only once: further calls return CELL_EAGAIN (old rpcs3 was a no-op).
+	//
+	// Errors: no registered TLS image -> CELL_EINVAL, null segment -> EINVAL,
+	// bad segment out of range -> CELL_EFAULT, bad out-param -> CELL_EFAULT,
+	// heap exhaustion -> CELL_ENOMEM.
+	const u32 seg_ea = static_cast<u32>(s.gpr[3]);
+	const u32 out_ea = static_cast<u32>(s.gpr[4]);
+
+	if (tls_mem_size_ == 0 || seg_ea == 0)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	if (out_ea == 0 || !s.mem.valid(out_ea, 8))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+
+	PpuVirtualThread& t = threads_[current_];
+	if (t.tls_ea != 0)
+	{
+		s.gpr[3] = kCellEagain;
+		return DispatchResult::Continue;
+	}
+
+	const u32 block_size = (tls_mem_size_ + kTlsSysAreaSize + 15u) & ~15u;
+	const u32 block = alloc_mem(block_size, 16, 0);
+	if (block == 0)
+	{
+		s.gpr[3] = kCellEnomem;
+		return DispatchResult::Continue;
+	}
+
+	u8* p = s.mem.ptr(block);
+	std::memset(p, 0, block_size);
+	if (tls_seg_size_ != 0)
+	{
+		if (!s.mem.valid(seg_ea, tls_seg_size_))
+		{
+			release_mem(block);
+			s.gpr[3] = kCellEfault;
+			return DispatchResult::Continue;
+		}
+		std::memcpy(p + kTlsSysAreaSize, s.mem.ptr(seg_ea), tls_seg_size_);
+	}
+
+	t.tls_ea = block;
+	t.tls_size = block_size;
+	write_be_u64(s, out_ea, block);
+	s.gpr[13] = static_cast<u64>(block) + kTlsSysAreaSize;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_ppu_thread_destroy_tls(ppu::PpuState& s)
+{
+	// sys_ppu_thread_destroy_tls(tls_addr): releases the block base handed out
+	// by sys_ppu_thread_initialize_tls (the out-param, not r13). Only the
+	// owning thread may free its own area: a null or foreign address (that is,
+	// any call without a live, matching block) is CELL_EINVAL, since real lv2
+	// ties one TLS area to its thread. On success the area and r13 reset so a
+	// later initialize allocates a fresh block.
+	const u32 block = static_cast<u32>(s.gpr[3]);
+	PpuVirtualThread& t = threads_[current_];
+	if (block == 0 || t.tls_ea != block)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	release_mem(block);
+	t.tls_ea = 0;
+	t.tls_size = 0;
+	s.gpr[13] = 0;
 	s.gpr[3] = kCellOk;
 	return DispatchResult::Continue;
 }
@@ -8131,6 +8226,12 @@ void PpuKernel::set_console(std::ostream* out)
 std::ostream* PpuKernel::console() const
 {
 	return console_;
+}
+
+void PpuKernel::set_process_tls(u32 seg_size, u32 mem_size)
+{
+	tls_seg_size_ = seg_size;
+	tls_mem_size_ = std::max(mem_size, seg_size);
 }
 
 } // namespace cellforge::kernel
