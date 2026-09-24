@@ -4560,10 +4560,54 @@ DispatchResult PpuKernel::handle_process_spawn(ppu::PpuState& s)
 
 DispatchResult PpuKernel::handle_process_wait_for_child(ppu::PpuState& s)
 {
-	// sys_process_wait_for_child(u32 pid, u64* status, u32 unk): no child
-	// processes can be spawned, so a wait completes immediately (RPCS3 TODO).
-	s.gpr[3] = kCellOk;
-	return DispatchResult::Continue;
+	// sys_process_wait_for_child(u32 pid, u64* status, u32 unk):
+	// CellForge contract (RPCS3 leaves this stubbed): blocks the calling
+	// thread until its child process record dies, then writes the child's
+	// exit status. The caller must be the child's parent; a nonexistent pid is
+	// ESRCH, a non-child is EPERM. `status` may be nulled to wait without
+	// reading a result. The wakeup happens in mark_process_exited, which
+	// resumes the waiter at the sc word with gpr[3]=CELL_OK (mirroring an
+	// rpcs3-style thread join).
+	const u32 child_pid = static_cast<u32>(s.gpr[3]);
+	const u32 status_ea = static_cast<u32>(s.gpr[4]);
+
+	const s32 idx = find_process(child_pid);
+	if (idx < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	// Only a parent waits on its child (and a process cannot wait on itself:
+	// a record's parent_pid never equals its own pid).
+	if (processes_[static_cast<std::size_t>(idx)].parent_pid != current_pid())
+	{
+		s.gpr[3] = kCellEperm;
+		return DispatchResult::Continue;
+	}
+	if (status_ea != 0 && !s.mem.valid(status_ea, 8))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+
+	const PpuProcess& child = processes_[static_cast<std::size_t>(idx)];
+	if (!child.alive)
+	{
+		// Already exited: report immediately.
+		s.gpr[3] = status_ea == 0
+		               ? kCellOk
+		               : (write_be_u64(s, status_ea,
+		                               static_cast<u64>(static_cast<s64>(child.exit_status)))
+		                          ? kCellOk
+		                          : kCellEfault);
+		return DispatchResult::Continue;
+	}
+
+	// Child still running: park the caller until it dies.
+	threads_[current_].wait_child_active = true;
+	threads_[current_].wait_child_pid = child_pid;
+	threads_[current_].wait_status_ea = status_ea;
+	return DispatchResult::Blocked;
 }
 
 DispatchResult PpuKernel::handle_process_get_status(ppu::PpuState& s)
@@ -8104,6 +8148,37 @@ void PpuKernel::mark_process_exited(u32 pid, s32 status)
 	PpuProcess& p = processes_[static_cast<std::size_t>(idx)];
 	p.alive = false;
 	p.exit_status = status;
+	complete_process_waits(pid, status);
+}
+
+void PpuKernel::complete_process_waits(u32 dead_pid, s32 status)
+{
+	// Process `dead_pid` just died: write its exit status into every blocked
+	// waiter's guest out-pointer and make those waiters runnable again.
+	for (std::size_t j = 0; j < threads_.size(); j++)
+	{
+		PpuVirtualThread& w = threads_[j];
+		if (!w.wait_child_active || w.wait_child_pid != dead_pid)
+		{
+			continue;
+		}
+		if (w.wait_status_ea != 0 && !write_be_u64(w.ctx, w.wait_status_ea,
+		                                           static_cast<u64>(static_cast<s64>(status))))
+		{
+			w.ctx.gpr[3] = kCellEfault;
+		}
+		else
+		{
+			w.ctx.gpr[3] = kCellOk;
+		}
+		w.ctx.nia += 4;
+		w.ctx.syscall = 0;
+		w.ctx.halted = false;
+		w.wait_child_active = false;
+		w.wait_child_pid = 0;
+		w.wait_status_ea = 0;
+		ready_.push_back(static_cast<u32>(j));
+	}
 }
 
 void PpuKernel::set_spawn_image(std::vector<u8> bytes, std::string name)

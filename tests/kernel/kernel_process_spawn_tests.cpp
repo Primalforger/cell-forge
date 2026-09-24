@@ -503,7 +503,151 @@ TEST(ProcessSpawn, ChildProcessExitKillsOnlyChild)
 	EXPECT_FALSE(r.deadlock);
 	EXPECT_FALSE(r.illegal);
 	EXPECT_EQ(r.exit_code, 0x41); // root still controls the run exit
-	ASSERT_EQ(k.process_count(), 2u);
+ASSERT_EQ(k.process_count(), 2u);
 	EXPECT_FALSE(k.process_at(1).alive);
-EXPECT_EQ(k.process_at(1).exit_status, 0x33);
+	EXPECT_EQ(k.process_at(1).exit_status, 0x33);
+}
+
+TEST(ProcessWait, ImmediateDeadChildReportsStatus)
+{
+	MemorySpace mem;
+	// Child exits 0x33 via _sys_process_exit before the root waits.
+	const auto child = build_elf(0x1000, 0x1000, {
+		li(3, 0x33), li(11, kSysProcessExit), sc_inst(),
+	});
+	program(mem, 0x100, {
+		li(3, 0x2000), li(4, kDefaultThreadPriority), li(5, 0), li(6, 0), li(7, 0), li(8, 0), li(9, 0),
+		li(11, kSysProcessSpawn), sc_inst(),
+		li(11, kSysPpuThreadYield), sc_inst(), // child runs and exits 0x33
+		// wait_for_child(2, &0x2040, 0) -> immediate report of 0x33
+		li(3, 2), li(4, 0x2040), li(5, 0), li(11, kSysProcessWaitForChild), sc_inst(),
+		std_inst(3, 0, 0x2050),
+		li(3, 0x41), li(11, kSysProcessExit), sc_inst(),
+	});
+	PpuState st{mem};
+	st.nia = 0x100;
+	PpuKernel k;
+	k.set_spawn_image(child, "quick-exit");
+
+	const KernelRunResult r = k.run(st, 512);
+	ASSERT_TRUE(r.exited);
+	EXPECT_FALSE(r.deadlock);
+	EXPECT_FALSE(r.illegal);
+	EXPECT_EQ(r.exit_code, 0x41);
+	EXPECT_EQ(rdu64(mem.raw() + 0x2050), static_cast<std::uint64_t>(kCellOk));
+	EXPECT_EQ(rdu64(mem.raw() + 0x2040), 0x33ull); // reported exit status
+	EXPECT_FALSE(k.process_at(1).alive);
+	EXPECT_EQ(k.process_at(1).exit_status, 0x33);
+}
+
+TEST(ProcessWait, BlocksUntilChildDiesAndWritesStatus)
+{
+	MemorySpace mem;
+	// Child exits 0x22; the root blocks in wait_for_child until it dies.
+	const auto child = build_elf(0x1000, 0x1000, {
+		li(3, 0x22), li(11, kSysProcessExit), sc_inst(),
+	});
+	program(mem, 0x100, {
+		li(3, 0x2000), li(4, kDefaultThreadPriority), li(5, 0), li(6, 0), li(7, 0), li(8, 0), li(9, 0),
+		li(11, kSysProcessSpawn), sc_inst(),
+		// No yield: the root parks in wait_for_child and the child still runs.
+		li(3, 2), li(4, 0x2040), li(5, 0), li(11, kSysProcessWaitForChild), sc_inst(),
+		std_inst(3, 0, 0x2050),
+		li(3, 0x41), li(11, kSysProcessExit), sc_inst(),
+	});
+	PpuState st{mem};
+	st.nia = 0x100;
+	PpuKernel k;
+	k.set_spawn_image(child, "blocker");
+
+	const KernelRunResult r = k.run(st, 512);
+	ASSERT_TRUE(r.exited);
+	EXPECT_FALSE(r.deadlock);
+	EXPECT_FALSE(r.illegal);
+	EXPECT_EQ(r.exit_code, 0x41);
+	EXPECT_EQ(rdu64(mem.raw() + 0x2050), static_cast<std::uint64_t>(kCellOk));
+	EXPECT_EQ(rdu64(mem.raw() + 0x2040), 0x22ull); // wakeup wrote the status
+	EXPECT_FALSE(k.process_at(1).alive);
+	EXPECT_EQ(k.process_at(1).exit_status, 0x22);
+}
+
+TEST(ProcessWait, NonChildReportedEperm)
+{
+	MemorySpace mem;
+	// Child (pid 2) waits on the root process (pid 1): not its child -> EPERM.
+	const auto child = build_elf(0x1000, 0x1000, {
+		li(3, 1), li(4, 0x2200), li(5, 0), li(11, kSysProcessWaitForChild), sc_inst(),
+		std_inst(3, 0, 0x2210),
+		li(3, 0x42), li(11, kSysProcessExit), sc_inst(),
+	});
+	program(mem, 0x100, {
+		li(3, 0x2000), li(4, kDefaultThreadPriority), li(5, 0), li(6, 0), li(7, 0), li(8, 0), li(9, 0),
+		li(11, kSysProcessSpawn), sc_inst(),
+		li(11, kSysPpuThreadYield), sc_inst(),
+		li(3, 0x41), li(11, kSysProcessExit), sc_inst(),
+	});
+	PpuState st{mem};
+	st.nia = 0x100;
+	PpuKernel k;
+	k.set_spawn_image(child, "smart");
+
+	const KernelRunResult r = k.run(st, 512);
+	ASSERT_TRUE(r.exited);
+	EXPECT_FALSE(r.deadlock);
+	EXPECT_EQ(r.exit_code, 0x41);
+	EXPECT_EQ(rdu64(mem.raw() + 0x2210), static_cast<std::uint64_t>(kCellEperm));
+}
+
+TEST(ProcessWait, BadStatusPointerFaults)
+{
+	MemorySpace mem;
+	const auto child = build_elf(0x1000, 0x1000, {
+		li(3, 0), li(11, kSysProcessExit), sc_inst(),
+	});
+	program(mem, 0x100, {
+		li(3, 0x2000), li(4, kDefaultThreadPriority), li(5, 0), li(6, 0), li(7, 0), li(8, 0), li(9, 0),
+		li(11, kSysProcessSpawn), sc_inst(),
+		li(11, kSysPpuThreadYield), sc_inst(),
+		li(3, 2), li(4, -1), li(5, 0), li(11, kSysProcessWaitForChild), sc_inst(), // 0xFFFFFFFF: past RAM
+		std_inst(3, 0, 0x2050),
+		li(3, 0x41), li(11, kSysProcessExit), sc_inst(),
+	});
+	PpuState st{mem};
+	st.nia = 0x100;
+	PpuKernel k;
+	k.set_spawn_image(child, "pauser");
+
+	const KernelRunResult r = k.run(st, 512);
+	ASSERT_TRUE(r.exited);
+	EXPECT_FALSE(r.deadlock);
+	EXPECT_EQ(r.exit_code, 0x41);
+	EXPECT_EQ(rdu64(mem.raw() + 0x2050), static_cast<std::uint64_t>(kCellEfault));
+}
+
+TEST(ProcessWait, NullStatusPointerAllowed)
+{
+	MemorySpace mem;
+	const auto child = build_elf(0x1000, 0x1000, {
+		li(3, 0x15), li(11, kSysProcessExit), sc_inst(),
+	});
+	program(mem, 0x100, {
+		li(3, 0x2000), li(4, kDefaultThreadPriority), li(5, 0), li(6, 0), li(7, 0), li(8, 0), li(9, 0),
+		li(11, kSysProcessSpawn), sc_inst(),
+		li(11, kSysPpuThreadYield), sc_inst(),
+		li(3, 2), li(4, 0), li(5, 0), li(11, kSysProcessWaitForChild), sc_inst(),
+		std_inst(3, 0, 0x2050),
+		li(3, 0x41), li(11, kSysProcessExit), sc_inst(),
+	});
+	PpuState st{mem};
+	st.nia = 0x100;
+	PpuKernel k;
+	k.set_spawn_image(child, "nowait");
+
+	const KernelRunResult r = k.run(st, 512);
+	ASSERT_TRUE(r.exited);
+	EXPECT_FALSE(r.deadlock);
+	EXPECT_EQ(r.exit_code, 0x41);
+	EXPECT_EQ(rdu64(mem.raw() + 0x2050), static_cast<std::uint64_t>(kCellOk));
+	EXPECT_FALSE(k.process_at(1).alive);
+	EXPECT_EQ(k.process_at(1).exit_status, 0x15);
 }

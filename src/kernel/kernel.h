@@ -549,6 +549,13 @@ struct PpuVirtualThread
 	u32 join_target = 0;
 	u32 join_value_ea = 0;
 
+	// Blocking process-wait state (while `wait_child_active`): the child process
+	// pid being waited on and the guest u64 out-pointer for its exit status.
+	// `complete_process_waits` clears these when the child process dies.
+	bool wait_child_active = false;
+	u32 wait_child_pid = 0;
+	u32 wait_status_ea = 0;
+
 	// Sync-wait state: recursion depth this thread must restore when it next
 	// becomes a mutex owner after a sys_cond_wait release (0 = fresh hold).
 	u32 reacquire_locks = 0;
@@ -1330,6 +1337,7 @@ private:
 	s32 find_raw_spu(u32 id) const;     // index into `spus_`, or -1
 	std::size_t live_raw_spu_count() const; // live non-isolated spus (g_raw_spu_ctr)
 	void complete_joins(u32 exited_idx); // resume joiners of an exited thread
+	void complete_process_waits(u32 dead_pid, s32 status); // resume wait_for_child
 	u32 pick_next_ready();           // min priority, FIFO within a priority
 	void rotate_current();           // running thread to the back of ready_
 	void remove_current_from_ready();

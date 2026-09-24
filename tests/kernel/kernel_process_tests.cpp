@@ -171,7 +171,7 @@ TEST(DispatchProcess, SimpleQueries)
 		EXPECT_EQ(c.gpr[3], kCellOk);
 		EXPECT_EQ(rd32(mem.raw() + 0x2004), 0x12345678u);
 	}
-	// wait_for_child / get_status are immediate CELL_OK stubs.
+	// wait_for_child is ESRCH with no process table; get_status is a OK stub.
 	{
 		PpuState c{mem};
 		c.gpr[3] = 1;
@@ -179,7 +179,7 @@ TEST(DispatchProcess, SimpleQueries)
 		c.gpr[5] = 0;
 		setup_syscall(c, kSysProcessWaitForChild);
 		ASSERT_TRUE(k.dispatch(c).handled);
-		EXPECT_EQ(c.gpr[3], kCellOk);
+		EXPECT_EQ(c.gpr[3], kCellEsrch);
 	}
 	{
 		PpuState c{mem};
@@ -461,7 +461,7 @@ TEST(SyncRunProcess, ObjectIntrospection)
 		// get_status(0) -> OK
 		li(3, 0), li(11, kSysProcessGetStatus), sc_inst(),
 		std_inst(3, 0, 0x3008),
-		// wait_for_child(1, &0x3010, 0) -> OK (no children to wait for)
+		// wait_for_child(1, &0x3010, 0) -> EPERM (a process cannot wait on itself)
 		li(3, 1), li(4, 0x3010), li(5, 0), li(11, kSysProcessWaitForChild), sc_inst(),
 		std_inst(3, 0, 0x3018),
 		// get_sdk_version(0, &0x3020) -> 0
@@ -517,7 +517,7 @@ TEST(SyncRunProcess, ObjectIntrospection)
 
 	EXPECT_EQ(rdu64(mem.raw() + 0x3000), 0ull);                // getppid
 	EXPECT_EQ(rdu64(mem.raw() + 0x3008), static_cast<std::uint64_t>(kCellOk));
-	EXPECT_EQ(rdu64(mem.raw() + 0x3018), static_cast<std::uint64_t>(kCellOk));
+	EXPECT_EQ(rdu64(mem.raw() + 0x3018), static_cast<std::uint64_t>(kCellEperm));
 	EXPECT_EQ(rdu64(mem.raw() + 0x3028), static_cast<std::uint64_t>(kCellOk));
 	EXPECT_EQ(rd32(mem.raw() + 0x3020), 0u);                  // sdk version
 	EXPECT_EQ(rdu64(mem.raw() + 0x3050), static_cast<std::uint64_t>(kCellOk));
