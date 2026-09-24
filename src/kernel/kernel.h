@@ -531,6 +531,7 @@ struct PpuVirtualThread
 	ppu::PpuState ctx;
 
 	u32 id = 0;
+	u32 pid = 0; // owning process record (sys_process_getpid / getppid)
 	u32 priority = kDefaultThreadPriority;
 	std::array<char, 32> name{};
 	u64 stack_base = 0;
@@ -577,6 +578,21 @@ struct PpuVirtualThread
 	u32 tls_ea = 0;
 	u32 tls_size = 0;
 	bool tls_external = false;
+};
+
+// One process record under the kernel (the spawn model, slice 21/2/4/30/31).
+// CellForge follows the RPCS3 shared-address-space model: processes share the
+// single `MemorySpace`, the scheduler table, and the run() pass; only the
+// process ids are distinct. `run` registers a root process with the kernel's
+// `pid_` and parent 0; `_sys_process_spawn` later adds children. `alive` is
+// false once a process's threads are gone (drives wait_for_child/get_status).
+struct PpuProcess
+{
+	u32 pid = 0;          // process id (allocated from `next_pid_`)
+	u32 parent_pid = 0;   // pid of the spawning process (root: 0)
+	bool alive = true;    // running until the process's threads all finish
+	s32 exit_status = 0;  // exit status when the process terminates
+	std::string image;    // spawn source (root: empty)
 };
 
 // LV2 mutex object (sys_mutex_*, ids 100-104), kernel side. Waiters are
@@ -1065,6 +1081,13 @@ public:
 	// at least `seg_size` so callers may pass a raw ELF PT_TLS pair as-is.
 	void set_process_tls(u32 seg_size, u32 mem_size);
 
+	// Process table (spawn model). `process_count`/`process_at` mirror the fs
+	// introspection accessors; `current_pid` is the pid of the executing thread
+	// (falling back to `pid_` when no scheduler table exists).
+	std::size_t process_count() const;
+	const PpuProcess& process_at(std::size_t i) const;
+	u32 current_pid() const;
+
 private:
 	DispatchResult handle_ppu_thread_create(ppu::PpuState& s);
 	DispatchResult handle_ppu_thread_exit(ppu::PpuState& s);
@@ -1274,6 +1297,7 @@ private:
 	DispatchResult handle_vm_memory_map_different(ppu::PpuState& s);
 
 	s32 find_thread(u32 id) const;   // index into `threads_`, or -1
+	s32 find_process(u32 pid) const; // index into `processes_`, or -1
 	s32 find_mutex(u32 id) const;    // index into `mutexes_`, or -1
 	s32 find_cond(u32 id) const;     // index into `conds_`, or -1
 	s32 find_sem(u32 id) const;      // index into `semaphores_`, or -1
@@ -1353,6 +1377,8 @@ private:
 	u32 pid_;
 	s32 exit_code_;
 	u32 process_sdk_version_ = 0; // SYS_PROCESS_PARAM sdk version (0 until a loader sets it)
+	std::vector<PpuProcess> processes_; // spawn-model process records (root first)
+	u32 next_pid_ = 2;            // pid for the next spawned child (root is pid_)
 	NowFn clock_;
 	std::ostream* console_;
 

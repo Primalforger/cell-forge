@@ -173,9 +173,11 @@ bool event_flag_check_pattern(u64& pattern, u64 bitptn, u32 mode, u64& result)
 
 DispatchResult syscall_process_getpid(PpuKernel& k, ppu::PpuState& s)
 {
-	// sys_process_getpid() -> pid. RPCS3 returns 1 for self; our pid is
-	// configurable via PpuKernel::set_pid.
-	s.gpr[3] = k.pid();
+	// sys_process_getpid() -> pid of the executing thread's process. The root
+	// process (and every thread it creates) share the kernel `pid_`; spawned
+	// children (slice 21+) get their own. A bare kernel (no scheduler table)
+	// falls back to `pid_` like the pre-spawn model.
+	s.gpr[3] = k.current_pid();
 	return DispatchResult::Continue;
 }
 
@@ -1142,6 +1144,7 @@ DispatchResult PpuKernel::handle_ppu_thread_create(ppu::PpuState& s)
 
 	PpuVirtualThread child{s.mem};
 	child.id = tid;
+	child.pid = current_pid();
 	child.priority = static_cast<u32>(prio);
 	child.joinable = (flags & kThreadJoinable) != 0;
 	child.stack_base = base;
@@ -1305,6 +1308,7 @@ DispatchResult PpuKernel::handle_ppu_thread_create_debug(ppu::PpuState& s)
 
 	PpuVirtualThread child{s.mem};
 	child.id = tid;
+	child.pid = current_pid();
 	child.priority = static_cast<u32>(prio);
 	child.joinable = (flags & kThreadCreateJoinable) != 0;
 	child.started = false; // created stopped; sys (53) sys_ppu_thread_start runs it
@@ -4424,9 +4428,12 @@ DispatchResult PpuKernel::handle_vm_memory_map_different(ppu::PpuState& s)
 
 DispatchResult PpuKernel::handle_process_getppid(ppu::PpuState& s)
 {
-	// sys_process_getppid() -> u32. There are no child-spawn mechanisms, so the
-	// parent process id is always 0 (RPCS3's TODO stub returns 0).
-	s.gpr[3] = 0;
+	// sys_process_getppid() -> u32. Returns the parent pid of the executing
+	// thread's process; the root process has no parent (0), and children
+	// report the pid of the process that spawned them (slice 21+).
+	const u32 proc_pid = current_pid();
+	const s32 idx = find_process(proc_pid);
+	s.gpr[3] = idx >= 0 ? processes_[static_cast<std::size_t>(idx)].parent_pid : 0;
 	return DispatchResult::Continue;
 }
 
@@ -7809,10 +7816,16 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 	next_sync_id_ = 1;
 	guest_time_ns_ = 0;
 	process_sdk_version_ = 0;
+	// Spawn-model process table: the root process is the kernel's own pid, and
+	// the pid allocator hands out ids above it to `_sys_process_spawn` children.
+	processes_.clear();
+	next_pid_ = pid_ + 1;
+	processes_.push_back(PpuProcess{pid_, 0, true, 0, {}});
 
 	PpuVirtualThread primary{state.mem};
 	copy_state(primary.ctx, state);
 	primary.id = 0;
+	primary.pid = pid_;
 	primary.priority = kDefaultThreadPriority;
 	primary.primary = true;
 	// The primary thread owns the top slice of the guest stack region (no SELF
@@ -7938,6 +7951,35 @@ u32 PpuKernel::pid() const
 void PpuKernel::set_pid(u32 pid)
 {
 	pid_ = pid;
+}
+
+u32 PpuKernel::current_pid() const
+{
+	// The pid of the executing thread. A bare kernel (dispatch outside `run`)
+	// has no scheduler table, so it reports the kernel's own process id.
+	return threads_.empty() ? pid_ : threads_[current_].pid;
+}
+
+std::size_t PpuKernel::process_count() const
+{
+	return processes_.size();
+}
+
+const PpuProcess& PpuKernel::process_at(std::size_t i) const
+{
+	return processes_.at(i);
+}
+
+s32 PpuKernel::find_process(u32 pid) const
+{
+	for (std::size_t i = 0; i < processes_.size(); ++i)
+	{
+		if (processes_[i].pid == pid)
+		{
+			return static_cast<s32>(i);
+		}
+	}
+	return -1;
 }
 
 s32 PpuKernel::exit_code() const
