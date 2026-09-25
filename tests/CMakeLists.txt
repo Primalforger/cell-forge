@@ -43,6 +43,7 @@ add_executable(cellforge_tests
     kernel/kernel_prx_tests.cpp
     kernel/kernel_vm_tests.cpp
     kernel/kernel_game_tests.cpp
+    rsx/rsx_fifo_tests.cpp
 )
 
 target_compile_definitions(cellforge_tests PRIVATE
@@ -55,6 +56,7 @@ target_link_libraries(cellforge_tests PRIVATE
     cellforge_spu
     cellforge_ppu
     cellforge_kernel
+    cellforge_rsx
     GTest::gtest_main
 )
 

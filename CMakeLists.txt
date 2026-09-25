@@ -25,6 +25,7 @@ add_subdirectory(src/memory)
 add_subdirectory(src/spu)
 add_subdirectory(src/ppu)
 add_subdirectory(src/kernel)
+add_subdirectory(src/rsx)
 
 if(CELLFORGE_ENABLE_TESTS)
     enable_testing()
