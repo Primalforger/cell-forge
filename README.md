@@ -5,15 +5,34 @@ Research-grade PlayStation 3 emulator with hardware-adaptive CPU/GPU execution.
 See `CellForge_Full_PS3_Emulator_Roadmap.md` (parent directory) for the full
 roadmap, milestones, and development rules.
 
-## Milestone 0 (current)
+## Current state
 
-Project foundation:
+Foundation is in place and the CPU/memory/kernel slices are implemented:
 
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest)
+- Unit testing (GoogleTest, 551 tests)
 - Basic CLI executable
+
+Implemented so far:
+
+- **PPU** — instruction decoder, interpreter, x64 JIT, ELF loader
+- **SPU** — decoder, interpreter, JIT, MFC/DMA, 256 KiB local store
+- **Memory** — 256 MiB main RAM, heap allocator, memory containers, shared
+  memory mapper
+- **Kernel** — 223 syscalls across threads, processes, synchronization,
+  events, timers, filesystem, PRX, and `sys_game`; a deterministic
+  cooperative thread scheduler
+
+Not yet started: RSX graphics, audio, input, and networking. Track B
+(execution adapters, workload profiler, CUDA) is also outstanding.
+
+Run an image:
+
+```powershell
+build/windows-vs/src/emulator/Release/cellforge.exe game.elf
+```
 
 ## Prerequisites
 
