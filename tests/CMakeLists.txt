@@ -44,6 +44,7 @@ add_executable(cellforge_tests
     kernel/kernel_vm_tests.cpp
     kernel/kernel_game_tests.cpp
     rsx/rsx_fifo_tests.cpp
+    rsx/rsx_register_tests.cpp
 )
 
 target_compile_definitions(cellforge_tests PRIVATE
