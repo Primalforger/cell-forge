@@ -52,7 +52,9 @@ public:
 
 	bool valid(u32 ea, u32 size) const noexcept
 	{
-		return size <= kRamSize && ea <= kRamSize && (ea + size) <= kRamSize;
+		// 64-bit arithmetic: a u32 `ea + size` wraps (0xfffffff0 + 16 == 15) and
+		// would report a window spanning the top of the space as valid.
+		return static_cast<u64>(ea) + static_cast<u64>(size) <= kRamSize;
 	}
 
 	u8* raw() noexcept

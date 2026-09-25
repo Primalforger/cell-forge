@@ -12,6 +12,12 @@
 
 namespace cellforge::kernel {
 
+// Defined with the fs helpers below; forward-declared here so the early
+// exitspawn family (_sys_process_exit2, which sits with process dispatch) can
+// reuse the same capped guest-string read.
+static bool read_guest_cstr(ppu::PpuState& s, u32 addr, std::string& out,
+                            bool allow_empty = false);
+
 namespace {
 
 // Copies one PpuState's register/control image into another. Both states must
@@ -289,11 +295,17 @@ const SyscallEntry kSyscallTable[] = {
 	{2, "sys_process_wait_for_child", 3, true, "waits for a spawned child process"},
 	{3, "sys_process_exit", 1, true, "terminates the process with a status code"},
 	{4, "sys_process_get_status", 1, true, "queries process status"},
+	{5, "sys_process_detach_child", 1, true, "rpcs3 stub: CELL_OK no-op (DBG gate)"},
 	{12, "sys_process_get_number_of_object", 2, true, "counts live objects of a given SYS_*_OBJECT type"},
 	{13, "sys_process_get_id", 4, true, "lists live object ids of a given type"},
+	{14, "sys_process_is_spu_lock_line_reservation_address", 2, true, "checks SPU lock-line reservation legality of an address"},
 	{18, "sys_process_getppid", 0, true, "returns the parent process id"},
+	{19, "sys_process_kill", 1, true, "rpcs3 stub: CELL_OK no-op (todo)"},
 	{21, "_sys_process_spawn", 7, true, "spawns a child process from the registered spawn image"},
+	{22, "_sys_process_exit", 3, true, "terminates the process (status, arg2, arg3): alias of sys_process_exit"},
+	{23, "sys_process_wait_for_child2", 6, true, "rpcs3 stub: CELL_OK no-op (DBG gate)"},
 	{25, "sys_process_get_sdk_version", 2, true, "queries the SDK version"},
+	{26, "_sys_process_exit2", 4, true, "exitspawn: boots argv[0] from the synthetic VFS, else exits"},
 	{30, "_sys_process_get_paramsfo", 1, true, "reports the host title id (0x40 bytes, string at +1)"},
 	{31, "sys_process_get_ppu_guid", 1, true, "reports the caller process identity (its pid)"},
 	{41, "sys_ppu_thread_create", 7, true, "creates a virtual PPU thread"},
@@ -449,9 +461,18 @@ const SyscallEntry kSyscallTable[] = {
 	{356, "sys_memory_allocate_colored", 0, true, "null_func: returns OK, no-op"},
 	{361, "sys_memory_allocate_from_container_colored", 0, true, "null_func: returns OK, no-op"},
 	{362, "sys_mmapper_allocate_shared_memory_from_container", 5, true, "creates shared memory charged to a named container"},
+	{372, "_sys_game_watchdog_start", 1, true, "arms the system watchdog (EABORT while armed)"},
+	{373, "_sys_game_watchdog_stop", 0, true, "disarms the system watchdog"},
+	{374, "_sys_game_watchdog_clear", 0, true, "resets the watchdog timer (EABORT if idle)"},
+	{375, "_sys_game_set_system_sw_version", 1, true, "stores the console sw version (ROOT-gated)"},
+	{376, "_sys_game_get_system_sw_version", 0, true, "reads the console sw version"},
+	{383, "sys_game_get_temperature", 0, true, "RPCS3 NULL_FUNC: CELL_OK no-op"},
 	{398, "sys_console_write", 2, true, "writes a diagnostic message to the console"},
 	{402, "sys_tty_read", 4, true, "reads from the TTY (no input available)"},
 	{403, "sys_tty_write", 4, true, "writes to the TTY (host stderr)"},
+	{410, "_sys_game_board_storage_read", 2, true, "reads the 16-byte board-storage flash window"},
+	{411, "_sys_game_board_storage_write", 2, true, "writes the 16-byte board-storage flash window"},
+	{412, "_sys_game_get_rtc_status", 1, true, "writes 0 into the rtc status out-param"},
 	{461, "_sys_prx_get_module_id_by_address", 1, true, "returns the module covering an address (no segments: UNKNOWN_MODULE)"},
 	{463, "_sys_prx_load_module_by_fd", 4, true, "registers a module from an open descriptor (offset view)"},
 	{464, "_sys_prx_load_module_on_memcontainer_by_fd", 5, true, "registers a module from a descriptor (memcontainer ignored)"},
@@ -543,6 +564,7 @@ PpuKernel::PpuKernel()
 	  clock_(host_clock),
 	  console_(&std::cerr)
 {
+	board_storage_.fill(0xFF); // RPCS3 seeds the board-storage flash with 0xFF
 	reset_memory();
 	reset_mmapper();
 	reset_fs();
@@ -564,6 +586,50 @@ void PpuKernel::reset_mmapper()
 	mmap_shms_.clear();
 	mmap_pf_.clear();
 	next_mmap_shm_id_ = kMmapShmIdBase;
+}
+
+void PpuKernel::reset_run_state()
+{
+	// Rebuild every kernel object table for a fresh run or a _sys_process_exit2
+	// reboot. The synthetic VFS and the virtual clock survive this call: a real
+	// HDD persists across a console reboot, so `_sys_process_exit2` reuses the
+	// files; `run` separately clears them (reset_fs / clock) for a clean boot.
+	threads_.clear();
+	ready_.clear();
+	next_tid_ = 1;
+	stack_cur_ = kStackRegionEnd;
+	mutexes_.clear();
+	conds_.clear();
+	semaphores_.clear();
+	rwlocks_.clear();
+	event_queues_.clear();
+	event_ports_.clear();
+	event_flags_.clear();
+	lwmutexes_.clear();
+	lwconds_.clear();
+	timers_.clear();
+	int_tags_.clear();
+	int_servs_.clear();
+	spus_.clear();
+	spu_initialized_ = false;
+	spu_max_raw_ = 0;
+	reset_memory();
+	reset_mmapper();
+	reset_prx();
+	next_sync_id_ = 1;
+	process_sdk_version_ = 0;
+	processes_.clear();
+	next_pid_ = pid_ + 1;
+	processes_.push_back(PpuProcess{pid_, 0, true, 0, {}});
+}
+
+void PpuKernel::reset_fs_descriptors()
+{
+	// Drop the descriptors a dead program left open while keeping the synthetic
+	// VFS behind them (files + explicit directories) for the next program.
+	fs_dirs_.clear();
+	fs_fds_.clear();
+	next_fd_ = 1;
 }
 
 const SyscallEntry* PpuKernel::lookup(u32 id) const
@@ -605,13 +671,28 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysProcessWaitForChild:      return {true, handle_process_wait_for_child(state)};
 	case kSysProcessExit:              return {true, syscall_process_exit(*this, state)};
 	case kSysProcessGetStatus:         return {true, handle_process_get_status(state)};
+	case kSysProcessDetachChild:       return {true, handle_process_detach_child(state)};
 	case kSysProcessGetNumberOfObject: return {true, handle_process_get_number_of_object(state)};
 	case kSysProcessGetId:             return {true, handle_process_get_id(state)};
+	case kSysProcessIsSpuLockLineReservationAddress: return {true, handle_process_is_spu_lock_line_reservation_address(state)};
 	case kSysProcessGetppid:           return {true, handle_process_getppid(state)};
+	case kSysProcessKill:              return {true, handle_process_kill(state)};
 	case kSysProcessSpawn:             return {true, handle_process_spawn(state)};
+	case kSysProcessExitLegacy:        return {true, syscall_process_exit(*this, state)};
+	case kSysProcessWaitForChild2:     return {true, handle_process_wait_for_child2(state)};
 	case kSysProcessGetSdkVersion:     return {true, handle_process_get_sdk_version(state)};
+	case kSysProcessExit2:             return {true, handle_process_exit2(state)};
 	case kSysProcessGetParamsfo:       return {true, handle_process_get_paramsfo(state)};
 	case kSysProcessGetPpuGuid:        return {true, handle_process_get_ppu_guid(state)};
+	case kSysGameWatchdogStart:        return {true, handle_game_watchdog_start(state)};
+	case kSysGameWatchdogStop:         return {true, handle_game_watchdog_stop(state)};
+	case kSysGameWatchdogClear:        return {true, handle_game_watchdog_clear(state)};
+	case kSysGameSetSystemSwVersion:   return {true, handle_game_set_system_sw_version(state)};
+	case kSysGameGetSystemSwVersion:   return {true, handle_game_get_system_sw_version(state)};
+	case kSysGameGetTemperature:       return {true, handle_game_get_temperature(state)};
+	case kSysGameBoardStorageRead:     return {true, handle_game_board_storage_read(state)};
+	case kSysGameBoardStorageWrite:    return {true, handle_game_board_storage_write(state)};
+	case kSysGameGetRtcStatus:         return {true, handle_game_get_rtc_status(state)};
 	case kSysPpuThreadCreate:          return {true, handle_ppu_thread_create(state)};
 	case kSysPpuThreadExit:            return {true, handle_ppu_thread_exit(state)};
 	case kSysPpuThreadYield:           return {true, handle_ppu_thread_yield(state)};
@@ -4653,6 +4734,231 @@ DispatchResult PpuKernel::handle_process_wait_for_child(ppu::PpuState& s)
 	return DispatchResult::Blocked;
 }
 
+DispatchResult PpuKernel::handle_process_detach_child(ppu::PpuState& s)
+{
+	// sys_process_detach_child(u64 unk): DBG-gated in rpcs3 and a stub that
+	// returns CELL_OK. CellForge's wait_for_child keeps observing children, so
+	// the observable contract matches the stub ("nothing changes").
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_process_kill(ppu::PpuState& s)
+{
+	// sys_process_kill(u32 pid): rpcs3 logs `.todo` and returns CELL_OK without
+	// touching the target; mirrored as-is (a no-op, the caller keeps running).
+	static_cast<void>(static_cast<u32>(s.gpr[3]));
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_process_wait_for_child2(ppu::PpuState& s)
+{
+	// sys_process_wait_for_child2(6 unks): DBG-only in rpcs3 and a stub that
+	// returns CELL_OK; mirrored as-is.
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_process_is_spu_lock_line_reservation_address(ppu::PpuState& s)
+{
+	// sys_process_is_spu_lock_line_reservation_address(u32 addr, u64 flags):
+	// mirrors rpcs3's `process_is_spu_lock_line_reservation_address`: flags must
+	// be non-zero and a subset of the SPU access rights, then the address' top
+	// nibble selects its region. CellForge has no sys_vm window, so unmapped
+	// top-nibbles report EINVAL like rpcs3's address-lookup failure (which
+	// throws without a vm region).
+	const u32 addr = static_cast<u32>(s.gpr[3]);
+	const u64 flags = s.gpr[4];
+	const u64 okflags = kSysMemAccessRightSpuThr | kSysMemAccessRightRawSpu;
+	if (flags == 0 || (flags & ~okflags) != 0)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	switch (addr >> 28)
+	{
+	case 0x0: // main memory
+	case 0x1: // main memory
+	case 0x2: // user / sys_memory
+	case 0xc: // rsx local memory
+	case 0xe: // raw/spu MMIO window
+		break;
+	case 0xf: // private SPU MMIO: never accessible to raw SPU threads
+		if ((flags & kSysMemAccessRightRawSpu) != 0)
+		{
+			s.gpr[3] = kCellEperm;
+			return DispatchResult::Continue;
+		}
+		// Beyond the bounded MMIO window there is no mapped region to reserve
+		// a line in, so the lookup fails like an unmapped address.
+		if (addr - kSpuPrivateMmioBase >= kSpuPrivateMmioWindow)
+		{
+			s.gpr[3] = kCellEinval;
+			return DispatchResult::Continue;
+		}
+		break;
+	case 0xd: // PPU stack area: never a lock-line region
+		s.gpr[3] = kCellEperm;
+		return DispatchResult::Continue;
+	default:  // 0x3-0xb: sys_vm in rpcs3, unmapped in CellForge's flat model
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_process_exit2(ppu::PpuState& s)
+{
+	// _sys_process_exit2(s32 status, sys_exit2_param* arg, u32 arg_size,
+	//                    u32 arg4): the LV2 exitspawn host syscall that
+	// sys_game_process_exitspawn(_2) funnel into (RPCS3 `lv2/sys_process.cpp`).
+	// rpcs3 reads argv (then envp) from `arg->args` and either exits (no argv)
+	// or reboots the console into argv[0]. CellForge models the reboot inside
+	// the run: the target is resolved from the synthetic VFS (which survives,
+	// like a real HDD) and reinstalled as a fresh primary process under the
+	// kernel's own pid, so the run continues until the new program exits. A
+	// missing or unloadable target reports CELL_ENOENT and the caller keeps
+	// running -- the graceful analogue of rpcs3's boot failure, matching the
+	// _sys_process_spawn ENOENT contract.
+	const s32 status = static_cast<s32>(static_cast<u32>(s.gpr[3]));
+	const u32 arg = static_cast<u32>(s.gpr[4]);
+	const u32 arg_size = static_cast<u32>(s.gpr[5]);
+
+	if (arg == 0 || !s.mem.valid(arg, kSysExit2ParamSize))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	if (arg_size < kSysExit2ParamSize)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+
+	// sys_exit2_param.args (+0x28): u64 EA of a NUL-terminated array of u64
+	// guest pointers. May be NULL in practice (rpcs3 guards it likewise).
+	const u64 args_ea64 = read_be_u64(s, arg + 0x28);
+	const u32 args_ea = static_cast<u32>(args_ea64);
+	if (args_ea64 == 0)
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+
+	std::vector<std::string> argv;
+	std::vector<std::string> envp;
+	u32 cur = args_ea;
+	std::size_t total = 0;
+	// Reads argv then envp from the same pointer table (rpcs3 reads the two
+	// lists back to back). A block over the cap rejects the call rather than
+	// walking a corrupt table forever. `tolerant` marks the envp pass: a guest
+	// that only laid out argv has the argv string's own bytes sitting where
+	// envp would start, so an unreadable entry there just ends the list
+	// instead of failing the whole call.
+	auto read_string_array = [&](std::vector<std::string>& out, bool tolerant) -> bool
+	{
+		for (;;)
+		{
+			if (!s.mem.valid(cur, 8))
+			{
+				return tolerant;
+			}
+			const u64 ptr = read_be_u64(s, cur);
+			cur += 8;
+			if (ptr == 0)
+			{
+				return true;
+			}
+			if (total >= kExit2MaxArgs)
+			{
+				return false;
+			}
+			std::string str;
+			if (!read_guest_cstr(s, static_cast<u32>(ptr), str))
+			{
+				return tolerant;
+			}
+			total++;
+			out.push_back(std::move(str));
+		}
+	};
+	if (!read_string_array(argv, false) || !read_string_array(envp, true))
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+
+	if (argv.empty())
+	{
+		// No boot target: exactly `_sys_process_exit(status)`.
+		return syscall_process_exit(*this, s);
+	}
+
+	// Resolve argv[0] against the synthetic VFS and copy its bytes out; the
+	// tables are about to be rebuilt below.
+	const s32 fi = find_fs_file(argv[0]);
+	if (fi < 0)
+	{
+		s.gpr[3] = kCellEnoent;
+		return DispatchResult::Continue;
+	}
+	const std::vector<u8> image = fs_files_[static_cast<std::size_t>(fi)].data;
+	if (image.empty())
+	{
+		s.gpr[3] = kCellEnoent;
+		return DispatchResult::Continue;
+	}
+
+	// Validate + load the new image into the shared space before the old
+	// program is torn down (its argv lives in the memory being replaced).
+	ppu::PpuState probe{s.mem};
+	const ppu::PpuLoadResult load = ppu::ppu_load_elf(probe, image.data(), image.size());
+	if (!load.ok)
+	{
+		s.gpr[3] = kCellEnoent;
+		return DispatchResult::Continue;
+	}
+
+	// Survives the teardown below: `threads_` owns `s`, and this handler must
+	// not touch `s` again after the reset.
+	memory::MemorySpace& mem = s.mem;
+	const std::string target = argv[0];
+
+	// The console reboots into the new program: every kernel table is fresh
+	// (no open handles survive), but the synthetic VFS -- the "HDD" -- and the
+	// virtual clock persist.
+	reset_run_state();
+	reset_fs_descriptors();
+
+	PpuVirtualThread primary{mem};
+	primary.id = 0;
+	primary.pid = pid_;
+	primary.priority = kDefaultThreadPriority;
+	primary.primary = true;
+	primary.stack_base = kStackRegionEnd - kPrimaryStackSize;
+	primary.stack_size = kPrimaryStackSize;
+	const std::size_t slash = target.find_last_of('/');
+	const std::string_view base = slash == std::string::npos
+	                                      ? std::string_view(target)
+	                                      : std::string_view(target).substr(slash + 1);
+	std::strncpy(primary.name.data(), std::string(base).c_str(), primary.name.size() - 1);
+	primary.ctx.gpr[1] = kStackRegionEnd;
+	primary.ctx.nia = load.entry;
+	stack_cur_ = primary.stack_base;
+
+	// `processes_` was rebuilt by reset_run_state: the root record now reflects
+	// the freshly booted image.
+	processes_[0].image = target;
+
+	threads_.push_back(std::move(primary));
+	ready_.push_back(0);
+	current_ = 0;
+
+	return DispatchResult::Reboot;
+}
+
 DispatchResult PpuKernel::handle_process_get_status(ppu::PpuState& s)
 {
 	// sys_process_get_status(u64 unk): process is always running.
@@ -5985,7 +6291,7 @@ DispatchResult PpuKernel::handle_mmapper_enable_page_fault_notification(ppu::Ppu
 
 // Reads a NUL-terminated guest string into `out`, bounded by kFsPathMax.
 // Returns false for an unreadable range, an empty path, or no terminator.
-static bool read_guest_cstr(ppu::PpuState& s, u32 addr, std::string& out)
+static bool read_guest_cstr(ppu::PpuState& s, u32 addr, std::string& out, bool allow_empty)
 {
 	out.clear();
 	if (addr == 0)
@@ -6001,7 +6307,7 @@ static bool read_guest_cstr(ppu::PpuState& s, u32 addr, std::string& out)
 		const char c = static_cast<char>(*s.mem.cptr(addr + i));
 		if (c == '\0')
 		{
-			return !out.empty();
+			return allow_empty || !out.empty();
 		}
 		out.push_back(c);
 	}
@@ -6168,7 +6474,9 @@ DispatchResult PpuKernel::handle_fs_open(ppu::PpuState& s)
 		return DispatchResult::Continue;
 	}
 	std::string path;
-	if (!read_guest_cstr(s, path_ptr, path))
+	// An empty path names an entry in the root directory rather than being a
+	// malformed string, so unlike the other guest strings it is accepted.
+	if (!read_guest_cstr(s, path_ptr, path, true))
 	{
 		s.gpr[3] = (path_ptr == 0 || !s.mem.valid(path_ptr, 1)) ? kCellEfault : kCellEinval;
 		return DispatchResult::Continue;
@@ -7982,38 +8290,13 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 	KernelRunResult total;
 
 	// Build the scheduler table: thread id 0 is the primary (root) thread, a
-	// copy of the caller's state. Its context is written back on return.
-	threads_.clear();
-	ready_.clear();
-	next_tid_ = 1;
-	stack_cur_ = kStackRegionEnd;
-	mutexes_.clear();
-	conds_.clear();
-	semaphores_.clear();
-	rwlocks_.clear();
-	event_queues_.clear();
-	event_ports_.clear();
-	event_flags_.clear();
-	lwmutexes_.clear();
-	lwconds_.clear();
-	timers_.clear();
-	int_tags_.clear();
-	int_servs_.clear();
-	spus_.clear();
-	spu_initialized_ = false;
-	spu_max_raw_ = 0;
-	reset_memory();
-	reset_mmapper();
+	// copy of the caller's state. Its context is written back on return. A
+	// fresh boot resets every kernel table, the synthetic VFS (empty disk) and
+	// the virtual clock; `_sys_process_exit2` reuses `reset_run_state` alone so
+	// its in-kernel reboot keeps the VFS and clock (see handle_process_exit2).
+	reset_run_state();
 	reset_fs();
-	reset_prx();
-	next_sync_id_ = 1;
 	guest_time_ns_ = 0;
-	process_sdk_version_ = 0;
-	// Spawn-model process table: the root process is the kernel's own pid, and
-	// the pid allocator hands out ids above it to `_sys_process_spawn` children.
-	processes_.clear();
-	next_pid_ = pid_ + 1;
-	processes_.push_back(PpuProcess{pid_, 0, true, 0, {}});
 
 	PpuVirtualThread primary{state.mem};
 	copy_state(primary.ctx, state);
@@ -8119,6 +8402,13 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 		case DispatchResult::ProcessExit:
 			total.exited = true;
 			total.exit_code = exit_code_;
+			break;
+		case DispatchResult::Reboot:
+			// `_sys_process_exit2` replaced the entire run state: the fresh
+			// primary thread (index 0) waits in `ready_` at the new image's
+			// entry. Nothing to resume here -- `nia` already points at it and
+			// the next loop pass runs the rebooted program. (Note: do not
+			// fall through -- the old program's sc must not be advanced.)
 			break;
 		}
 		if (total.exited)
@@ -8245,6 +8535,139 @@ const std::string& PpuKernel::spawn_image_name() const
 	return spawn_image_name_;
 }
 
+// ==== sys_game services (RPCS3 `Emu/Cell/lv2/sys_game.cpp`) ====
+
+DispatchResult PpuKernel::handle_game_watchdog_start(ppu::PpuState& s)
+{
+	// _sys_game_watchdog_start(u32 timeout): rpcs3 arms a background LV2
+	// watchdog that restarts the game when its timer expires and never fires
+	// for a running game. CellForge runs synchronously with no background
+	// threads, so the observable contract is the state machine (rpcs3's
+	// `watchdog_t::control_t`): arming while already active is EABORT, and the
+	// timeout is scaled ms -> ns before the 64-byte alignment rpcs3 applies.
+	const u64 timeout = (static_cast<u64>(s.gpr[3]) * kGameWatchdogTimeoutScale) &
+	                    kGameWatchdogAlignmentMask;
+	if (watchdog_active_)
+	{
+		s.gpr[3] = kCellEabort;
+		return DispatchResult::Continue;
+	}
+	watchdog_needs_restart_ = true;
+	watchdog_active_ = true;
+	watchdog_timeout_ns_ = timeout;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_game_watchdog_stop(ppu::PpuState& s)
+{
+	// _sys_game_watchdog_stop(): disarms the watchdog. rpcs3 ignores whether it
+	// was armed and always returns CELL_OK.
+	watchdog_active_ = false;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_game_watchdog_clear(ppu::PpuState& s)
+{
+	// _sys_game_watchdog_clear(): rpcs3's watchdog worker thread drains
+	// `needs_restart` (the timer restarts) when it observes the flag. CellForge
+	// has no such thread, so the clear itself carries out the drain -- keeping
+	// the worker's EABORT-while-idle guard while making the happy path
+	// reachable. Without the drain, arming would stay "needs restart" forever.
+	if (!watchdog_active_)
+	{
+		s.gpr[3] = kCellEabort;
+		return DispatchResult::Continue;
+	}
+	watchdog_needs_restart_ = false;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_game_set_system_sw_version(ppu::PpuState& s)
+{
+	// _sys_game_set_system_sw_version(u64 version): ROOT-gated in rpcs3
+	// (CELL_ENOSYS without root permission). CellForge defaults to a plain game
+	// with no root; hosts grant it via set_root_permission.
+	if (!root_perm_)
+	{
+		s.gpr[3] = kCellEnosys;
+		return DispatchResult::Continue;
+	}
+	system_sw_version_ = s.gpr[3];
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_game_get_system_sw_version(ppu::PpuState& s)
+{
+	// _sys_game_get_system_sw_version(): always readable (rpcs3 has no gate).
+	s.gpr[3] = system_sw_version_;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_game_get_temperature(ppu::PpuState& s)
+{
+	// sys_game_get_temperature: RPCS3 NULL_FUNC -- logs and returns CELL_OK
+	// without touching any out-param.
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_game_board_storage_read(ppu::PpuState& s)
+{
+	// _sys_game_board_storage_read(u8* buffer, u8* status): copies the 16-byte
+	// board-storage flash window (rpcs3's v128, seeded 0xFF) into the guest
+	// buffer and writes 0x00 to the status byte. Either null pointer is EFAULT.
+	const u32 buffer = static_cast<u32>(s.gpr[3]);
+	const u32 status = static_cast<u32>(s.gpr[4]);
+	if (buffer == 0 || status == 0 ||
+	    !s.mem.valid(buffer, kGameBoardStorageSize) || !s.mem.valid(status, 1))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	std::memcpy(s.mem.ptr(buffer), board_storage_.data(), kGameBoardStorageSize);
+	*s.mem.ptr(status) = 0x00;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_game_board_storage_write(ppu::PpuState& s)
+{
+	// _sys_game_board_storage_write(u8* buffer, u8* status): stores the 16-byte
+	// flash window from the guest buffer and writes 0x00 to the status byte.
+	// Either null pointer is EFAULT.
+	const u32 buffer = static_cast<u32>(s.gpr[3]);
+	const u32 status = static_cast<u32>(s.gpr[4]);
+	if (buffer == 0 || status == 0 ||
+	    !s.mem.valid(buffer, kGameBoardStorageSize) || !s.mem.valid(status, 1))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	std::memcpy(board_storage_.data(), s.mem.cptr(buffer), kGameBoardStorageSize);
+	*s.mem.ptr(status) = 0x00;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_game_get_rtc_status(ppu::PpuState& s)
+{
+	// _sys_game_get_rtc_status(s32* status): writes the rtc status (0) into the
+	// out-param; a null pointer is EFAULT.
+	const u32 status = static_cast<u32>(s.gpr[3]);
+	if (status == 0 || !s.mem.valid(status, 4))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	write_be_u32(s, status, 0);
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
 void PpuKernel::set_title_id(std::string id)
 {
 	title_id_ = std::move(id);
@@ -8253,6 +8676,36 @@ void PpuKernel::set_title_id(std::string id)
 const std::string& PpuKernel::title_id() const
 {
 	return title_id_;
+}
+
+void PpuKernel::set_root_permission(bool root)
+{
+	root_perm_ = root;
+}
+
+bool PpuKernel::root_permission() const
+{
+	return root_perm_;
+}
+
+bool PpuKernel::watchdog_active() const
+{
+	return watchdog_active_;
+}
+
+u64 PpuKernel::watchdog_timeout() const
+{
+	return watchdog_timeout_ns_;
+}
+
+u64 PpuKernel::system_sw_version() const
+{
+	return system_sw_version_;
+}
+
+const std::array<u8, kGameBoardStorageSize>& PpuKernel::board_storage() const
+{
+	return board_storage_;
 }
 
 s32 PpuKernel::exit_code() const

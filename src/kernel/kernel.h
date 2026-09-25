@@ -30,11 +30,17 @@ enum SyscallId : u32
 	kSysProcessWaitForChild       = 2,
 	kSysProcessExit               = 3,
 	kSysProcessGetStatus          = 4,
+	kSysProcessDetachChild        = 5,  // rpcs3 stub: CELL_OK no-op (DBG)
 	kSysProcessGetNumberOfObject  = 12,
 	kSysProcessGetId              = 13,
+	kSysProcessIsSpuLockLineReservationAddress = 14, // lock-line legal address check
 	kSysProcessGetppid            = 18,
+	kSysProcessKill               = 19, // rpcs3 stub: CELL_OK no-op (todo)
 	kSysProcessSpawn              = 21, // _sys_process_spawn (child from set_spawn_image)
+	kSysProcessExitLegacy         = 22, // _sys_process_exit (status, arg2, arg3): alias of 3
+	kSysProcessWaitForChild2      = 23, // rpcs3 stub: CELL_OK no-op (DBG)
 	kSysProcessGetSdkVersion      = 25,
+	kSysProcessExit2              = 26, // _sys_process_exit2: exitspawn host syscall
 	kSysProcessGetParamsfo        = 30, // _sys_process_get_paramsfo (title snapshot)
 	kSysProcessGetPpuGuid         = 31, // sys_process_get_ppu_guid (identity: the pid)
 	kSysPpuThreadCreate           = 41,
@@ -209,6 +215,15 @@ kSysMemoryContainerCreate        = 324,
 	kSysConsoleWrite              = 398,
 	kSysTtyRead                   = 402,
 	kSysTtyWrite                  = 403,
+	kSysGameWatchdogStart         = 372, // _sys_game_watchdog_start (system watchdog arm)
+	kSysGameWatchdogStop          = 373,
+	kSysGameWatchdogClear         = 374,
+	kSysGameSetSystemSwVersion    = 375, // ROOT-gated (CELL_ENOSYS without root)
+	kSysGameGetSystemSwVersion    = 376,
+	kSysGameGetTemperature        = 383, // RPCS3 NULL_FUNC: CELL_OK no-op
+	kSysGameBoardStorageRead      = 410, // 16-byte board-storage flash window (read)
+	kSysGameBoardStorageWrite     = 411, // 16-byte board-storage flash window (write)
+	kSysGameGetRtcStatus          = 412, // writes 0 to the rtc status out-param
 	kSysFsTest                    = 800,
 	kSysFsOpen                    = 801,
 	kSysFsRead                    = 802,
@@ -251,6 +266,7 @@ constexpr u32 kCellEdeadlk  = 0x80010008; // resource (join/lock) would deadlock
 constexpr u32 kCellEperm    = 0x80010009; // operation not permitted
 constexpr u32 kCellEbusy    = 0x8001000a; // resource is busy
 constexpr u32 kCellEtimedout = 0x8001000b; // operation timed out
+constexpr u32 kCellEabort    = 0x8001000c; // operation aborted (e.g. watchdog re-arm)
 constexpr u32 kCellEfault   = 0x8001000d; // invalid memory access
 constexpr u32 kCellEstat    = 0x8001000f; // invalid target state
 constexpr u32 kCellEalign   = 0x80010010; // alignment is invalid
@@ -387,8 +403,27 @@ constexpr u32 kUserAllocEnd        = kStackRegionStart; // heap ceiling
 // of SYS_MEMORY_ACCESS_RIGHT_* (a bitmask of permitted accessors).
 constexpr u64 kSysMemProtReadWrite = 0x40000ull; // SYS_MEMORY_PROT_READ_WRITE
 constexpr u64 kSysMemAccessRightAny    = 0xF;    // any accessor permitted
+constexpr u64 kSysMemAccessRightSpuThr = 0x4;    // SPU threads (lock-line reservation)
+constexpr u64 kSysMemAccessRightRawSpu = 0x2;    // RawSPU (lock-line reservation)
 constexpr u64 kSysMemAccessRightPpuThr = 0x8;    // PPU threads only
 constexpr u32 kSysPageAttrSize         = 32;     // sys_page_attr_t (8+8+4+4 BE)
+
+// Only this slice of the 0xF0000000 region is the real private SPU MMIO
+// window; a lock-line reservation outside it belongs to no mapped region, so
+// it is rejected like the unmapped top-nibbles rather than accepted.
+constexpr u32 kSpuPrivateMmioBase   = 0xF0000000u;
+constexpr u32 kSpuPrivateMmioWindow = 0x01000000u; // 16 MiB
+
+// exitspawn family constants (RPCS3 `Emu/Cell/lv2/sys_game.cpp` and
+// `lv2/sys_process.h`). `kSysExit2ParamSize` is sizeof(sys_exit2_param); the
+// argv/envp tables are capped (rpcs3 reads them unboundedly -- a runaway guest
+// pointer must not wedge the cooperative kernel).
+constexpr u32 kSysExit2ParamSize          = 0x30;  // sizeof(sys_exit2_param)
+constexpr u32 kExit2MaxArgs               = 16;    // argv+envp pointer cap
+constexpr u32 kExit2DataCap               = 0x1000; // trailing data rpcs3 copies (ignored here)
+constexpr u64 kGameWatchdogTimeoutScale   = 1'000'000ull; // rpcs3: timeout ms -> ns
+constexpr u64 kGameWatchdogAlignmentMask  = ~63ull;       // rpcs3: timeout &= -64
+constexpr u32 kGameBoardStorageSize       = 16;    // v128 board-storage flash window
 
 // Memory-mapper subsystem (slice Z, RPCS3 `sys_mmapper.cpp`): shared memory
 // lives in a synthetic address-space window (RPCS3 `vm::any`) that CellForge
@@ -499,6 +534,7 @@ enum class DispatchResult
 	ThreadExit,  // sys_ppu_thread_exit (non-primary): thread leaves ready set
 	Blocked,     // thread blocked (join/mutex/cond wait); resume later on wake
 	ProcessExit, // process terminating (sys_process_exit / primary exit)
+	Reboot,      // _sys_process_exit2 replaced the run state (fresh primary queued)
 };
 
 // Outcome of a single syscall dispatch.
@@ -1113,6 +1149,20 @@ public:
 	void set_title_id(std::string id);
 	const std::string& title_id() const;
 
+	// Root permission (_sys_game_set_system_sw_version gate). RPCS3 derives
+	// it from the SELF's ps3_process_info; CellForge runs plain ELFs (no
+	// root) by default and hosts may grant it for ROOT-only syscalls.
+	void set_root_permission(bool root);
+	bool root_permission() const;
+
+	// sys_game services state (_sys_game_*): the watchdog timer state, the
+	// console system sw version, and the 16-byte board-storage flash window.
+	// Read accessors expose state for tests / hosts (no persistence).
+	bool watchdog_active() const;
+	u64 watchdog_timeout() const; // scaled value rpcs3 stores (timeout_ms * 1e6 & -64)
+	u64 system_sw_version() const;
+	const std::array<u8, kGameBoardStorageSize>& board_storage() const;
+
 	// Marks a child process record terminated (alive=false, exit_status set),
 	// which is how a non-root process's primary threads and sys_process_exit
 	// signal completion. The root process (pid == pid()) never goes through
@@ -1150,8 +1200,26 @@ private:
 
 	DispatchResult handle_process_wait_for_child(ppu::PpuState& s);
 	DispatchResult handle_process_get_status(ppu::PpuState& s);
-	DispatchResult handle_process_get_number_of_object(ppu::PpuState& s);
+	DispatchResult handle_process_detach_child(ppu::PpuState& s);
+	DispatchResult handle_process_is_spu_lock_line_reservation_address(ppu::PpuState& s);
+	DispatchResult handle_process_kill(ppu::PpuState& s);
+	DispatchResult handle_process_wait_for_child2(ppu::PpuState& s);
+	DispatchResult handle_process_exit2(ppu::PpuState& s);
+
+	// sys_game services (_sys_game_*: syscalls 372-376 / 383 / 410-412, RPCS3
+	// `Emu/Cell/lv2/sys_game.cpp`): system watchdog, console sw version,
+	// temperature (CELL_OK no-op) and the board-storage / rtc status reads.
+	DispatchResult handle_game_watchdog_start(ppu::PpuState& s);
+	DispatchResult handle_game_watchdog_stop(ppu::PpuState& s);
+	DispatchResult handle_game_watchdog_clear(ppu::PpuState& s);
+	DispatchResult handle_game_set_system_sw_version(ppu::PpuState& s);
+	DispatchResult handle_game_get_system_sw_version(ppu::PpuState& s);
+	DispatchResult handle_game_get_temperature(ppu::PpuState& s);
+	DispatchResult handle_game_board_storage_read(ppu::PpuState& s);
+	DispatchResult handle_game_board_storage_write(ppu::PpuState& s);
+	DispatchResult handle_game_get_rtc_status(ppu::PpuState& s);
 	DispatchResult handle_process_get_id(ppu::PpuState& s);
+	DispatchResult handle_process_get_number_of_object(ppu::PpuState& s);
 	DispatchResult handle_process_getppid(ppu::PpuState& s);
 	DispatchResult handle_process_get_sdk_version(ppu::PpuState& s);
 	DispatchResult handle_process_get_paramsfo(ppu::PpuState& s);
@@ -1369,11 +1437,19 @@ private:
 	u32 alloc_mem(u64 size, u32 align, u32 cid = 0); // carve a block charged to `cid`, or 0
 	bool release_mem(u32 addr);        // free the block at `addr`, refund its container
 	void reset_memory();               // reset heap/budget state (ctor + run)
+	// Rebuild every kernel table for a fresh run / a `_sys_process_exit2`
+	// reboot: threads, sync objects, processes, prx, memory and the mapper.
+	// The synthetic VFS and the virtual clock are NOT reset here -- `run`
+	// clears those itself for a clean boot, while a reboot keeps the "HDD".
+	void reset_run_state();
 
 	// File subsystem helpers (slice N):
 	s32 find_fs_file(std::string_view path) const; // index into `fs_files_`, or -1
 	s32 find_fs_fd(u32 id) const;                  // open fd index, or -1
 	void reset_fs();                               // reset fs state (ctor + run)
+	// Drop the open descriptors a dead program left behind while keeping the
+	// synthetic VFS (files + explicit directories) for the next program.
+	void reset_fs_descriptors();
 
 	// PRX module helpers (slice T):
 	void reset_prx();                             // reset module registry (ctor + run)
@@ -1417,8 +1493,16 @@ private:
 	std::vector<u8> spawn_image_; // host-registered child image (consumed on spawn)
 	std::string spawn_image_name_; // label for the child process / primary thread
 	std::string title_id_; // host title id reported by _sys_process_get_paramsfo
+	bool root_perm_ = false; // ROOT-gated syscalls (rpcs3: has_root_perm on the SELF)
 	NowFn clock_;
 	std::ostream* console_;
+
+	// ---- game services (_sys_game_*: 372-376 / 383 / 410-412) ----
+	bool watchdog_active_ = false;         // watchdog armed (timer is not emulated)
+	bool watchdog_needs_restart_ = false;  // restart flag; drained by watchdog_clear
+	u64 watchdog_timeout_ns_ = 0;          // rpcs3 scaling: timeout_ms * 1e6, then & -64
+	u64 system_sw_version_ = 0;            // console system sw version (ROOT-set)
+	std::array<u8, kGameBoardStorageSize> board_storage_{}; // flash window (0xFF default)
 
 	// ---- virtual-thread scheduler (deterministic, cooperative) ----
 	std::vector<PpuVirtualThread> threads_;
