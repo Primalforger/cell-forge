@@ -9,6 +9,7 @@ add_library(cellforge_rsx
     interleaved_layout.cpp
     rsx_address.cpp
     vertex_data_state.cpp
+    draw_pipeline.cpp
 )
 
 target_include_directories(cellforge_rsx PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

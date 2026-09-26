@@ -12,7 +12,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 794 tests)
+- Unit testing (GoogleTest, 817 tests)
 - Basic CLI executable
 
 Implemented so far:
@@ -29,8 +29,9 @@ Implemented so far:
   `BEGIN`/`END`-bracketed register writes into coalesced draw calls, the
   guest-visible DMA control block, vertex attribute layout and fetch, and
   the NV4097 `SET_VERTEX_DATA*` register decode, interleaved block assembly,
-  vertex address resolution, and the vertex data registers that tie them
-  together. No renderer is attached yet.
+  vertex address resolution, the vertex data registers that tie them
+  together, and the draw pipeline that resolves a `DrawCall` to real
+  addresses. No renderer is attached yet.
 
 Not yet started: audio, input, and networking. Track B (execution adapters,
 workload profiler, CUDA) is also outstanding.
@@ -83,19 +84,36 @@ silently rather than loudly.
   resolved through main memory. The index array *type* is likewise tracked as
   state rather than decoded, because the reference decoder for that register
   does not expose it. Both need the right registers read first.
-- **Vertex attribute unpacking — not started.** Layout and raw fetch are done
-  (`src/rsx/vertex_fetch.cpp`), as is the constant-value register path
-  (`src/rsx/vertex_data_registers.cpp`). The remaining part is converting raw
-  values to normalized floats in a shader register: snorm16, unorm8, half
-  float, and the X11G11Z10 `cmp` format, plus transform-rate and modulo
-  handling. The unpack helpers are *not* under the obvious filenames — a
-  search for `get_unpack_vector` / `unpack_vector` in `Emu/RSX` returns
-  nothing, and `rsx_vertex_data.cpp` is unrelated despite the name. Follow
-  `rsx::vertex_array_buffer` consumers instead.
+- **Vertex attribute unpacking — reframed after a second search.** Layout and
+  raw fetch are done (`src/rsx/vertex_fetch.cpp`), as is the constant-value
+  register path (`src/rsx/vertex_data_registers.cpp`). The remaining part is
+  converting raw values to normalized floats: snorm16, unorm8, half float, and
+  the X11G11Z10 `cmp` format, plus transform-rate and modulo handling.
+
+  I had assumed RPCS3 CPU-unpacks these, and that assumption was wrong.
+  Searching for `snorm`/`unorm` across all of `Emu` turns up only texture and
+  fragment-shader code — `VKFormats.cpp`, `VKDraw.cpp`, `GLDraw.cpp` and
+  friends. Every vertex-side match is *texture* format selection. RPCS3 does
+  not unpack vertex attributes on the CPU at all: it maps `vertex_base_type` to
+  a host `VkFormat`/`GLenum` and lets the GPU unpack. `VKFormats.cpp` is the
+  closest thing to an authority, but it is a Vulkan format table, not a
+  conversion, so copying it would pull a backend dependency into a
+  renderer-agnostic core.
+
+  So this is a design decision, not a lookup. Either model the host format
+  mapping as RPCS3 does and stay unpack-free, or unpack on the CPU and diverge
+  deliberately. Nothing above this layer depends on the choice.
+- **Vertex pipeline integration inputs — not started.**
+  `src/rsx/draw_pipeline.cpp` now resolves a `DrawCall` to real addresses, but
+  three inputs come from the caller because their registers are not modelled:
+  the vertex program input mask (from vertex program metadata), the
+  per-attribute frequency-divider mask, and `ARRAY_FORMAT`, whose register
+  number is still unverified — the packing in `decode_vertex_array_format` is
+  implemented, only the register carrying it is missing.
+  `set_vertex_array_offset` is likewise not wired up.
 - **Transform-rate / modulo vertex expansion — not started.** The per-location
   `frequency` and `modulo` flags are decoded and recorded, but nothing yet
-  expands a low-frequency attribute across the vertices that share it, and
-  `set_vertex_array_offset` is not wired up.
+  expands a low-frequency attribute across the vertices that share it.
 
 ### Other subsystems
 

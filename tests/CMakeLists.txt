@@ -52,6 +52,7 @@ add_executable(cellforge_tests
     rsx/rsx_interleaved_layout_tests.cpp
     rsx/rsx_address_tests.cpp
     rsx/rsx_vertex_data_state_tests.cpp
+    rsx/rsx_draw_pipeline_tests.cpp
 )
 
 target_compile_definitions(cellforge_tests PRIVATE

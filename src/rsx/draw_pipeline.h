@@ -1,0 +1,112 @@
+#pragma once
+
+#include <cstdint>
+#include <optional>
+#include <vector>
+
+#include "command_processor.h"
+#include "vertex_data_state.h"
+
+namespace cellforge::rsx {
+
+// ---------------------------------------------------------------------------
+// Draw pipeline: the seam between the command processor and the vertex data.
+//
+// The command processor turns register writes into `DrawCall`s describing
+// geometry, and the vertex data modules turn register state into addresses.
+// Neither knows about the other, and until now nothing connected them. This is
+// that connection: it feeds processor output through block assembly and address
+// resolution to produce a draw a consumer can act on.
+//
+// Three inputs are supplied by the caller rather than decoded here, because the
+// registers behind them are not modelled yet. Each is a real gap, not a
+// convenience:
+//
+//   input_mask              which attributes the vertex program reads, from the
+//                           vertex program metadata
+//   frequency_divider_mask  per-attribute modulo, from the frequency divider
+//                           operation register
+//   register_values         which attributes have a constant register value,
+//                           from the SET_VERTEX_DATA* registers
+//
+// One verified behaviour is worth calling out. RSXDrawCommands.cpp notes that
+// "in immediate rendering mode, all vertex setup is ignored", observed with GT5:
+// immediate draws bypass array pointers completely and fall back to
+// fixed-function register defaults. So an immediate draw resolves to no blocks
+// and no index buffer, however much vertex state the guest has set up.
+//
+// Inlined draws likewise carry their vertex data in the command itself, so they
+// resolve to no memory blocks.
+// --------------------------------------------------------------------------
+
+struct ResolvedDraw
+{
+	DrawCall draw;
+	// Where the vertex data actually lives. Empty for immediate and inlined
+	// draws, which do not read it from memory.
+	std::vector<ResolvedBlock> blocks;
+	// Index buffer, when the draw is indexed.
+	std::optional<u32> index_array_ea;
+	std::optional<u32> first_index_ea;
+	// What changed in the vertex state since the previous draw was taken. The
+	// reference uses these same flags to decide how much of a cached draw
+	// survives a register write.
+	u32 change_flags = 0;
+};
+
+class DrawPipeline
+{
+public:
+	explicit DrawPipeline(const AddressContext& ctx) : ctx_(ctx) {}
+
+	// Attributes the current vertex program reads. Bit per attribute.
+	void set_input_mask(u32 mask) { input_mask_ = mask; }
+	u32 input_mask() const { return input_mask_; }
+
+	// Per-attribute frequency-divider operation. Bit per attribute.
+	void set_frequency_divider_mask(u32 mask) { frequency_divider_mask_ = mask; }
+
+	// Marks that attribute `index` has a constant register value.
+	void set_register_value_present(u32 index, bool present);
+
+	// Stages the array format for attribute `index`. This stands in for the
+	// ARRAY_FORMAT register, whose number has not been verified yet; the
+	// packing itself is already implemented in decode_vertex_array_format.
+	void set_array_format(u32 index, const VertexArrayFormat& format);
+
+	// Feeds one register write. Returns the vertex state change flags it
+	// implied, which are also accumulated for the next resolved draw.
+	u32 submit(const RegisterPair& pair);
+
+	// Pulls the FIFO, interprets it, and resolves every draw it produced.
+	// Returns the resolved draws and clears the accumulated change flags.
+	std::vector<ResolvedDraw> run(FifoControl& fifo);
+
+	// Resolves draws already pending in the processor.
+	std::vector<ResolvedDraw> take_draws();
+
+	// Resolves an arbitrary draw against the current vertex state. The
+	// processor's own draws go through take_draws, but immediate draws cannot
+	// be produced that way -- the processor does not model immediate mode yet --
+	// and a backend replaying a cached draw needs the same resolution anyway.
+	ResolvedDraw resolve(const DrawCall& draw) const;
+
+	const VertexDataState& vertex_state() const { return vertex_state_; }
+	const CommandProcessor& processor() const { return processor_; }
+
+	// Change flags accumulated since the last take.
+	u32 pending_change_flags() const { return pending_flags_; }
+
+private:
+	VertexArrayInputs build_inputs() const;
+
+	AddressContext ctx_;
+	CommandProcessor processor_;
+	VertexDataState vertex_state_;
+	std::array<bool, kVertexAttributeCount> register_value_present_{};
+	u32 input_mask_ = 0;
+	u32 frequency_divider_mask_ = 0;
+	u32 pending_flags_ = 0;
+};
+
+} // namespace cellforge::rsx
