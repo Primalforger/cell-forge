@@ -57,7 +57,7 @@ void FifoControl::reset()
 	command_reg_ = 0;
 	command_inc_ = 4;
 	remaining_ = 0;
-	spin_command_ = 0;
+	memwatch_armed_ = false;
 	state_ = FifoState::running;
 }
 
@@ -103,6 +103,33 @@ bool FifoControl::fetch(u32& out) const
 
 void FifoControl::read(RegisterPair& data)
 {
+	// The guest's spin sentinel is a one-shot check made *before* any command
+	// is consumed. While the puller sits on the armed word and that word still
+	// holds the sentinel, the FIFO reports itself empty so the puller stays
+	// parked; the moment the guest overwrites the sentinel, reading proceeds.
+	// The arm is cleared either way, so it only ever defers one read.
+	if (memwatch_armed_)
+	{
+		if (get_ == memwatch_addr_)
+		{
+			// Read the window directly rather than through fetch(): the
+			// sentinel is a plain guest word, and whether PUT has moved past
+			// it is irrelevant to the comparison.
+			const u8* p = dma_.get() + get_;
+			const u32 word = (u32(p[0]) << 24) | (u32(p[1]) << 16) | (u32(p[2]) << 8) | u32(p[3]);
+			if (word == memwatch_cmp_)
+			{
+				state_ = FifoState::spinning;
+				data.reg = kFifoEmpty;
+				return;
+			}
+		}
+		memwatch_armed_ = false;
+		// The sentinel is no longer being waited on, so the puller is no
+		// longer spinning even if the next word turns out to be malformed.
+		state_ = FifoState::running;
+	}
+
 	// Mid-packet: the remaining arguments are already accounted for, so serve
 	// them without re-reading a command word.
 	if (remaining_)
@@ -207,10 +234,24 @@ bool FifoControl::skip_methods(u32 count)
 
 void FifoControl::set_get(u32 get, u32 spin_command)
 {
-	get_ = get & kDmaWindowMask;
-	spin_command_ = spin_command;
+	const u32 target = get & kDmaWindowMask;
+
+	// A spin is only meaningful if the puller is already parked on the word
+	// the guest wants waited on; otherwise GET would have to move to arm it,
+	// which is the non-spinning case. RPCS3 checks m_ctrl->get == get here.
+	if (spin_command != 0 && get_ == target)
+	{
+		memwatch_addr_ = target;
+		memwatch_cmp_ = spin_command;
+		memwatch_armed_ = true;
+		state_ = FifoState::spinning;
+		return;
+	}
+
+	get_ = target;
+	memwatch_armed_ = false;
 	remaining_ = 0;
-	state_ = spin_command != 0 ? FifoState::spinning : FifoState::running;
+	state_ = FifoState::running;
 }
 
 void FifoControl::sync_get()

@@ -93,9 +93,12 @@ public:
 	u32 put() const { return put_; }
 	u32 get() const { return get_; }
 
-	// Publishes the guest's PUT cursor. The guest stages words anywhere in the
-	// mapped window and then advertises how far it wrote; a packet that
-	// straddles the window end is only visible once PUT is past the wrap.
+	// The guest stages words anywhere in the mapped window and then advertises
+	// how far it wrote; a packet that straddles the window end is only visible
+	// once PUT is past the wrap. This models the guest's write to the PUT
+	// control register (`m_ctrl->put` in RPCS3) and is the real producer path,
+	// not a test hook -- `push` is the convenience form for callers that have
+	// no window mapping of their own.
 	void set_put(u32 put);
 
 	// Raw window access (the guest maps the window at 0x0e000000).
@@ -136,10 +139,20 @@ public:
 
 	// Forces GET (the guest's "rewind"/recovery hook, `set_get` in RPCS3).
 	// Used by the recovery path after a FIFO_ERROR.
+	//
+	// When `spin_command` is non-zero *and* the puller is already parked on
+	// `get`, this arms a one-shot sentinel check instead of moving GET: the
+	// puller will report itself empty while that word still holds
+	// `spin_command`, and resume as soon as the guest overwrites it. That is
+	// the guest's standard "wait for the GPU" idiom. Passing 0 (or naming an
+	// address the puller is not on) moves GET as usual.
 	void set_get(u32 get, u32 spin_command = 0);
 
-	// The guest's spinning sentinel: a packet whose low half is `spin_command`.
-	bool is_spin(u32 command) const { return spin_command_ != 0 && (command & 0xffff) == (spin_command_ & 0xffff); }
+	// True while a spin sentinel is armed and the puller is parked on it.
+	bool spinning() const { return state_ == FifoState::spinning; }
+
+	// True while a spin sentinel is armed (it is cleared after one read).
+	bool memwatch_armed() const { return memwatch_armed_; }
 
 	void reset();
 
@@ -161,7 +174,11 @@ private:
 	u32 command_reg_ = 0;// register the next argument belongs to
 	u32 command_inc_ = 4;// register stride (0 for a non-increment packet)
 	u32 remaining_ = 0;  // argument words still owed
-	u32 spin_command_ = 0;
+	u32 memwatch_addr_ = 0; // spin sentinel: the address being watched
+	u32 memwatch_cmp_ = 0;  // spin sentinel: the value being waited on
+	// Offset 0 is a legal place to park, so "armed" cannot be encoded as a
+	// non-zero address.
+	bool memwatch_armed_ = false;
 	FifoState state_ = FifoState::running;
 };
 

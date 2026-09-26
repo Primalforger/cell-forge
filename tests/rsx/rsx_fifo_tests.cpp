@@ -370,17 +370,136 @@ TEST(RsxFifo, SetGetRewindsThePuller)
 	EXPECT_EQ(d.reg, 0x10u);
 }
 
-TEST(RsxFifo, SpinningPullerIsMarkedSpinning)
+namespace {
+
+// Writes a big-endian word into the DMA window, the way the guest would.
+void poke(FifoControl& f, u32 offset, u32 value)
+{
+	u8* p = f.window_ptr(offset);
+	p[0] = static_cast<u8>(value >> 24);
+	p[1] = static_cast<u8>(value >> 16);
+	p[2] = static_cast<u8>(value >> 8);
+	p[3] = static_cast<u8>(value);
+}
+
+} // namespace
+
+TEST(RsxFifo, SpinArmsOnlyWhenPullerIsAlreadyParked)
 {
 	FifoControl f;
+	// GET starts at 0, so naming address 0 arms the sentinel.
 	f.set_get(0, kFifoPacketBegin);
+	EXPECT_TRUE(f.spinning());
+
+	// Naming an address the puller is not on cannot arm anything: GET would
+	// have to move to get there, which is just the non-spinning case.
+	FifoControl g;
+	g.set_get(4, kFifoPacketBegin);
+	EXPECT_FALSE(g.spinning());
+	EXPECT_EQ(g.get(), 4u);
+}
+
+TEST(RsxFifo, SpinHoldsThePullerWhileTheSentinelRemains)
+{
+	FifoControl f;
+	poke(f, 0, kFifoPacketBegin); // guest writes the sentinel where GET sits
+	f.set_put(4);
+	f.set_get(0, kFifoPacketBegin);
+
+	RegisterPair d;
+	f.read(d);
+	EXPECT_EQ(d.reg, kFifoEmpty);
 	EXPECT_EQ(f.state(), FifoState::spinning);
-	// The low half carries the sentinel; the high half is the guest's own
-	// tagging and does not take part in the match.
-	EXPECT_TRUE(f.is_spin(kFifoPacketBegin));
-	EXPECT_TRUE(f.is_spin(kFifoPacketBegin | 0x12340000u));
-	EXPECT_FALSE(f.is_spin(kMethodOldJumpCmd));
-	EXPECT_FALSE(f.is_spin(0x00000000u));
+	// The puller has not consumed the word.
+	EXPECT_EQ(f.get(), 0u);
+}
+
+TEST(RsxFifo, SpinReleasesWhenTheGuestOverwritesTheSentinel)
+{
+	FifoControl f;
+	poke(f, 0, kFifoPacketBegin);
+	f.set_put(4);
+	f.set_get(0, kFifoPacketBegin);
+
+	RegisterPair d;
+	f.read(d);
+	ASSERT_EQ(d.reg, kFifoEmpty);
+
+	// The guest overwrites the sentinel with a real command and its argument.
+	poke(f, 0, (0x1a0u & 0xfffc) | (1u << 18));
+	poke(f, 4, 0xaaaa0000u);
+	f.set_put(8);
+	f.read(d);
+	EXPECT_EQ(d.reg, 0x1a0u);
+	EXPECT_EQ(d.value, 0xaaaa0000u);
+	EXPECT_EQ(f.get(), 8u);
+}
+
+TEST(RsxFifo, SpinCompareIsTheWholeWord)
+{
+	FifoControl f;
+	// A valid zero-length method whose high half differs from the sentinel:
+	// bits 31/29 must be clear for a non-"non-method" word, so bit 30 is used
+	// to change the high half without changing the meaning.
+	poke(f, 0, 0x40000000u | 0x1a0u);
+	f.set_put(4);
+	f.set_get(0, kFifoPacketBegin);
+	ASSERT_TRUE(f.memwatch_armed());
+
+	RegisterPair d;
+	f.read(d);
+	// The puller consumed the word instead of parking on it.
+	EXPECT_EQ(d.reg, kFifoNop);
+	EXPECT_FALSE(f.spinning());
+	EXPECT_FALSE(f.memwatch_armed());
+	EXPECT_EQ(f.get(), 4u);
+}
+
+TEST(RsxFifo, SpinIsOneShot)
+{
+	FifoControl f;
+	poke(f, 0, kFifoPacketBegin);
+	f.set_put(4);
+	f.set_get(0, kFifoPacketBegin);
+
+	RegisterPair d;
+	f.read(d);
+	ASSERT_EQ(d.reg, kFifoEmpty);
+	ASSERT_TRUE(f.memwatch_armed());
+
+	// Overwrite, so the puller resumes and the arm is spent.
+	poke(f, 0, (0x1a0u & 0xfffc) | (1u << 18));
+	poke(f, 4, 0xaaaa0000u);
+	f.set_put(8);
+	f.read(d);
+	ASSERT_EQ(d.reg, 0x1a0u);
+	EXPECT_FALSE(f.memwatch_armed());
+
+	// Putting the sentinel back must not re-park the puller.
+	poke(f, 8, kFifoPacketBegin);
+	f.set_put(12);
+	f.read(d);
+	EXPECT_NE(d.reg, kFifoEmpty);
+	EXPECT_EQ(f.get(), 12u);
+}
+
+TEST(RsxFifo, SpinDoesNotFireMidPacket)
+{
+	FifoControl f;
+	f.push((0x1a0u & 0xfffc) | (2u << 18));
+	f.push(0xaaaa0000u);
+	f.push(0xbbbb0000u);
+	f.set_put(f.put());
+
+	RegisterPair d;
+	f.read(d);
+	ASSERT_EQ(d.reg, 0x1a0u);
+
+	// Arm on the second argument's address, mid-packet.
+	f.set_get(f.get(), kFifoPacketBegin);
+	// The sentinel is not actually sitting there, so the read proceeds.
+	f.read(d);
+	EXPECT_EQ(d.reg, 0x1a4u);
 }
 
 TEST(RsxFifo, ResetClearsCursorsAndState)
