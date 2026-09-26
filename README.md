@@ -12,7 +12,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 685 tests)
+- Unit testing (GoogleTest, 704 tests)
 - Basic CLI executable
 
 Implemented so far:
@@ -27,8 +27,8 @@ Implemented so far:
 - **RSX** — NV40 command FIFO and decoder, a 64 KiB register file with
   dirty-range snapshots, the draw-call state machine that turns
   `BEGIN`/`END`-bracketed register writes into coalesced draw calls, the
-  guest-visible DMA control block, and vertex attribute layout and fetch. No
-  renderer is attached yet.
+  guest-visible DMA control block, vertex attribute layout and fetch, and
+  the NV4097 `SET_VERTEX_DATA*` register decode. No renderer is attached yet.
 
 Not yet started: audio, input, and networking. Track B (execution adapters,
 workload profiler, CUDA) is also outstanding.
@@ -62,13 +62,19 @@ silently rather than loudly.
   a device; wiring MMIO means restructuring `src/emulator`.
 - **Renderer / `DrawCall` consumer — not started.** `DrawCall` is produced
   and tested but nothing consumes it yet.
-- **Vertex attribute unpacking — not started.** Layout and raw fetch are
-  done (`src/rsx/vertex_fetch.cpp`), including the asymmetric 3-component
-  size table. The remaining part is converting each base type to a
-  normalized float in a shader register (snorm16, unorm8, half float, and
-  the X11G11Z10 `cmp` format) plus transform-rate and modulo handling.
-  Needs more reference reading than the size table did; the `unpack` helpers
-  are not where the obvious filenames suggest.
+- **Vertex attribute unpacking — not started.** Layout and raw fetch are done
+  (`src/rsx/vertex_fetch.cpp`), as is the constant-value register path
+  (`src/rsx/vertex_data_registers.cpp`). The remaining part is converting raw
+  values to normalized floats in a shader register: snorm16, unorm8, half
+  float, and the X11G11Z10 `cmp` format, plus transform-rate and modulo
+  handling. The unpack helpers are *not* under the obvious filenames — a
+  search for `get_unpack_vector` / `unpack_vector` in `Emu/RSX` returns
+  nothing, and `rsx_vertex_data.cpp` is unrelated despite the name. Follow
+  `rsx::vertex_array_buffer` consumers instead.
+- **Interleaved / transform-rate attribute layout — not started.**
+  `set_vertex_array_offset` and the `interleaved_attribute_t` frequency /
+  modulo handling in `RSXVertexTypes.h` are unimplemented, so a multi-attribute
+  vertex buffer is not yet reassembled.
 
 ### Other subsystems
 

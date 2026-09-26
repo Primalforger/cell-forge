@@ -48,6 +48,7 @@ add_executable(cellforge_tests
     rsx/rsx_command_processor_tests.cpp
     rsx/rsx_dma_control_tests.cpp
     rsx/rsx_vertex_fetch_tests.cpp
+    rsx/rsx_vertex_data_register_tests.cpp
 )
 
 target_compile_definitions(cellforge_tests PRIVATE
