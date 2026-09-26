@@ -12,7 +12,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 551 tests)
+- Unit testing (GoogleTest, 634 tests)
 - Basic CLI executable
 
 Implemented so far:
@@ -24,9 +24,13 @@ Implemented so far:
 - **Kernel** — 223 syscalls across threads, processes, synchronization,
   events, timers, filesystem, PRX, and `sys_game`; a deterministic
   cooperative thread scheduler
+- **RSX** — NV40 command FIFO and decoder, a 64 KiB register file with
+  dirty-range snapshots, and the draw-call state machine that turns
+  `BEGIN`/`END`-bracketed register writes into coalesced draw calls. No
+  renderer is attached yet.
 
-Not yet started: RSX graphics, audio, input, and networking. Track B
-(execution adapters, workload profiler, CUDA) is also outstanding.
+Not yet started: audio, input, and networking. Track B (execution adapters,
+workload profiler, CUDA) is also outstanding.
 
 Run an image:
 

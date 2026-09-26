@@ -1,6 +1,8 @@
 add_library(cellforge_rsx
     fifo.cpp
     register_file.cpp
+    draw_call.cpp
+    command_processor.cpp
 )
 
 target_include_directories(cellforge_rsx PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
