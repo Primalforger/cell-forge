@@ -1,0 +1,108 @@
+#include "vertex_data_state.h"
+
+namespace cellforge::rsx {
+
+u32 index_type_size(IndexArrayType type)
+{
+	switch (type)
+	{
+	case IndexArrayType::u16:
+		return sizeof(std::uint16_t);
+	case IndexArrayType::u32:
+		return sizeof(std::uint32_t);
+	default:
+		return 0;
+	}
+}
+
+u32 VertexDataState::write_register(u32 reg, u32 value)
+{
+	if (reg == kRegVertexDataBaseOffset)
+	{
+		base_offset = value;
+		return vertex_base_changed;
+	}
+	if (reg == kRegVertexDataBaseIndex)
+	{
+		index_base = value;
+		return index_base_changed;
+	}
+	if (reg == kRegIndexArrayAddress)
+	{
+		index_array_offset = value & kIndexArrayOffsetMask;
+		// The reference modifier taxonomy covers the base offset, the base
+		// index and the per-attribute array offsets, but not this register, so
+		// no change flag is claimed for it.
+		return 0;
+	}
+	if (reg >= kRegVertexDataArrayOffset && reg < kRegVertexDataArrayOffset + kVertexAttributeCount)
+	{
+		arrays[reg - kRegVertexDataArrayOffset].offset = value;
+		return vertex_arrays_changed;
+	}
+	return 0;
+}
+
+u32 align_down(u32 addr, u32 align)
+{
+	if (align == 0)
+	{
+		return addr;
+	}
+	// Equivalent to (0 - align) & addr, which is how the reference spells it.
+	return (0u - align) & addr;
+}
+
+ResolvedDrawAddresses resolve_draw_addresses(const VertexDataState& state, const InterleavedLayout& layout,
+                                             u32 vertex_count, bool indexed, const AddressContext& ctx)
+{
+	ResolvedDrawAddresses out;
+
+	for (u32 i = 0; i < layout.blocks.size(); ++i)
+	{
+		const InterleavedBlock& block = layout.blocks[i];
+
+		// The block spans attribute_stride bytes per vertex.
+		const u64 size = static_cast<u64>(block.attribute_stride) * vertex_count;
+		// A block that is already out of range cannot be resolved; the size is
+		// capped so a large vertex count cannot wrap the 32-bit argument.
+		const u32 size32 = size > 0xFFFFFFFFull ? 0xFFFFFFFFu : static_cast<u32>(size);
+
+		const auto ea = resolve_vertex_address(state.base_offset, block.base_offset,
+		                                       static_cast<MemoryLocation>(block.memory_location), size32, ctx);
+		if (ea)
+		{
+			out.blocks.push_back({ i, *ea, size32 });
+		}
+	}
+
+	if (!indexed)
+	{
+		return out;
+	}
+
+	const u32 type_size = index_type_size(state.index_type);
+	if (type_size == 0)
+	{
+		return out;
+	}
+
+	// The index buffer base is forced onto its element boundary. An unaligned
+	// index array address therefore rounds *down*, which can move the buffer
+	// start below where the guest asked for.
+	const u32 aligned = align_down(state.index_array_offset, type_size);
+	const auto ea = resolve_address(aligned, MemoryLocation::main, type_size, ctx);
+	if (!ea)
+	{
+		return out;
+	}
+	out.index_array_ea = *ea;
+
+	// The first element is offset by the draw's first index, itself taken
+	// through the 20-bit index base mask.
+	const u32 first = get_index_from_base(0, state.index_base);
+	out.first_index_ea = *ea + first * type_size;
+	return out;
+}
+
+} // namespace cellforge::rsx

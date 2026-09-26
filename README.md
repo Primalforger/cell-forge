@@ -12,7 +12,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 764 tests)
+- Unit testing (GoogleTest, 794 tests)
 - Basic CLI executable
 
 Implemented so far:
@@ -29,7 +29,8 @@ Implemented so far:
   `BEGIN`/`END`-bracketed register writes into coalesced draw calls, the
   guest-visible DMA control block, vertex attribute layout and fetch, and
   the NV4097 `SET_VERTEX_DATA*` register decode, interleaved block assembly,
-  and vertex address resolution. No renderer is attached yet.
+  vertex address resolution, and the vertex data registers that tie them
+  together. No renderer is attached yet.
 
 Not yet started: audio, input, and networking. Track B (execution adapters,
 workload profiler, CUDA) is also outstanding.
@@ -69,12 +70,19 @@ silently rather than loudly.
   a device; wiring MMIO means restructuring `src/emulator`.
 - **Renderer / `DrawCall` consumer — not started.** `DrawCall` is produced
   and tested but nothing consumes it yet.
-- **Vertex data base offset register — not started.** Address resolution is
-  done (`src/rsx/rsx_address.cpp`): the 28-bit vertex-offset mask, the separate
-  20-bit index mask, local-memory and page-table dispatch, and the 1 MiB
-  continuity check. Still missing is reading the base offset itself from
-  `NV4097_SET_VERTEX_DATA_BASE_OFFSET` and wiring it to the assembled blocks,
-  so `InterleavedBlock` does not yet produce a resolved address end to end.
+- **Vertex data base offset register — done.** Address resolution
+  (`src/rsx/rsx_address.cpp`) covers the 28-bit vertex-offset mask, the
+  separate 20-bit index mask, local-memory and page-table dispatch, and the
+  1 MiB continuity check. The registers themselves and the end-to-end
+  resolution now live in `src/rsx/vertex_data_state.cpp`, which also carries
+  the change-flag taxonomy (`vertex_base_changed`, `vertex_arrays_changed`,
+  `index_base_changed`) used to invalidate a cached draw.
+- **Index array memory location — not started.** `SET_INDEX_ARRAY_ADDRESS`
+  exposes only bits [0,29); the reference reads the location from a separate
+  register (`index_array_location()`), so index buffers are currently always
+  resolved through main memory. The index array *type* is likewise tracked as
+  state rather than decoded, because the reference decoder for that register
+  does not expose it. Both need the right registers read first.
 - **Vertex attribute unpacking — not started.** Layout and raw fetch are done
   (`src/rsx/vertex_fetch.cpp`), as is the constant-value register path
   (`src/rsx/vertex_data_registers.cpp`). The remaining part is converting raw
