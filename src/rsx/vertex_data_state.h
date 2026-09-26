@@ -60,6 +60,17 @@ inline constexpr u32 kRegIndexArrayDma = 0x1820u;
 inline constexpr u32 kRegFrequencyDividerOperation = 0x1fc0u;
 inline constexpr u32 kRegVertexAttribInputMask = 0x1ff0u;
 
+// True when `reg` is one of the three modifier registers whose write the
+// reference defers to a draw range instead of applying immediately
+// (`push_draw_parameter_change`). These are exactly the three that also report
+// a change flag, which is not a coincidence: the flag is raised when the
+// deferred change is applied.
+inline bool is_modifier_register(u32 reg)
+{
+	return reg == kRegVertexDataBaseOffset || reg == kRegVertexDataBaseIndex ||
+	       (reg >= kRegVertexDataArrayOffset && reg < kRegVertexDataArrayOffset + kVertexAttributeCount);
+}
+
 inline constexpr u32 kIndexArrayOffsetMask = 0x1FFFFFFFu; // 29 bits
 
 // The only bits SET_INDEX_ARRAY_DMA accepts: the memory location is bit 0 and

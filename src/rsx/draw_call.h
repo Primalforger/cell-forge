@@ -61,6 +61,32 @@ enum class DrawCommand
 	indexed,
 };
 
+// The subset of the reference's `command_barrier_type` that changes vertex
+// data (NV47/FW/draw_call.inc.h). `transform_constant_*` are omitted: they
+// concern the transform program, not vertex buffers.
+enum class CommandBarrierType
+{
+	primitive_restart,
+	vertex_base_modifier,
+	index_base_modifier,
+	vertex_array_offset_modifier,
+};
+
+// A deferred change to vertex data state, applied at `draw_id` rather than when
+// the register was written.
+struct CommandBarrier
+{
+	CommandBarrierType type = CommandBarrierType::primitive_restart;
+	// Range index the change takes effect from. Ranges before it keep the old
+	// value, which is the entire point: a game can rebind a vertex buffer part
+	// way through a draw.
+	u32 draw_id = 0;
+	// Attribute index, for vertex_array_offset_modifier only.
+	u32 index = 0;
+	u32 arg0 = 0;
+	u32 arg1 = 0;
+};
+
 struct DrawRange
 {
 	u32 first = 0;
@@ -75,6 +101,8 @@ struct DrawCall
 	std::vector<DrawRange> ranges;
 	// Vertex offsets at which a primitive restart barrier must be honoured.
 	std::vector<u32> barriers;
+	// Vertex data changes deferred to a range, rather than applied when written.
+	std::vector<CommandBarrier> command_barriers;
 	// Inlined vertex data, byteswapped to host order.
 	std::vector<u32> inline_vertices;
 	bool immediate = false;
@@ -109,6 +137,29 @@ public:
 	// Arms the primitive restart barrier consumed by the next append.
 	void set_primitive_barrier_enable(bool enable) { barrier_enable_ = enable; }
 
+	// Defers a vertex data change to the current range, mirroring
+	// `push_draw_parameter_change` / `insert_command_barrier`.
+	//
+	// The behaviour is easy to get backwards. Outside a draw the reference
+	// returns early, *before* the rollback, so the write takes effect
+	// immediately and nothing is deferred -- this returns false to say exactly
+	// that, and the caller must apply the value itself. Only inside a draw is
+	// the register rolled back to the latch and the value reinserted as a
+	// barrier, applying from `draw_id` onward so earlier ranges keep the old
+	// value.
+	//
+	// If the current range already holds vertices, a new range is started so
+	// the change has somewhere to take effect. Back-to-back modifiers reuse the
+	// current range instead, so they do not each split the draw.
+	bool insert_command_barrier(CommandBarrierType type, u32 arg0, u32 arg1, u32 index);
+
+	// The barriers recorded for this clause, in insertion order.
+	const std::vector<CommandBarrier>& command_barriers() const { return barriers_cmd_; }
+	// The range a new barrier attaches to: the one currently being filled,
+	// which is always the last. Computed rather than stored, because append can
+	// insert a range mid-vector and a cached index would go stale.
+	u32 current_range_index() const { return ranges_.empty() ? 0u : static_cast<u32>(ranges_.size() - 1); }
+
 	DrawCall to_draw_call() const;
 
 private:
@@ -116,6 +167,7 @@ private:
 	DrawCommand command_ = DrawCommand::none;
 	std::vector<DrawRange> ranges_;
 	std::vector<u32> barriers_;
+	std::vector<CommandBarrier> barriers_cmd_;
 	std::vector<u32> inline_vertices_;
 	bool immediate_ = false;
 	bool barrier_enable_ = false;

@@ -56,7 +56,17 @@ public:
 	// How many times a register write was rejected as a malformed primitive.
 	u32 invalid_primitive_count() const { return invalid_primitive_count_; }
 
+	// The deferred vertex data changes recorded for the clause in progress.
+	const std::vector<CommandBarrier>& pending_command_barriers() const
+	{
+		return clause_.command_barriers();
+	}
+
 private:
+	// Turns a modifier register write into a deferred barrier. Returns false if
+	// `reg` is not a modifier register.
+	bool push_modifier_change(u32 reg, u32 value);
+
 	void set_begin_end(u32 value);
 	void set_array_element16(u32 value);
 	void set_array_element32(u32 value);

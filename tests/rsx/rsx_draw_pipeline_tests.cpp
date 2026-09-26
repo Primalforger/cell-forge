@@ -143,10 +143,10 @@ TEST(DrawPipelineTest, ArrayDrawResolvesToLocalBlock)
 
 	const auto draws = h.flush();
 	ASSERT_EQ(draws.size(), 1u);
-	ASSERT_EQ(draws[0].blocks.size(), 1u);
-	EXPECT_EQ(draws[0].blocks[0].ea, kLocalMemBase + 0x2000u);
-	EXPECT_EQ(draws[0].blocks[0].size, 32u * 4u);
-	EXPECT_FALSE(draws[0].index_array_ea.has_value());
+	ASSERT_EQ(draws[0].ranges[0].blocks.size(), 1u);
+	EXPECT_EQ(draws[0].ranges[0].blocks[0].ea, kLocalMemBase + 0x2000u);
+	EXPECT_EQ(draws[0].ranges[0].blocks[0].size, 32u * 4u);
+	EXPECT_FALSE(draws[0].ranges[0].index_array_ea.has_value());
 }
 
 TEST(DrawPipelineTest, BaseOffsetShiftsTheBlock)
@@ -158,8 +158,8 @@ TEST(DrawPipelineTest, BaseOffsetShiftsTheBlock)
 
 	const auto draws = h.flush();
 	ASSERT_EQ(draws.size(), 1u);
-	ASSERT_EQ(draws[0].blocks.size(), 1u);
-	EXPECT_EQ(draws[0].blocks[0].ea, kLocalMemBase + 0x3000u);
+	ASSERT_EQ(draws[0].ranges[0].blocks.size(), 1u);
+	EXPECT_EQ(draws[0].ranges[0].blocks[0].ea, kLocalMemBase + 0x3000u);
 }
 
 TEST(DrawPipelineTest, UnreferencedAttributeProducesNoBlock)
@@ -172,7 +172,7 @@ TEST(DrawPipelineTest, UnreferencedAttributeProducesNoBlock)
 
 	const auto draws = h.flush();
 	ASSERT_EQ(draws.size(), 1u);
-	EXPECT_TRUE(draws[0].blocks.empty());
+	EXPECT_TRUE(draws[0].ranges[0].blocks.empty());
 }
 
 TEST(DrawPipelineTest, CoalescedRangesSumIntoTheVertexCount)
@@ -186,8 +186,8 @@ TEST(DrawPipelineTest, CoalescedRangesSumIntoTheVertexCount)
 
 	const auto draws = h.flush();
 	ASSERT_EQ(draws.size(), 1u);
-	ASSERT_EQ(draws[0].blocks.size(), 1u);
-	EXPECT_EQ(draws[0].blocks[0].size, 32u * 6u);
+	ASSERT_EQ(draws[0].ranges[0].blocks.size(), 1u);
+	EXPECT_EQ(draws[0].ranges[0].blocks[0].size, 32u * 6u);
 }
 
 TEST(DrawPipelineTest, BlockPastLocalMemoryIsDroppedNotFatal)
@@ -199,7 +199,7 @@ TEST(DrawPipelineTest, BlockPastLocalMemoryIsDroppedNotFatal)
 
 	const auto draws = h.flush();
 	ASSERT_EQ(draws.size(), 1u);
-	EXPECT_TRUE(draws[0].blocks.empty());
+	EXPECT_TRUE(draws[0].ranges[0].blocks.empty());
 }
 
 // ---- indexed draws ---------------------------------------------------------
@@ -214,10 +214,10 @@ TEST(DrawPipelineTest, IndexedDrawResolvesTheIndexBuffer)
 
 	const auto draws = h.flush();
 	ASSERT_EQ(draws.size(), 1u);
-	ASSERT_TRUE(draws[0].index_array_ea.has_value());
-	EXPECT_EQ(*draws[0].index_array_ea, 0x50001000u);
-	ASSERT_TRUE(draws[0].first_index_ea.has_value());
-	EXPECT_EQ(*draws[0].first_index_ea, 0x50001000u);
+	ASSERT_TRUE(draws[0].ranges[0].index_array_ea.has_value());
+	EXPECT_EQ(*draws[0].ranges[0].index_array_ea, 0x50001000u);
+	ASSERT_TRUE(draws[0].ranges[0].first_index_ea.has_value());
+	EXPECT_EQ(*draws[0].ranges[0].first_index_ea, 0x50001000u);
 }
 
 TEST(DrawPipelineTest, UnmappedIndexBufferYieldsNoAddress)
@@ -229,10 +229,10 @@ TEST(DrawPipelineTest, UnmappedIndexBufferYieldsNoAddress)
 
 	const auto draws = h.flush();
 	ASSERT_EQ(draws.size(), 1u);
-	EXPECT_FALSE(draws[0].index_array_ea.has_value());
-	EXPECT_FALSE(draws[0].first_index_ea.has_value());
+	EXPECT_FALSE(draws[0].ranges[0].index_array_ea.has_value());
+	EXPECT_FALSE(draws[0].ranges[0].first_index_ea.has_value());
 	// The vertex blocks still resolve; only the index side failed.
-	EXPECT_FALSE(draws[0].blocks.empty());
+	EXPECT_FALSE(draws[0].ranges[0].blocks.empty());
 }
 
 TEST(DrawPipelineTest, ArrayDrawIgnoresTheIndexBuffer)
@@ -245,7 +245,7 @@ TEST(DrawPipelineTest, ArrayDrawIgnoresTheIndexBuffer)
 
 	const auto draws = h.flush();
 	ASSERT_EQ(draws.size(), 1u);
-	EXPECT_FALSE(draws[0].index_array_ea.has_value());
+	EXPECT_FALSE(draws[0].ranges[0].index_array_ea.has_value());
 }
 
 // ---- inlined and immediate -------------------------------------------------
@@ -258,9 +258,9 @@ TEST(DrawPipelineTest, InlinedDrawCarriesNoMemoryBlocks)
 
 	const auto draws = h.flush();
 	ASSERT_EQ(draws.size(), 1u);
-	// The vertex data travels in the command, so nothing is read from memory.
-	EXPECT_TRUE(draws[0].blocks.empty());
-	EXPECT_FALSE(draws[0].index_array_ea.has_value());
+	// The vertex data travels in the command, so nothing is read from memory
+	// and the draw has no resolved ranges at all.
+	EXPECT_TRUE(draws[0].ranges.empty());
 	EXPECT_FALSE(draws[0].draw.inline_vertices.empty());
 }
 
@@ -276,13 +276,13 @@ TEST(DrawPipelineTest, ImmediateDrawIgnoresAllVertexSetup)
 	DrawCall normal;
 	normal.command = DrawCommand::array;
 	normal.ranges.push_back({0, 4});
-	ASSERT_FALSE(h.pipeline->resolve(normal).blocks.empty());
+	ASSERT_FALSE(h.pipeline->resolve(normal).ranges[0].blocks.empty());
 
 	DrawCall immediate = normal;
 	immediate.immediate = true;
 	const ResolvedDraw resolved = h.pipeline->resolve(immediate);
-	EXPECT_TRUE(resolved.blocks.empty());
-	EXPECT_FALSE(resolved.index_array_ea.has_value());
+	// Bypassed entirely, so there is nothing to resolve.
+	EXPECT_TRUE(resolved.ranges.empty());
 }
 
 TEST(DrawPipelineTest, ResolveKeepsTheDrawGeometry)
@@ -346,4 +346,145 @@ TEST(DrawPipelineTest, FlagsAreSharedAcrossABatch)
 	const auto draws = h.flush();
 	ASSERT_EQ(draws.size(), 1u);
 	EXPECT_EQ(draws[0].change_flags, index_base_changed | vertex_arrays_changed);
+}
+
+// ---- deferred modifier barriers --------------------------------------------
+//
+// A modifier written *inside* a draw is not applied where it was written. The
+// reference rolls the register back to the latch and reinserts the value as a
+// barrier on the current range, so it takes effect from that range onward. This
+// is how a game rebinds a vertex buffer part way through a large draw without
+// having to split the command stream.
+
+TEST(DrawPipelineTest, ModifierInsideADrawIsDeferredNotApplied)
+{
+	Harness h;
+	h.local_array0(0x2000, 32);
+	h.pipeline->submit(w(kRegSetBeginEnd, 5));
+	h.pipeline->submit(w(kRegDrawArrays, draw_arrays_word(0, 4)));
+	// Inside the draw, so the state must not move yet.
+	EXPECT_EQ(h.pipeline->submit(w(kRegVertexDataBaseOffset, 0x1000)), 0u);
+	EXPECT_EQ(h.pipeline->vertex_state().base_offset, 0u);
+	h.pipeline->submit(w(kRegSetBeginEnd, 0));
+
+	const auto draws = h.flush();
+	ASSERT_EQ(draws.size(), 1u);
+	ASSERT_EQ(draws[0].ranges.size(), 1u);
+	ASSERT_EQ(draws[0].ranges[0].blocks.size(), 1u);
+	// The barrier attaches to the range *after* the vertices already emitted, so
+	// these four keep the old base offset. The rebind governs whatever the game
+	// draws next, which is the whole point of the mechanism.
+	EXPECT_EQ(draws[0].ranges[0].blocks[0].ea, kLocalMemBase + 0x2000u);
+}
+
+TEST(DrawPipelineTest, DeferredModifierStillReportsItsFlag)
+{
+	// The flag is raised when the barrier is applied, not when it is written.
+	Harness h;
+	h.local_array0(0x2000, 32);
+	h.pipeline->submit(w(kRegSetBeginEnd, 5));
+	h.pipeline->submit(w(kRegDrawArrays, draw_arrays_word(0, 4)));
+	h.pipeline->submit(w(kRegVertexDataBaseOffset, 0x1000));
+	EXPECT_EQ(h.pipeline->pending_change_flags(), vertex_arrays_changed);
+	h.pipeline->submit(w(kRegSetBeginEnd, 0));
+
+	EXPECT_EQ(h.flush()[0].change_flags, vertex_base_changed | vertex_arrays_changed);
+}
+
+TEST(DrawPipelineTest, ModifierBetweenDrawsAppliesImmediately)
+{
+	// Outside a draw the reference returns before its rollback, so the write
+	// lands straight away. This is the common case and must not change.
+	Harness h;
+	h.local_array0(0x2000, 32);
+	EXPECT_EQ(h.pipeline->submit(w(kRegVertexDataBaseOffset, 0x1000)), vertex_base_changed);
+	EXPECT_EQ(h.pipeline->vertex_state().base_offset, 0x1000u);
+	EXPECT_TRUE(h.pipeline->processor().pending_command_barriers().empty());
+}
+
+TEST(DrawPipelineTest, ModifierAfterBeginButBeforeAnyRangeAppliesImmediately)
+{
+	// Inside BEGIN/END, but the clause is empty so there is nothing to defer to.
+	Harness h;
+	h.local_array0(0x2000, 32);
+	h.pipeline->submit(w(kRegSetBeginEnd, 5));
+	EXPECT_EQ(h.pipeline->submit(w(kRegVertexDataBaseOffset, 0x1000)), vertex_base_changed);
+	EXPECT_EQ(h.pipeline->vertex_state().base_offset, 0x1000u);
+	h.pipeline->submit(w(kRegSetBeginEnd, 0));
+}
+
+TEST(DrawPipelineTest, ArrayOffsetModifierTargetsItsOwnAttribute)
+{
+	Harness h;
+	h.local_array0(0x2000, 32);
+	h.pipeline->submit(w(kRegSetBeginEnd, 5));
+	h.pipeline->submit(w(kRegDrawArrays, draw_arrays_word(0, 4)));
+	// Attribute 5, not attribute 0.
+	h.pipeline->submit(w(kRegVertexDataArrayOffset + 5, 0x9999));
+	h.pipeline->submit(w(kRegSetBeginEnd, 0));
+
+	const auto draws = h.flush();
+	ASSERT_EQ(draws.size(), 1u);
+	ASSERT_EQ(draws[0].ranges[0].blocks.size(), 1u);
+	EXPECT_EQ(draws[0].ranges[0].blocks[0].ea, kLocalMemBase + 0x2000u);
+}
+
+TEST(DrawPipelineTest, IndexBaseModifierDefers)
+{
+	Harness h;
+	h.iomap.map_pages(0, 0x50000000u, 1);
+	h.local_array0(0x2000, 32);
+	h.pipeline->submit(w(kRegIndexArrayAddress, 0x1000));
+	h.pipeline->submit(w(kRegSetBeginEnd, 5));
+	h.pipeline->submit(w(kRegDrawIndexArray, draw_arrays_word(0, 6)));
+	EXPECT_EQ(h.pipeline->submit(w(kRegVertexDataBaseIndex, 0x4)), 0u);
+	EXPECT_EQ(h.pipeline->vertex_state().index_base, 0u);
+	h.pipeline->submit(w(kRegSetBeginEnd, 0));
+
+	const auto draws = h.flush();
+	ASSERT_EQ(draws.size(), 1u);
+	ASSERT_TRUE(draws[0].ranges[0].first_index_ea.has_value());
+	// The array offset set during setup contributes its own flag.
+	EXPECT_EQ(draws[0].change_flags, index_base_changed | vertex_arrays_changed);
+}
+
+TEST(DrawPipelineTest, BackToBackModifiersShareOneRange)
+{
+	// Two modifiers in a row before any new vertex must not each split the draw.
+	Harness h;
+	h.local_array0(0x2000, 32);
+	h.pipeline->submit(w(kRegSetBeginEnd, 5));
+	h.pipeline->submit(w(kRegDrawArrays, draw_arrays_word(0, 4)));
+	h.pipeline->submit(w(kRegVertexDataBaseOffset, 0x1000));
+	h.pipeline->submit(w(kRegVertexDataBaseIndex, 0x8));
+	EXPECT_EQ(h.pipeline->processor().pending_command_barriers().size(), 2u);
+	h.pipeline->submit(w(kRegSetBeginEnd, 0));
+
+	// One resolved range, not three: the first modifier found a full range and
+	// split it, the second landed on the empty placeholder and did not, and the
+	// placeholder itself draws nothing.
+	EXPECT_EQ(h.flush()[0].ranges.size(), 1u);
+}
+
+TEST(DrawPipelineTest, ModifierBetweenRangesOnlyAffectsLaterRanges)
+{
+	// The point of the whole mechanism: a rebind part way through must leave
+	// the earlier vertices pointing at the old buffer.
+	Harness h;
+	h.local_array0(0x2000, 32);
+	h.pipeline->submit(w(kRegSetBeginEnd, 5));
+	// Two non-contiguous ranges, so they do not coalesce.
+	h.pipeline->submit(w(kRegDrawArrays, draw_arrays_word(0, 4)));
+	h.pipeline->submit(w(kRegVertexDataBaseOffset, 0x1000));
+	h.pipeline->submit(w(kRegDrawArrays, draw_arrays_word(100, 4)));
+	h.pipeline->submit(w(kRegSetBeginEnd, 0));
+
+	const auto draws = h.flush();
+	ASSERT_EQ(draws.size(), 1u);
+	ASSERT_EQ(draws[0].ranges.size(), 2u);
+	ASSERT_EQ(draws[0].ranges[0].blocks.size(), 1u);
+	ASSERT_EQ(draws[0].ranges[1].blocks.size(), 1u);
+	EXPECT_EQ(draws[0].ranges[0].blocks[0].ea, kLocalMemBase + 0x2000u);
+	EXPECT_EQ(draws[0].ranges[1].blocks[0].ea, kLocalMemBase + 0x3000u);
+	EXPECT_EQ(draws[0].change_flags, vertex_base_changed | vertex_arrays_changed);
 }

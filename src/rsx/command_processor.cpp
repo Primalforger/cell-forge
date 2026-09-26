@@ -1,4 +1,5 @@
 #include "command_processor.h"
+#include "vertex_data_state.h"
 
 namespace cellforge::rsx {
 
@@ -11,8 +12,51 @@ DrawRangeArgs decode_draw_range(u32 value)
 	return args;
 }
 
+bool CommandProcessor::push_modifier_change(u32 reg, u32 value)
+{
+	CommandBarrierType type;
+	u32 index = 0;
+
+	if (reg == kRegVertexDataBaseOffset)
+	{
+		type = CommandBarrierType::vertex_base_modifier;
+	}
+	else if (reg == kRegVertexDataBaseIndex)
+	{
+		type = CommandBarrierType::index_base_modifier;
+	}
+	else if (reg >= kRegVertexDataArrayOffset && reg < kRegVertexDataArrayOffset + kVertexAttributeCount)
+	{
+		type = CommandBarrierType::vertex_array_offset_modifier;
+		index = reg - kRegVertexDataArrayOffset;
+	}
+	else
+	{
+		return false;
+	}
+
+	// `push_draw_parameter_change` rolls the register back to the latch and
+	// reinserts the value as a barrier on the current range, so the register
+	// file keeps its previous value and the new one applies from that range on.
+	// Outside a draw it returns before the rollback, so the value applies
+	// immediately instead; the false return tells the caller to do that.
+	//
+	// Note the reference cannot early-out on "value == latch" here, because a
+	// previous change may still be sitting in a pending barrier. Two writes in a
+	// row must both survive, so this deliberately makes no such check.
+	clause_.insert_command_barrier(type, value, 0, index);
+	return true;
+}
+
 bool CommandProcessor::submit(const RegisterPair& pair)
 {
+	// Modifier registers are handled before the switch: the switch matches on
+	// `reg & 0xfffc`, which cannot distinguish the 16 array offset registers.
+	if (push_modifier_change(pair.reg, pair.value))
+	{
+		return true;
+	}
+
 	// Route to a handler first: a draw command has to act on the processor's
 	// state at write time, not just land in the register file.
 	switch (pair.reg & 0xfffcu)

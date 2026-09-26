@@ -103,6 +103,29 @@ void DrawClause::append_inline_vertex(u32 value)
 	inline_vertices_.push_back(swap_be32(value));
 }
 
+bool DrawClause::insert_command_barrier(CommandBarrierType type, u32 arg0, u32 arg1, u32 index)
+{
+	// Nothing to attach to. The reference returns before its rollback, so the
+	// caller must apply the value immediately rather than dropping it.
+	if (ranges_.empty())
+	{
+		return false;
+	}
+
+	// If the current range already holds vertices, the change needs a boundary
+	// to take effect at, so a placeholder range is started. append() fills it
+	// in rather than emitting a degenerate draw.
+	if (ranges_.back().count > 0)
+	{
+		ranges_.push_back({ 0, 0 });
+	}
+	// Otherwise the last range is still empty and back-to-back modifiers share
+	// it, rather than each splitting the draw.
+
+	barriers_cmd_.push_back({ type, current_range_index(), index, arg0, arg1 });
+	return true;
+}
+
 void DrawClause::compile()
 {
 	compiled_ = true;
@@ -116,6 +139,7 @@ DrawCall DrawClause::to_draw_call() const
 	call.command = command_;
 	call.ranges = ranges_;
 	call.barriers = barriers_;
+	call.command_barriers = barriers_cmd_;
 	call.inline_vertices = inline_vertices_;
 	call.immediate = immediate_;
 	return call;

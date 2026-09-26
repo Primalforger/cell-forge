@@ -39,16 +39,28 @@ namespace cellforge::rsx {
 // resolve to no memory blocks.
 // --------------------------------------------------------------------------
 
-struct ResolvedDraw
+// One draw range with the vertex data resolved as it stood at that range.
+// A draw is resolved per range rather than as a whole because a modifier
+// barrier part way through rebinds the buffers from there on: the ranges
+// before it keep the old addresses. A draw with no barriers yields exactly one
+// of these per range, all sharing the same addresses.
+struct ResolvedRange
 {
-	DrawCall draw;
-	// Where the vertex data actually lives. Empty for immediate and inlined
-	// draws, which do not read it from memory.
+	u32 first = 0;
+	u32 count = 0;
+	// Where the vertex data lives. Empty when nothing resolved.
 	std::vector<ResolvedBlock> blocks;
 	// Index buffer, when the draw is indexed.
 	std::optional<u32> index_array_ea;
 	std::optional<u32> first_index_ea;
-	// What changed in the vertex state since the previous draw was taken. The
+};
+
+struct ResolvedDraw
+{
+	DrawCall draw;
+	std::vector<ResolvedRange> ranges;
+	// What changed in the vertex state since the previous draw was taken,
+	// including any modifier barriers applied while resolving this one. The
 	// reference uses these same flags to decide how much of a cached draw
 	// survives a register write.
 	u32 change_flags = 0;
@@ -104,7 +116,10 @@ public:
 	u32 pending_change_flags() const { return pending_flags_; }
 
 private:
-	VertexArrayInputs build_inputs() const;
+	VertexArrayInputs build_inputs(const VertexDataState& state) const;
+	// Applies one deferred modifier to `state`, returning the change flag it
+	// implies.
+	static u32 apply_barrier(VertexDataState& state, const CommandBarrier& barrier);
 
 	AddressContext ctx_;
 	CommandProcessor processor_;

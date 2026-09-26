@@ -12,7 +12,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 830 tests)
+- Unit testing (GoogleTest, 838 tests)
 - Basic CLI executable
 
 Implemented so far:
@@ -32,6 +32,17 @@ Implemented so far:
   vertex address resolution, the vertex data registers that tie them
   together, and the draw pipeline that resolves a `DrawCall` to real
   addresses. No renderer is attached yet.
+
+  One behaviour here was wrong until it was checked against
+  `push_draw_parameter_change`, and it is the kind of thing that is easy to get
+  backwards. Writes to `SET_VERTEX_DATA_BASE_OFFSET`,
+  `SET_VERTEX_DATA_BASE_INDEX` and `SET_VERTEX_DATA_ARRAY_OFFSET` are **deferred
+  when they happen inside a draw**: the register is rolled back to the latch and
+  the value is reinserted as a barrier on the current range, so it takes effect
+  from that range onward and vertices already emitted keep the old buffer. That
+  is how a game rebinds a vertex buffer part way through a draw. Outside a draw
+  the function returns *before* the rollback, so the write applies immediately.
+  Draws are therefore resolved per range, not as a whole.
 
 Not yet started: audio, input, and networking. Track B (execution adapters,
 workload profiler, CUDA) is also outstanding.

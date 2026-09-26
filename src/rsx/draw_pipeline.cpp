@@ -22,6 +22,27 @@ void DrawPipeline::set_array_format(u32 index, const VertexArrayFormat& format)
 
 u32 DrawPipeline::submit(const RegisterPair& pair)
 {
+	// The three modifier registers behave differently depending on whether a
+	// draw is in progress. Inside one, the reference rolls the register back and
+	// defers the change to the current range, so the change flag is raised only
+	// when that barrier is applied during resolution. Outside one it returns
+	// before the rollback, so the value applies immediately, exactly as it did
+	// before barriers existed.
+	if (is_modifier_register(pair.reg))
+	{
+		// A clause with nothing in it yet cannot defer anything, so this is the
+		// "apply now" case even though we are inside BEGIN/END.
+		const bool deferrable = processor_.in_begin_end() && !processor_.clause().empty();
+		u32 flags = 0;
+		if (!deferrable)
+		{
+			flags = vertex_state_.write_register(pair.reg, pair.value);
+			pending_flags_ |= flags;
+		}
+		processor_.submit(pair);
+		return flags;
+	}
+
 	// A vertex data register write updates the vertex state and reports what it
 	// invalidated. Other registers go straight to the command processor.
 	const u32 flags = vertex_state_.write_register(pair.reg, pair.value);
@@ -31,14 +52,37 @@ u32 DrawPipeline::submit(const RegisterPair& pair)
 	return flags;
 }
 
-VertexArrayInputs DrawPipeline::build_inputs() const
+VertexArrayInputs DrawPipeline::build_inputs(const VertexDataState& state) const
 {
 	VertexArrayInputs inputs;
-	inputs.arrays = vertex_state_.arrays;
-	inputs.input_mask = vertex_state_.input_mask;
-	inputs.frequency_divider_mask = vertex_state_.frequency_divider_mask;
+	inputs.arrays = state.arrays;
+	inputs.input_mask = state.input_mask;
+	inputs.frequency_divider_mask = state.frequency_divider_mask;
 	inputs.has_register_value = register_value_present_;
 	return inputs;
+}
+
+u32 DrawPipeline::apply_barrier(VertexDataState& state, const CommandBarrier& barrier)
+{
+	switch (barrier.type)
+	{
+	case CommandBarrierType::vertex_base_modifier:
+		state.base_offset = barrier.arg0;
+		return vertex_base_changed;
+	case CommandBarrierType::index_base_modifier:
+		state.index_base = barrier.arg0;
+		return index_base_changed;
+	case CommandBarrierType::vertex_array_offset_modifier:
+		if (barrier.index < kVertexAttributeCount)
+		{
+			state.arrays[barrier.index].offset = barrier.arg0;
+		}
+		return vertex_arrays_changed;
+	case CommandBarrierType::primitive_restart:
+		// A primitive restart changes no vertex data.
+		return 0;
+	}
+	return 0;
 }
 
 ResolvedDraw DrawPipeline::resolve(const DrawCall& draw) const
@@ -54,22 +98,59 @@ ResolvedDraw DrawPipeline::resolve(const DrawCall& draw) const
 		return out;
 	}
 
-	const auto layout = assemble_interleaved_blocks(build_inputs(), false);
+	const bool indexed = draw.command == DrawCommand::indexed;
 
-	// The vertex count bounds every block's size. An indexed draw covers its
-	// index range; an array draw covers its vertex ranges.
-	u32 vertex_count = 0;
-	for (const DrawRange& range : draw.ranges)
+	// State is threaded through the ranges in order, so a barrier takes effect
+	// from its own range onward and leaves the earlier ones alone.
+	VertexDataState state = vertex_state_;
+	u32 flags = pending_flags_;
+	size_t next_barrier = 0;
+
+	for (size_t r = 0; r < draw.ranges.size(); ++r)
 	{
-		vertex_count += range.count;
+		const DrawRange& range = draw.ranges[r];
+
+		// Consume every barrier due at or before this range. A barrier on an
+		// empty trailing range still applies: the reference attaches it to
+		// current_range_index, and a change after the last vertex governs
+		// whatever the game draws next.
+		while (next_barrier < draw.command_barriers.size() &&
+		       draw.command_barriers[next_barrier].draw_id <= r)
+		{
+			flags |= apply_barrier(state, draw.command_barriers[next_barrier]);
+			++next_barrier;
+		}
+
+		ResolvedRange resolved;
+		resolved.first = range.first;
+		resolved.count = range.count;
+
+		const auto layout = assemble_interleaved_blocks(build_inputs(state), false);
+		const auto addrs = resolve_draw_addresses(state, layout, range.count, indexed, ctx_);
+
+		resolved.blocks = addrs.blocks;
+		resolved.index_array_ea = addrs.index_array_ea;
+		resolved.first_index_ea = addrs.first_index_ea;
+
+		// A zero-count range is the placeholder a barrier leaves behind for the
+		// vertices that follow it. If the draw ended without any, there is
+		// nothing to resolve, but the barrier still counted above.
+		if (range.count != 0)
+		{
+			out.ranges.push_back(std::move(resolved));
+		}
 	}
 
-	const bool indexed = draw.command == DrawCommand::indexed;
-	const auto addrs = resolve_draw_addresses(vertex_state_, layout, vertex_count, indexed, ctx_);
+	// Barriers past the last range cannot affect this draw's own addresses, but
+	// they do change the state the next draw inherits, so they still count as a
+	// change.
+	while (next_barrier < draw.command_barriers.size())
+	{
+		flags |= apply_barrier(state, draw.command_barriers[next_barrier]);
+		++next_barrier;
+	}
 
-	out.blocks = addrs.blocks;
-	out.index_array_ea = addrs.index_array_ea;
-	out.first_index_ea = addrs.first_index_ea;
+	out.change_flags = flags;
 	return out;
 }
 
