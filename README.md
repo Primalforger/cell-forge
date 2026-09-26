@@ -12,7 +12,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 634 tests)
+- Unit testing (GoogleTest, 655 tests)
 - Basic CLI executable
 
 Implemented so far:
@@ -25,12 +25,54 @@ Implemented so far:
   events, timers, filesystem, PRX, and `sys_game`; a deterministic
   cooperative thread scheduler
 - **RSX** — NV40 command FIFO and decoder, a 64 KiB register file with
-  dirty-range snapshots, and the draw-call state machine that turns
-  `BEGIN`/`END`-bracketed register writes into coalesced draw calls. No
-  renderer is attached yet.
+  dirty-range snapshots, the draw-call state machine that turns
+  `BEGIN`/`END`-bracketed register writes into coalesced draw calls, and the
+  guest-visible DMA control block. No renderer is attached yet.
 
 Not yet started: audio, input, and networking. Track B (execution adapters,
 workload profiler, CUDA) is also outstanding.
+
+## Deferred work
+
+Deliberately parked, with the reason and the blocker noted so it can be picked
+up cold. Items marked **unverified** need a fact confirmed against the
+reference (the local RPCS3 checkout at `..\resources\rpcs3`) before any code
+is written — do not guess these constants, because getting them wrong fails
+silently rather than loudly.
+
+### RSX
+
+- **RSX MMIO page base EA — unverified.** No source in the reference states
+  it directly. `cellGcmSys.cpp`'s `0x0E000000` is `gcmGetLocalMemorySize`
+  (a *size*), not a base; the other nearby candidates are an SPU DMA page
+  table and an event id base. Blocked on finding the real page-mapping code.
+- **DMA window offset within the MMIO page — unverified.** The window is
+  reached through `rsx_iomap_table::get_addr`, i.e. placed at init rather
+  than at a fixed constant. Needed before an address decoder can be written.
+- **MMIO dispatch in `MemorySpace` — not started.** `src/memory/memory_space.h`
+  is a flat 256 MiB image and explicitly defers `vm`-style MMIO. Any PPU
+  access to the RSX page needs a dispatch layer here first.
+- **PPU store path and JIT integration — high risk, deferred.** The x64 JIT
+  emits guest stores directly (`src/ppu/jit/emitter.h`), so an MMIO store has
+  to be intercepted in the interpreter *and* the JIT. This is the least
+  test-covered code in the repo, which is why the register semantics above
+  were pinned down with tests first.
+- **Emulator device registry — not started.** `boot_elf` has no place to hang
+  a device; wiring MMIO means restructuring `src/emulator`.
+- **Renderer / `DrawCall` consumer — not started.** `DrawCall` is produced
+  and tested but nothing consumes it yet.
+- **Vertex attribute fetch — not started.** The other half of turning a draw
+  into geometry. Pure logic and well suited to unit tests.
+
+### Other subsystems
+
+- **Networking and input syscalls** — next after the RSX command path; the
+  kernel already covers 223 syscalls across other categories.
+- **Audio** — not started.
+- **SPU thread-group and DMA lifecycle** — MFC/DMA and the local store exist;
+  the scheduling/lifecycle half is largely unverified.
+- **Memory Level 2** — not started.
+- **Track B** — execution adapters, workload profiler, CUDA.
 
 Run an image:
 
