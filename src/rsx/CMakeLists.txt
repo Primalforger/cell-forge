@@ -4,6 +4,7 @@ add_library(cellforge_rsx
     draw_call.cpp
     command_processor.cpp
     dma_control.cpp
+    vertex_fetch.cpp
 )
 
 target_include_directories(cellforge_rsx PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

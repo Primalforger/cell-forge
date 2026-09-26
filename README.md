@@ -12,7 +12,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 655 tests)
+- Unit testing (GoogleTest, 685 tests)
 - Basic CLI executable
 
 Implemented so far:
@@ -26,8 +26,9 @@ Implemented so far:
   cooperative thread scheduler
 - **RSX** — NV40 command FIFO and decoder, a 64 KiB register file with
   dirty-range snapshots, the draw-call state machine that turns
-  `BEGIN`/`END`-bracketed register writes into coalesced draw calls, and the
-  guest-visible DMA control block. No renderer is attached yet.
+  `BEGIN`/`END`-bracketed register writes into coalesced draw calls, the
+  guest-visible DMA control block, and vertex attribute layout and fetch. No
+  renderer is attached yet.
 
 Not yet started: audio, input, and networking. Track B (execution adapters,
 workload profiler, CUDA) is also outstanding.
@@ -61,8 +62,13 @@ silently rather than loudly.
   a device; wiring MMIO means restructuring `src/emulator`.
 - **Renderer / `DrawCall` consumer — not started.** `DrawCall` is produced
   and tested but nothing consumes it yet.
-- **Vertex attribute fetch — not started.** The other half of turning a draw
-  into geometry. Pure logic and well suited to unit tests.
+- **Vertex attribute unpacking — not started.** Layout and raw fetch are
+  done (`src/rsx/vertex_fetch.cpp`), including the asymmetric 3-component
+  size table. The remaining part is converting each base type to a
+  normalized float in a shader register (snorm16, unorm8, half float, and
+  the X11G11Z10 `cmp` format) plus transform-rate and modulo handling.
+  Needs more reference reading than the size table did; the `unpack` helpers
+  are not where the obvious filenames suggest.
 
 ### Other subsystems
 
