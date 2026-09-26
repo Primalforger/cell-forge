@@ -12,7 +12,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 704 tests)
+- Unit testing (GoogleTest, 736 tests)
 - Basic CLI executable
 
 Implemented so far:
@@ -28,7 +28,8 @@ Implemented so far:
   dirty-range snapshots, the draw-call state machine that turns
   `BEGIN`/`END`-bracketed register writes into coalesced draw calls, the
   guest-visible DMA control block, vertex attribute layout and fetch, and
-  the NV4097 `SET_VERTEX_DATA*` register decode. No renderer is attached yet.
+  the NV4097 `SET_VERTEX_DATA*` register decode, and interleaved block
+  assembly. No renderer is attached yet.
 
 Not yet started: audio, input, and networking. Track B (execution adapters,
 workload profiler, CUDA) is also outstanding.
@@ -62,6 +63,14 @@ silently rather than loudly.
   a device; wiring MMIO means restructuring `src/emulator`.
 - **Renderer / `DrawCall` consumer — not started.** `DrawCall` is produced
   and tested but nothing consumes it yet.
+- **Interleaved block address resolution — not started.** Block *assembly* is
+  done (`src/rsx/interleaved_layout.cpp`), including the `ARRAY_FORMAT` bit
+  layout and the merge rules. What is still missing is the final step,
+  `get_address(get_vertex_offset_from_base(vertex_data_base_offset,
+  block.base_offset), block.memory_location)`, which turns a block-relative
+  offset into a real guest address. `vertex_data_base_offset` comes from
+  `NV4097_SET_VERTEX_DATA_BASE_OFFSET`, and `get_address` dispatches on the
+  memory location — both need reading before implementing.
 - **Vertex attribute unpacking — not started.** Layout and raw fetch are done
   (`src/rsx/vertex_fetch.cpp`), as is the constant-value register path
   (`src/rsx/vertex_data_registers.cpp`). The remaining part is converting raw
@@ -71,10 +80,10 @@ silently rather than loudly.
   search for `get_unpack_vector` / `unpack_vector` in `Emu/RSX` returns
   nothing, and `rsx_vertex_data.cpp` is unrelated despite the name. Follow
   `rsx::vertex_array_buffer` consumers instead.
-- **Interleaved / transform-rate attribute layout — not started.**
-  `set_vertex_array_offset` and the `interleaved_attribute_t` frequency /
-  modulo handling in `RSXVertexTypes.h` are unimplemented, so a multi-attribute
-  vertex buffer is not yet reassembled.
+- **Transform-rate / modulo vertex expansion — not started.** The per-location
+  `frequency` and `modulo` flags are decoded and recorded, but nothing yet
+  expands a low-frequency attribute across the vertices that share it, and
+  `set_vertex_array_offset` is not wired up.
 
 ### Other subsystems
 
