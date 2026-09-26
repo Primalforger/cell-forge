@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "command_processor.h"
+#include "transform_rate.h"
 #include "vertex_data_state.h"
 
 namespace cellforge::rsx {
@@ -53,6 +54,10 @@ struct ResolvedRange
 	// Index buffer, when the draw is indexed.
 	std::optional<u32> index_array_ea;
 	std::optional<u32> first_index_ea;
+	// Per-attribute transform rate for this range, indexed by attribute. Decided
+	// per range because whether a modulo wrap is necessary depends on where in
+	// the buffer the range starts.
+	std::array<TransformRate, kVertexAttributeCount> transform_rates{};
 };
 
 struct ResolvedDraw

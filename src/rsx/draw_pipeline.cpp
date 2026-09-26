@@ -132,6 +132,21 @@ ResolvedDraw DrawPipeline::resolve(const DrawCall& draw) const
 		resolved.index_array_ea = addrs.index_array_ea;
 		resolved.first_index_ea = addrs.first_index_ea;
 
+		// The transform rate is per attribute and per range: whether a modulo
+		// wrap is actually needed depends on where in the buffer the range sits,
+		// so this cannot be decided once for the whole draw.
+		for (const InterleavedBlock& block : layout.blocks)
+		{
+			for (const InterleavedLocation& loc : block.locations)
+			{
+				if (loc.index < kVertexAttributeCount)
+				{
+					resolved.transform_rates[loc.index] = resolve_transform_rate(
+					    state.arrays[loc.index].format.frequency, loc.modulo, range.first, range.count);
+				}
+			}
+		}
+
 		// A zero-count range is the placeholder a barrier leaves behind for the
 		// vertices that follow it. If the draw ended without any, there is
 		// nothing to resolve, but the barrier still counted above.

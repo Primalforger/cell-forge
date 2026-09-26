@@ -488,3 +488,50 @@ TEST(DrawPipelineTest, ModifierBetweenRangesOnlyAffectsLaterRanges)
 	EXPECT_EQ(draws[0].ranges[1].blocks[0].ea, kLocalMemBase + 0x3000u);
 	EXPECT_EQ(draws[0].change_flags, vertex_base_changed | vertex_arrays_changed);
 }
+
+// ---- transform rates reach the resolved draw -------------------------------
+
+TEST(DrawPipelineTest, ResolvedRangeCarriesPerAttributeTransformRates)
+{
+	Harness h;
+	VertexArrayFormat fmt;
+	fmt.type = VertexBaseType::float32;
+	fmt.size = 4;
+	fmt.stride = 4;
+	fmt.frequency = 4;
+	h.pipeline->set_array_format(0, fmt);
+	h.pipeline->submit(w(kRegVertexDataArrayOffset, 0x2000));
+	h.pipeline->set_input_mask(0x1);
+	// Modulo for attribute 0.
+	h.pipeline->set_frequency_divider_mask(0x1);
+
+	// 8 vertices from 0 reaches index 7, which passes the period of 4, so the
+	// wrap is real and the rate is modulo.
+	h.draw(kRegDrawArrays, draw_arrays_word(0, 8));
+	const auto draws = h.flush();
+	ASSERT_EQ(draws.size(), 1u);
+	ASSERT_EQ(draws[0].ranges.size(), 1u);
+	EXPECT_EQ(draws[0].ranges[0].transform_rates[0].mode, TransformRateMode::modulo);
+	EXPECT_EQ(draws[0].ranges[0].transform_rates[0].divisor, 4u);
+	// Unreferenced attributes keep the default.
+	EXPECT_TRUE(draws[0].ranges[0].transform_rates[5].per_vertex());
+}
+
+TEST(DrawPipelineTest, NonWrappingRangeFallsBackToPerVertex)
+{
+	Harness h;
+	VertexArrayFormat fmt;
+	fmt.type = VertexBaseType::float32;
+	fmt.size = 4;
+	fmt.stride = 4;
+	fmt.frequency = 4;
+	h.pipeline->set_array_format(0, fmt);
+	h.pipeline->submit(w(kRegVertexDataArrayOffset, 0x2000));
+	h.pipeline->set_input_mask(0x1);
+	h.pipeline->set_frequency_divider_mask(0x1);
+
+	// Only 4 vertices, so the range never reaches the period and the hardware
+	// drops the modulo op entirely.
+	h.draw(kRegDrawArrays, draw_arrays_word(0, 4));
+	EXPECT_TRUE(h.flush()[0].ranges[0].transform_rates[0].per_vertex());
+}

@@ -12,7 +12,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 838 tests)
+- Unit testing (GoogleTest, 859 tests)
 - Basic CLI executable
 
 Implemented so far:
@@ -97,8 +97,9 @@ silently rather than loudly.
 - **Vertex attribute unpacking — reframed after a second search.** Layout and
   raw fetch are done (`src/rsx/vertex_fetch.cpp`), as is the constant-value
   register path (`src/rsx/vertex_data_registers.cpp`). The remaining part is
-  converting raw values to normalized floats: snorm16, unorm8, half float, and
-  the X11G11Z10 `cmp` format, plus transform-rate and modulo handling.
+  converting raw   values to normalized floats: snorm16, unorm8, half float, and
+  the X11G11Z10 `cmp` format. Transform rate and modulo handling are now done
+  (see below); what remains is the value conversion itself.
 
   I had assumed RPCS3 CPU-unpacks these, and that assumption was wrong.
   Searching for `snorm`/`unorm` across all of `Emu` turns up only texture and
@@ -134,9 +135,15 @@ silently rather than loudly.
   Only `SET_VERTEX_DATA_BASE_OFFSET`, `SET_VERTEX_DATA_ARRAY_OFFSET` and
   `SET_VERTEX_DATA_BASE_INDEX` report change flags. `ARRAY_FORMAT` changes the
   resulting layout but has no flag in the reference, so none is claimed.
-- **Transform-rate / modulo vertex expansion — not started.** The per-location
-  `frequency` and `modulo` flags are decoded and recorded, but nothing yet
-  expands a low-frequency attribute across the vertices that share it.
+- **Transform rate / modulo — done.** `src/rsx/transform_rate.cpp` decides how
+  many vertices share an attribute value — per-vertex, division (`i /
+  frequency`) or modulo (`i % frequency`) — and exposes which element a given
+  vertex reads. The non-obvious part is the condition on the modulo case, which
+  the reference spells out: the flag is set only when the range actually wraps,
+  so a range that never reaches the frequency period is treated as per-vertex.
+  That is a hardware optimisation rather than a simplification, and reproducing
+  it stops a short draw from being mistaken for a wrapping one. Rates are
+  decided per range, since whether a range wraps depends on where it starts.
 
 ### Other subsystems
 
