@@ -12,7 +12,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 817 tests)
+- Unit testing (GoogleTest, 830 tests)
 - Basic CLI executable
 
 Implemented so far:
@@ -78,12 +78,11 @@ silently rather than loudly.
   resolution now live in `src/rsx/vertex_data_state.cpp`, which also carries
   the change-flag taxonomy (`vertex_base_changed`, `vertex_arrays_changed`,
   `index_base_changed`) used to invalidate a cached draw.
-- **Index array memory location — not started.** `SET_INDEX_ARRAY_ADDRESS`
-  exposes only bits [0,29); the reference reads the location from a separate
-  register (`index_array_location()`), so index buffers are currently always
-  resolved through main memory. The index array *type* is likewise tracked as
-  state rather than decoded, because the reference decoder for that register
-  does not expose it. Both need the right registers read first.
+- **Index array memory location and type — done.** `SET_INDEX_ARRAY_ADDRESS`
+  exposes only bits [0,29), as expected. The location and element type both come
+  from `SET_INDEX_ARRAY_DMA` (0x1820): location in bits [0,4), type in [4,8).
+  Index buffers are no longer forced through main memory, and the element width
+  is decoded rather than assumed.
 - **Vertex attribute unpacking — reframed after a second search.** Layout and
   raw fetch are done (`src/rsx/vertex_fetch.cpp`), as is the constant-value
   register path (`src/rsx/vertex_data_registers.cpp`). The remaining part is
@@ -103,14 +102,27 @@ silently rather than loudly.
   So this is a design decision, not a lookup. Either model the host format
   mapping as RPCS3 does and stay unpack-free, or unpack on the CPU and diverge
   deliberately. Nothing above this layer depends on the choice.
-- **Vertex pipeline integration inputs — not started.**
-  `src/rsx/draw_pipeline.cpp` now resolves a `DrawCall` to real addresses, but
-  three inputs come from the caller because their registers are not modelled:
-  the vertex program input mask (from vertex program metadata), the
-  per-attribute frequency-divider mask, and `ARRAY_FORMAT`, whose register
-  number is still unverified — the packing in `decode_vertex_array_format` is
-  implemented, only the register carrying it is missing.
-  `set_vertex_array_offset` is likewise not wired up.
+- **Vertex pipeline integration inputs — done.** The three values the draw
+  pipeline used to take from its caller are real register writes now, all found
+  in `gcm_enums.h` and cross-checked against the NV4097 method table:
+
+  | Register | Offset | Decode |
+  | --- | --- | --- |
+  | `SET_VERTEX_DATA_ARRAY_FORMAT` | `0x1740` +n | per attribute, 16 registers |
+  | `SET_INDEX_ARRAY_DMA` | `0x1820` | location `[0,4)`, type `[4,8)` |
+  | `SET_FREQUENCY_DIVIDER_OPERATION` | `0x1fc0` | whole register |
+  | `SET_VERTEX_ATTRIB_INPUT_MASK` | `0x1ff0` | whole register |
+
+  `SET_INDEX_ARRAY_DMA` also fixes the index buffer location, which was
+  hardcoded to main memory. It is validated, not merely decoded: `check_index_array_dma`
+  masks with `~(CELL_GCM_LOCATION_MAIN | (CELL_GCM_DRAW_INDEX_ARRAY_TYPE_16 << 4))`
+  and rejects anything surviving, so only bits `0x11` are legal and a bad write
+  is discarded with the register rolled back. The 4-bit location field's upper
+  bits are therefore illegal too, which is easy to miss.
+
+  Only `SET_VERTEX_DATA_BASE_OFFSET`, `SET_VERTEX_DATA_ARRAY_OFFSET` and
+  `SET_VERTEX_DATA_BASE_INDEX` report change flags. `ARRAY_FORMAT` changes the
+  resulting layout but has no flag in the reference, so none is claimed.
 - **Transform-rate / modulo vertex expansion — not started.** The per-location
   `frequency` and `modulo` flags are decoded and recorded, but nothing yet
   expands a low-frequency attribute across the vertices that share it.

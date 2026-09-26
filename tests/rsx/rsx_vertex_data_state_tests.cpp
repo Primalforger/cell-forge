@@ -56,8 +56,21 @@ TEST(VertexState, RegisterNumbersMatchTheReference)
 	EXPECT_EQ(kRegVertexDataArrayOffset, 0x1680u);
 	EXPECT_EQ(kRegVertexDataBaseOffset, 0x1738u);
 	EXPECT_EQ(kRegVertexDataBaseIndex, 0x173cu);
+	EXPECT_EQ(kRegVertexDataArrayFormat, 0x1740u);
 	EXPECT_EQ(kRegIndexArrayAddress, 0x181cu);
+	EXPECT_EQ(kRegIndexArrayDma, 0x1820u);
+	EXPECT_EQ(kRegFrequencyDividerOperation, 0x1fc0u);
+	EXPECT_EQ(kRegVertexAttribInputMask, 0x1ff0u);
 }
+
+TEST(VertexState, ArrayFormatRegistersAreSixteen)
+{
+	// ARRAY_FORMAT occupies the 16 registers right after BASE_INDEX, matching
+	// the NV4097 method table's bind_range<..., 1, 16>.
+	EXPECT_EQ(kRegVertexDataArrayFormat - kRegVertexDataBaseIndex, 4u);
+	EXPECT_EQ(kVertexAttributeCount, 16);
+}
+
 
 TEST(VertexState, IndexArrayAddressSitsInsideTheDecodedRange)
 {
@@ -415,3 +428,168 @@ TEST(VertexState, BlocksAndIndexBufferResolveTogether)
 	EXPECT_EQ(*out.first_index_ea, 0x60002000u + 4u);
 }
 
+
+// ---- SET_VERTEX_DATA_ARRAY_FORMAT ------------------------------------------
+
+TEST(VertexState, ArrayFormatWriteDecodesTheAttribute)
+{
+	VertexDataState s;
+	EXPECT_EQ(s.write_register(kRegVertexDataArrayFormat + 3, pack_format(VertexBaseType::float32, 4, 32, 0)), 0u);
+	ASSERT_EQ(s.arrays[3].format.type, VertexBaseType::float32);
+	EXPECT_EQ(s.arrays[3].format.size, 4);
+	EXPECT_EQ(s.arrays[3].format.stride, 32);
+	EXPECT_TRUE(s.arrays[3].format.enabled());
+}
+
+TEST(VertexState, ArrayFormatWriteIsNotFlagged)
+{
+	// ARRAY_FORMAT changes the resulting layout but is a plain register write
+	// in the reference, with no modifier barrier and so no change flag.
+	VertexDataState s;
+	EXPECT_EQ(s.write_register(kRegVertexDataArrayFormat, pack_format(VertexBaseType::float32, 4, 16, 0)), 0u);
+}
+
+TEST(VertexState, ArrayFormatOutOfRangeAttributeIsIgnored)
+{
+	VertexDataState s;
+	s.write_register(kRegVertexDataArrayFormat + kVertexAttributeCount, pack_format(VertexBaseType::float32, 4, 16, 0));
+	// Nothing outside the 16 attributes was touched.
+	EXPECT_FALSE(s.arrays[0].format.enabled());
+}
+
+TEST(VertexState, PackedFormatRoundTrips)
+{
+	VertexArrayFormat fmt;
+	fmt.type = VertexBaseType::snorm16;
+	fmt.size = 2;
+	fmt.stride = 8;
+	fmt.frequency = 3;
+	const auto back = decode_vertex_array_format(pack_vertex_array_format(fmt));
+	ASSERT_TRUE(back.has_value());
+	EXPECT_EQ(back->type, fmt.type);
+	EXPECT_EQ(back->size, fmt.size);
+	EXPECT_EQ(back->stride, fmt.stride);
+	EXPECT_EQ(back->frequency, fmt.frequency);
+}
+
+// ---- SET_INDEX_ARRAY_DMA ---------------------------------------------------
+
+TEST(VertexState, IndexDmaDecodesLocationAndType)
+{
+	// bits [0,4) location, bits [4,8) element type.
+	VertexDataState s;
+	EXPECT_EQ(s.write_register(kRegIndexArrayDma, 0x0), 0u);
+	EXPECT_EQ(s.index_location, MemoryLocation::local);
+	EXPECT_EQ(s.index_type, IndexArrayType::u32);
+
+	EXPECT_EQ(s.write_register(kRegIndexArrayDma, 0x1), 0u);
+	EXPECT_EQ(s.index_location, MemoryLocation::main);
+	EXPECT_EQ(s.index_type, IndexArrayType::u32);
+
+	EXPECT_EQ(s.write_register(kRegIndexArrayDma, 0x10), 0u);
+	EXPECT_EQ(s.index_location, MemoryLocation::local);
+	EXPECT_EQ(s.index_type, IndexArrayType::u16);
+
+	EXPECT_EQ(s.write_register(kRegIndexArrayDma, 0x11), 0u);
+	EXPECT_EQ(s.index_location, MemoryLocation::main);
+	EXPECT_EQ(s.index_type, IndexArrayType::u16);
+}
+
+TEST(VertexState, IndexDmaIsNotFlagged)
+{
+	VertexDataState s;
+	EXPECT_EQ(s.write_register(kRegIndexArrayDma, 0x11), 0u);
+}
+
+TEST(VertexState, IndexDmaValidMaskIsZeroEleven)
+{
+	// check_index_array_dma masks with ~(LOCATION_MAIN | (TYPE_16 << 4)).
+	EXPECT_EQ(kIndexArrayDmaValidMask, 0x11u);
+	EXPECT_TRUE(index_dma_is_valid(0x00));
+	EXPECT_TRUE(index_dma_is_valid(0x01));
+	EXPECT_TRUE(index_dma_is_valid(0x10));
+	EXPECT_TRUE(index_dma_is_valid(0x11));
+	// The 4-bit location field's upper bits are outside the mask, so illegal.
+	EXPECT_FALSE(index_dma_is_valid(0x02));
+	EXPECT_FALSE(index_dma_is_valid(0x04));
+	EXPECT_FALSE(index_dma_is_valid(0x08));
+	// The type field is bits [4,8), so anything above bit 4 is out.
+	EXPECT_FALSE(index_dma_is_valid(0x20));
+	EXPECT_FALSE(index_dma_is_valid(0x100));
+}
+
+TEST(VertexState, InvalidIndexDmaIsDiscardedAndCounted)
+{
+	VertexDataState s;
+	s.write_register(kRegIndexArrayDma, 0x11);
+	EXPECT_EQ(s.invalid_index_dma_count(), 0u);
+
+	// A bad write must leave the previous value intact, which is what rolling
+	// the register back to the latch achieves.
+	EXPECT_EQ(s.write_register(kRegIndexArrayDma, 0x20), 0u);
+	EXPECT_EQ(s.index_type, IndexArrayType::u16);
+	EXPECT_EQ(s.index_location, MemoryLocation::main);
+	EXPECT_EQ(s.invalid_index_dma_count(), 1u);
+
+	s.write_register(kRegIndexArrayDma, 0x02);
+	EXPECT_EQ(s.invalid_index_dma_count(), 2u);
+	EXPECT_EQ(s.index_type, IndexArrayType::u16);
+}
+
+// ---- pass-through mask registers -------------------------------------------
+
+TEST(VertexState, FrequencyDividerMaskIsStoredWhole)
+{
+	VertexDataState s;
+	EXPECT_EQ(s.write_register(kRegFrequencyDividerOperation, 0xdeadbeefu), 0u);
+	EXPECT_EQ(s.frequency_divider_mask, 0xdeadbeefu);
+}
+
+TEST(VertexState, InputMaskIsStoredWhole)
+{
+	VertexDataState s;
+	EXPECT_EQ(s.write_register(kRegVertexAttribInputMask, 0x0000ffffu), 0u);
+	EXPECT_EQ(s.input_mask, 0x0000ffffu);
+}
+
+// ---- the index location is finally honoured ---------------------------------
+
+TEST(VertexState, IndexBufferResolvesThroughTheDecodedLocation)
+{
+	Fixture f;
+	VertexDataState s = f.state_with(0, VertexBaseType::float32, 4, 32, 0x2000);
+	s.write_register(kRegIndexArrayAddress, 0x1000);
+
+	// Default is main memory.
+	f.map_main(0, 0x50000000u, 4);
+	auto addrs = resolve_draw_addresses(s, f.layout_for(s, 0x1), 4, true, f.ctx);
+	ASSERT_TRUE(addrs.index_array_ea.has_value());
+	EXPECT_EQ(*addrs.index_array_ea, 0x50001000u);
+
+	// Switch to local memory and the same offset lands somewhere else entirely.
+	s.write_register(kRegIndexArrayDma, 0x00);
+	addrs = resolve_draw_addresses(s, f.layout_for(s, 0x1), 4, true, f.ctx);
+	ASSERT_TRUE(addrs.index_array_ea.has_value());
+	EXPECT_EQ(*addrs.index_array_ea, kLocalMemBase + 0x1000u);
+}
+
+TEST(VertexState, IndexTypeChangesElementSizeAndAlignment)
+{
+	Fixture f;
+	VertexDataState s = f.state_with(0, VertexBaseType::float32, 4, 32, 0x2000);
+	f.map_main(0, 0x50000000u, 4);
+	// Deliberately misaligned by two bytes.
+	s.write_register(kRegIndexArrayAddress, 0x1002);
+
+	// 32-bit indices round down to a multiple of four.
+	s.write_register(kRegIndexArrayDma, 0x01);
+	auto addrs = resolve_draw_addresses(s, f.layout_for(s, 0x1), 4, true, f.ctx);
+	ASSERT_TRUE(addrs.index_array_ea.has_value());
+	EXPECT_EQ(*addrs.index_array_ea, 0x50001000u);
+
+	// 16-bit indices only need a two-byte boundary, so 0x1002 is already valid.
+	s.write_register(kRegIndexArrayDma, 0x11);
+	addrs = resolve_draw_addresses(s, f.layout_for(s, 0x1), 4, true, f.ctx);
+	ASSERT_TRUE(addrs.index_array_ea.has_value());
+	EXPECT_EQ(*addrs.index_array_ea, 0x50001002u);
+}

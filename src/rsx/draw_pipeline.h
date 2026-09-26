@@ -59,12 +59,18 @@ class DrawPipeline
 public:
 	explicit DrawPipeline(const AddressContext& ctx) : ctx_(ctx) {}
 
-	// Attributes the current vertex program reads. Bit per attribute.
-	void set_input_mask(u32 mask) { input_mask_ = mask; }
-	u32 input_mask() const { return input_mask_; }
+	// Attributes the current vertex program reads. Bit per attribute. Written
+	// through SET_VERTEX_ATTRIB_INPUT_MASK; the reference instead takes this
+	// from the vertex program metadata, so both routes reach the same field.
+	void set_input_mask(u32 mask) { submit(RegisterPair{ kRegVertexAttribInputMask, mask }); }
+	u32 input_mask() const { return vertex_state_.input_mask; }
 
-	// Per-attribute frequency-divider operation. Bit per attribute.
-	void set_frequency_divider_mask(u32 mask) { frequency_divider_mask_ = mask; }
+	// Per-attribute frequency-divider operation. Bit per attribute, written
+	// through SET_FREQUENCY_DIVIDER_OPERATION.
+	void set_frequency_divider_mask(u32 mask)
+	{
+		submit(RegisterPair{ kRegFrequencyDividerOperation, mask });
+	}
 
 	// Marks that attribute `index` has a constant register value.
 	void set_register_value_present(u32 index, bool present);
@@ -104,8 +110,6 @@ private:
 	CommandProcessor processor_;
 	VertexDataState vertex_state_;
 	std::array<bool, kVertexAttributeCount> register_value_present_{};
-	u32 input_mask_ = 0;
-	u32 frequency_divider_mask_ = 0;
 	u32 pending_flags_ = 0;
 };
 

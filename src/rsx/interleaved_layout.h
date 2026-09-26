@@ -59,6 +59,11 @@ struct VertexArrayFormat
 
 std::optional<VertexArrayFormat> decode_vertex_array_format(u32 value);
 
+// Inverse of the above: packs a format back into its register word. Lets a
+// caller set an array format through the real ARRAY_FORMAT register instead of
+// reaching into the state, and makes decode/pack round-tripping testable.
+u32 pack_vertex_array_format(const VertexArrayFormat& format);
+
 struct VertexArrayInput
 {
 	// Raw SET_VERTEX_DATA_ARRAY_OFFSET value, top bit included.

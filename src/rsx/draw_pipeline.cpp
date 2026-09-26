@@ -14,7 +14,9 @@ void DrawPipeline::set_array_format(u32 index, const VertexArrayFormat& format)
 {
 	if (index < kVertexAttributeCount)
 	{
-		vertex_state_.arrays[index].format = format;
+		// Routed through the register so the ARRAY_FORMAT decode is the thing
+		// under test, rather than a direct poke at the state.
+		submit(RegisterPair{ kRegVertexDataArrayFormat + index, pack_vertex_array_format(format) });
 	}
 }
 
@@ -33,8 +35,8 @@ VertexArrayInputs DrawPipeline::build_inputs() const
 {
 	VertexArrayInputs inputs;
 	inputs.arrays = vertex_state_.arrays;
-	inputs.input_mask = input_mask_;
-	inputs.frequency_divider_mask = frequency_divider_mask_;
+	inputs.input_mask = vertex_state_.input_mask;
+	inputs.frequency_divider_mask = vertex_state_.frequency_divider_mask;
 	inputs.has_register_value = register_value_present_;
 	return inputs;
 }

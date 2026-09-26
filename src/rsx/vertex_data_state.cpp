@@ -15,6 +15,13 @@ u32 index_type_size(IndexArrayType type)
 	}
 }
 
+bool index_dma_is_valid(u32 value)
+{
+	// Mirrors `check_index_array_dma`: anything outside the location bit and
+	// the type bit is rejected outright.
+	return (value & ~kIndexArrayDmaValidMask) == 0;
+}
+
 u32 VertexDataState::write_register(u32 reg, u32 value)
 {
 	if (reg == kRegVertexDataBaseOffset)
@@ -39,6 +46,42 @@ u32 VertexDataState::write_register(u32 reg, u32 value)
 	{
 		arrays[reg - kRegVertexDataArrayOffset].offset = value;
 		return vertex_arrays_changed;
+	}
+	if (reg >= kRegVertexDataArrayFormat && reg < kRegVertexDataArrayFormat + kVertexAttributeCount)
+	{
+		// The reference binds ARRAY_FORMAT to a plain register write, with no
+		// modifier barrier and therefore no change flag.
+		const auto format = decode_vertex_array_format(value);
+		if (format)
+		{
+			arrays[reg - kRegVertexDataArrayFormat].format = *format;
+		}
+		return 0;
+	}
+	if (reg == kRegIndexArrayDma)
+	{
+		// An illegal value is discarded and the register keeps its previous
+		// contents, which is what rolling back to the latch achieves. The
+		// reference additionally resynchronises the FIFO; that is a transport
+		// concern this layer does not own, so it is only counted here.
+		if (!index_dma_is_valid(value))
+		{
+			invalid_index_dma_++;
+			return 0;
+		}
+		index_location = static_cast<MemoryLocation>(value & 0x1u);
+		index_type = (value & 0x10u) ? IndexArrayType::u16 : IndexArrayType::u32;
+		return 0;
+	}
+	if (reg == kRegFrequencyDividerOperation)
+	{
+		frequency_divider_mask = value;
+		return 0;
+	}
+	if (reg == kRegVertexAttribInputMask)
+	{
+		input_mask = value;
+		return 0;
 	}
 	return 0;
 }
@@ -91,7 +134,7 @@ ResolvedDrawAddresses resolve_draw_addresses(const VertexDataState& state, const
 	// index array address therefore rounds *down*, which can move the buffer
 	// start below where the guest asked for.
 	const u32 aligned = align_down(state.index_array_offset, type_size);
-	const auto ea = resolve_address(aligned, MemoryLocation::main, type_size, ctx);
+	const auto ea = resolve_address(aligned, state.index_location, type_size, ctx);
 	if (!ea)
 	{
 		return out;

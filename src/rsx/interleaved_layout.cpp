@@ -30,6 +30,13 @@ std::optional<VertexArrayFormat> decode_vertex_array_format(u32 value)
 	return out;
 }
 
+u32 pack_vertex_array_format(const VertexArrayFormat& format)
+{
+	// Mirrors the field layout decode reads: type [0,4), size [4,8),
+	// stride [8,16), frequency [16,32).
+	return (static_cast<u32>(format.type) & 0x7u) | ((static_cast<u32>(format.size) & 0xfu) << 4) |
+	       ((static_cast<u32>(format.stride) & 0xffu) << 8) | ((static_cast<u32>(format.frequency) & 0xffffu) << 16);
+}
 InterleavedLayout assemble_interleaved_blocks(const VertexArrayInputs& inputs, bool inlined)
 {
 	InterleavedLayout layout;
