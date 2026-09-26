@@ -12,7 +12,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 736 tests)
+- Unit testing (GoogleTest, 764 tests)
 - Basic CLI executable
 
 Implemented so far:
@@ -28,8 +28,8 @@ Implemented so far:
   dirty-range snapshots, the draw-call state machine that turns
   `BEGIN`/`END`-bracketed register writes into coalesced draw calls, the
   guest-visible DMA control block, vertex attribute layout and fetch, and
-  the NV4097 `SET_VERTEX_DATA*` register decode, and interleaved block
-  assembly. No renderer is attached yet.
+  the NV4097 `SET_VERTEX_DATA*` register decode, interleaved block assembly,
+  and vertex address resolution. No renderer is attached yet.
 
 Not yet started: audio, input, and networking. Track B (execution adapters,
 workload profiler, CUDA) is also outstanding.
@@ -44,11 +44,17 @@ silently rather than loudly.
 
 ### RSX
 
-- **RSX MMIO page base EA — unverified.** No source in the reference states
-  it directly. `cellGcmSys.cpp`'s `0x0E000000` is `gcmGetLocalMemorySize`
-  (a *size*), not a base; the other nearby candidates are an SPU DMA page
-  table and an event id base. Blocked on finding the real page-mapping code.
-- **DMA window offset within the MMIO page — unverified.** The window is
+- **RESOLVED — RSX local memory base is `0xC0000000`.** Confirmed as
+  `rsx::constants::local_mem_base` in `Emu/RSX/Utils/rsx_utils.h`, commented
+  "known as constant", and now used by `src/rsx/rsx_address.cpp`. The earlier
+  note that `cellGcmSys.cpp`'s `0x0E000000` was a candidate base was wrong:
+  that one really is `gcmGetLocalMemorySize`, a *size*. Note this is the local
+  memory (VRAM) window base, **not** the register page below.
+- **RSX register page base EA — still unverified.** Distinct from the local
+  memory base above. The guest-visible control block and FIFO registers live on
+  a separate page whose placement is established at init rather than by a
+  constant. Blocked on finding that init code.
+- **DMA window offset within the register page — unverified.** The window is
   reached through `rsx_iomap_table::get_addr`, i.e. placed at init rather
   than at a fixed constant. Needed before an address decoder can be written.
 - **MMIO dispatch in `MemorySpace` — not started.** `src/memory/memory_space.h`
@@ -63,14 +69,12 @@ silently rather than loudly.
   a device; wiring MMIO means restructuring `src/emulator`.
 - **Renderer / `DrawCall` consumer — not started.** `DrawCall` is produced
   and tested but nothing consumes it yet.
-- **Interleaved block address resolution — not started.** Block *assembly* is
-  done (`src/rsx/interleaved_layout.cpp`), including the `ARRAY_FORMAT` bit
-  layout and the merge rules. What is still missing is the final step,
-  `get_address(get_vertex_offset_from_base(vertex_data_base_offset,
-  block.base_offset), block.memory_location)`, which turns a block-relative
-  offset into a real guest address. `vertex_data_base_offset` comes from
-  `NV4097_SET_VERTEX_DATA_BASE_OFFSET`, and `get_address` dispatches on the
-  memory location — both need reading before implementing.
+- **Vertex data base offset register — not started.** Address resolution is
+  done (`src/rsx/rsx_address.cpp`): the 28-bit vertex-offset mask, the separate
+  20-bit index mask, local-memory and page-table dispatch, and the 1 MiB
+  continuity check. Still missing is reading the base offset itself from
+  `NV4097_SET_VERTEX_DATA_BASE_OFFSET` and wiring it to the assembled blocks,
+  so `InterleavedBlock` does not yet produce a resolved address end to end.
 - **Vertex attribute unpacking — not started.** Layout and raw fetch are done
   (`src/rsx/vertex_fetch.cpp`), as is the constant-value register path
   (`src/rsx/vertex_data_registers.cpp`). The remaining part is converting raw

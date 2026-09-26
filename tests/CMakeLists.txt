@@ -50,6 +50,7 @@ add_executable(cellforge_tests
     rsx/rsx_vertex_fetch_tests.cpp
     rsx/rsx_vertex_data_register_tests.cpp
     rsx/rsx_interleaved_layout_tests.cpp
+    rsx/rsx_address_tests.cpp
 )
 
 target_compile_definitions(cellforge_tests PRIVATE
@@ -74,4 +75,5 @@ endif()
 
 include(GoogleTest)
 gtest_discover_tests(cellforge_tests)
+
 
