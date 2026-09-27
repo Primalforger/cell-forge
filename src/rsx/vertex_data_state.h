@@ -147,8 +147,11 @@ struct ResolvedDrawAddresses
 	// Base of the index buffer, already rounded down to the index element
 	// size. Absent when the draw is not indexed or the address is unmapped.
 	std::optional<u32> index_array_ea;
-	// Address of the first index element, i.e. base plus the first index
-	// scaled by the element size.
+	// Address of the first index element the draw consumes: the buffer base
+	// plus the draw's first index, scaled by the element size. The index
+	// *base offset* register does not appear here -- it converts an index
+	// value into a vertex position when the element is read, not a byte
+	// offset into the array.
 	std::optional<u32> first_index_ea;
 };
 
@@ -158,8 +161,11 @@ struct ResolvedDrawAddresses
 u32 align_down(u32 addr, u32 align);
 
 // Resolves every block in `layout` against `state` and `ctx`. `vertex_count` is
-// the number of vertices the draw covers and sizes each block.
+// the number of vertices the draw covers and sizes each block. `first_index` is
+// the draw's first element (min_index), which offsets the index buffer; it is
+// ignored when the draw is not indexed.
 ResolvedDrawAddresses resolve_draw_addresses(const VertexDataState& state, const InterleavedLayout& layout,
-                                             u32 vertex_count, bool indexed, const AddressContext& ctx);
+                                             u32 vertex_count, u32 first_index, bool indexed,
+                                             const AddressContext& ctx);
 
 } // namespace cellforge::rsx

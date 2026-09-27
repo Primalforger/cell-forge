@@ -12,7 +12,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 859 tests)
+- Unit testing (GoogleTest, 862 tests)
 - Basic CLI executable
 
 Implemented so far:
@@ -82,6 +82,14 @@ silently rather than loudly.
   a device; wiring MMIO means restructuring `src/emulator`.
 - **Renderer / `DrawCall` consumer — not started.** `DrawCall` is produced
   and tested but nothing consumes it yet.
+- **Index buffer base addressing — corrected.** RPCS3's `get_raw_index_array`
+  returns `ptr + min_index * type_size`, so the address of the first index
+  element is moved by the *draw's* first index. The index base offset register
+  (`kRegVertexDataBaseIndex`) takes no part in it: `get_index_from_base`
+  converts an index *value* into a vertex position once the element has been
+  read (RPCS3 `VKVertexBuffers.cpp`), so it belongs to whoever consumes the
+  array, not to where the array lives. `ResolvedRange::first_index_ea` now
+  applies the draw's first index and the element width.
 - **Vertex data base offset register — done.** Address resolution
   (`src/rsx/rsx_address.cpp`) covers the 28-bit vertex-offset mask, the
   separate 20-bit index mask, local-memory and page-table dispatch, and the

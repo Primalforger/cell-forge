@@ -97,7 +97,8 @@ u32 align_down(u32 addr, u32 align)
 }
 
 ResolvedDrawAddresses resolve_draw_addresses(const VertexDataState& state, const InterleavedLayout& layout,
-                                             u32 vertex_count, bool indexed, const AddressContext& ctx)
+                                             u32 vertex_count, u32 first_index, bool indexed,
+                                             const AddressContext& ctx)
 {
 	ResolvedDrawAddresses out;
 
@@ -141,10 +142,14 @@ ResolvedDrawAddresses resolve_draw_addresses(const VertexDataState& state, const
 	}
 	out.index_array_ea = *ea;
 
-	// The first element is offset by the draw's first index, itself taken
-	// through the 20-bit index base mask.
-	const u32 first = get_index_from_base(0, state.index_base);
-	out.first_index_ea = *ea + first * type_size;
+	// The first element read is the draw's own first index, so the draw starts
+	// `first_index` elements into the buffer. The index base offset register
+	// takes no part in this address: it turns an index *value* into a vertex
+	// position once the element has been read, so it belongs to the consumer
+	// of the array rather than to where the array lives.
+	// The resolved address is 32-bit, like the rest of the address API, so a
+	// first index far enough out the end of the address space wraps.
+	out.first_index_ea = static_cast<u32>(*ea + static_cast<u64>(first_index) * type_size);
 	return out;
 }
 

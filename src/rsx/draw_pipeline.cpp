@@ -126,7 +126,7 @@ ResolvedDraw DrawPipeline::resolve(const DrawCall& draw) const
 		resolved.count = range.count;
 
 		const auto layout = assemble_interleaved_blocks(build_inputs(state), false);
-		const auto addrs = resolve_draw_addresses(state, layout, range.count, indexed, ctx_);
+		const auto addrs = resolve_draw_addresses(state, layout, range.count, range.first, indexed, ctx_);
 
 		resolved.blocks = addrs.blocks;
 		resolved.index_array_ea = addrs.index_array_ea;

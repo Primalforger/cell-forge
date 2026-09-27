@@ -191,7 +191,7 @@ TEST(VertexState, SingleBlockResolvesAgainstLocalMemory)
 	auto s = f.state_with(0x1000, VertexBaseType::float32, 4, 32, 0x2000);
 	const auto layout = f.layout_for(s, 0x1);
 
-	const auto out = resolve_draw_addresses(s, layout, 1, false, f.ctx);
+	const auto out = resolve_draw_addresses(s, layout, 1, 0, false, f.ctx);
 	ASSERT_EQ(out.blocks.size(), 1u);
 	// base_offset 0x1000 + block offset 0x2000 = 0x3000.
 	EXPECT_EQ(out.blocks[0].ea, kLocalMemBase + 0x3000u);
@@ -204,8 +204,8 @@ TEST(VertexState, BlockSizeScalesWithVertexCount)
 	auto s = f.state_with(0, VertexBaseType::float32, 4, 32, 0x1000);
 	const auto layout = f.layout_for(s, 0x1);
 
-	EXPECT_EQ(resolve_draw_addresses(s, layout, 4, false, f.ctx).blocks[0].size, 128u);
-	EXPECT_EQ(resolve_draw_addresses(s, layout, 1, false, f.ctx).blocks[0].size, 32u);
+	EXPECT_EQ(resolve_draw_addresses(s, layout, 4, 0, false, f.ctx).blocks[0].size, 128u);
+	EXPECT_EQ(resolve_draw_addresses(s, layout, 1, 0, false, f.ctx).blocks[0].size, 32u);
 }
 
 TEST(VertexState, UnresolvableBlockIsOmitted)
@@ -216,7 +216,7 @@ TEST(VertexState, UnresolvableBlockIsOmitted)
 	auto s = f.state_with(0, VertexBaseType::float32, 4, 32, 0x800000);
 	const auto layout = f.layout_for(s, 0x1);
 
-	EXPECT_TRUE(resolve_draw_addresses(s, layout, 1, false, f.ctx).blocks.empty());
+	EXPECT_TRUE(resolve_draw_addresses(s, layout, 1, 0, false, f.ctx).blocks.empty());
 }
 
 TEST(VertexState, MultipleBlocksEachResolveIndependently)
@@ -234,7 +234,7 @@ TEST(VertexState, MultipleBlocksEachResolveIndependently)
 	const auto layout = assemble_interleaved_blocks(inputs, false);
 	ASSERT_EQ(layout.blocks.size(), 2u);
 
-	const auto out = resolve_draw_addresses(s, layout, 1, false, f.ctx);
+	const auto out = resolve_draw_addresses(s, layout, 1, 0, false, f.ctx);
 	ASSERT_EQ(out.blocks.size(), 2u);
 	EXPECT_EQ(out.blocks[0].ea, kLocalMemBase + 0x1000u);
 	EXPECT_EQ(out.blocks[1].ea, kLocalMemBase + 0x90000u);
@@ -258,7 +258,7 @@ TEST(VertexState, MainMemoryBlockUsesThePageTable)
 	inputs.input_mask = 0x1;
 	const auto layout = assemble_interleaved_blocks(inputs, false);
 
-	const auto out = resolve_draw_addresses(s, layout, 1, false, f.ctx);
+	const auto out = resolve_draw_addresses(s, layout, 1, 0, false, f.ctx);
 	ASSERT_EQ(out.blocks.size(), 1u);
 	EXPECT_EQ(out.blocks[0].ea, 0x40001234u);
 }
@@ -276,7 +276,7 @@ TEST(VertexState, UnmappedMainBlockIsOmitted)
 	inputs.input_mask = 0x1;
 	const auto layout = assemble_interleaved_blocks(inputs, false);
 
-	EXPECT_TRUE(resolve_draw_addresses(s, layout, 1, false, f.ctx).blocks.empty());
+	EXPECT_TRUE(resolve_draw_addresses(s, layout, 1, 0, false, f.ctx).blocks.empty());
 }
 
 TEST(VertexState, OverflowingVertexCountIsRejectedNotWrapped)
@@ -288,9 +288,9 @@ TEST(VertexState, OverflowingVertexCountIsRejectedNotWrapped)
 	// 64 bytes * 0x1000000 vertices is exactly 2^32, which would wrap to a
 	// small size and be wrongly accepted. The size saturates instead, so the
 	// bounds check rejects the block.
-	EXPECT_TRUE(resolve_draw_addresses(s, layout, 0x1000000, false, f.ctx).blocks.empty());
+	EXPECT_TRUE(resolve_draw_addresses(s, layout, 0x1000000, 0, false, f.ctx).blocks.empty());
 	// A count that stays inside local memory still resolves, and is sized.
-	EXPECT_EQ(resolve_draw_addresses(s, layout, 0x20000, false, f.ctx).blocks[0].size, 0x800000u);
+	EXPECT_EQ(resolve_draw_addresses(s, layout, 0x20000, 0, false, f.ctx).blocks[0].size, 0x800000u);
 }
 
 TEST(VertexState, LargeVertexCountSizesTheBlock)
@@ -299,8 +299,8 @@ TEST(VertexState, LargeVertexCountSizesTheBlock)
 	auto s = f.state_with(0, VertexBaseType::float32, 4, 64, 0x1000);
 	const auto layout = f.layout_for(s, 0x1);
 
-	EXPECT_EQ(resolve_draw_addresses(s, layout, 4, false, f.ctx).blocks[0].size, 256u);
-	EXPECT_EQ(resolve_draw_addresses(s, layout, 1, false, f.ctx).blocks[0].size, 64u);
+	EXPECT_EQ(resolve_draw_addresses(s, layout, 4, 0, false, f.ctx).blocks[0].size, 256u);
+	EXPECT_EQ(resolve_draw_addresses(s, layout, 1, 0, false, f.ctx).blocks[0].size, 64u);
 }
 
 // ---- index buffer ----------------------------------------------------------
@@ -312,7 +312,7 @@ TEST(VertexState, NonIndexedDrawHasNoIndexAddress)
 	s.index_array_offset = 0x2000;
 	f.map_main(0, 0x50000000u, 4);
 
-	EXPECT_FALSE(resolve_draw_addresses(s, f.layout_for(s, 0x1), 1, false, f.ctx).index_array_ea.has_value());
+	EXPECT_FALSE(resolve_draw_addresses(s, f.layout_for(s, 0x1), 1, 0, false, f.ctx).index_array_ea.has_value());
 }
 
 TEST(VertexState, IndexBufferResolvesThroughMainMemory)
@@ -322,7 +322,7 @@ TEST(VertexState, IndexBufferResolvesThroughMainMemory)
 	s.index_array_offset = 0x11234;
 	f.map_main(0, 0x50000000u, 4);
 
-	const auto out = resolve_draw_addresses(s, InterleavedLayout{}, 0, true, f.ctx);
+	const auto out = resolve_draw_addresses(s, InterleavedLayout{}, 0, 0, true, f.ctx);
 	ASSERT_TRUE(out.index_array_ea.has_value());
 	// 0x11234 is already 4-byte aligned, so it is unchanged.
 	EXPECT_EQ(*out.index_array_ea, 0x50011234u);
@@ -337,7 +337,7 @@ TEST(VertexState, UnalignedIndexBufferRoundsDown)
 	s.index_array_offset = 0x11235; // not 4-byte aligned
 	f.map_main(0, 0x50000000u, 4);
 
-	const auto out = resolve_draw_addresses(s, InterleavedLayout{}, 0, true, f.ctx);
+	const auto out = resolve_draw_addresses(s, InterleavedLayout{}, 0, 0, true, f.ctx);
 	ASSERT_TRUE(out.index_array_ea.has_value());
 	// Forced down to the element boundary, as the hardware does.
 	EXPECT_EQ(*out.index_array_ea, 0x50011234u);
@@ -353,18 +353,38 @@ TEST(VertexState, AlignmentDependsOnTheIndexType)
 	s16.index_type = IndexArrayType::u16;
 	s16.index_array_offset = 0x11236;
 	f16.map_main(0, 0x50000000u, 4);
-	EXPECT_EQ(*resolve_draw_addresses(s16, InterleavedLayout{}, 0, true, f16.ctx).index_array_ea, 0x50011236u);
+	EXPECT_EQ(*resolve_draw_addresses(s16, InterleavedLayout{}, 0, 0, true, f16.ctx).index_array_ea, 0x50011236u);
 
 	Fixture f32;
 	VertexDataState s32;
 	s32.index_type = IndexArrayType::u32;
 	s32.index_array_offset = 0x11236;
 	f32.map_main(0, 0x50000000u, 4);
-	EXPECT_EQ(*resolve_draw_addresses(s32, InterleavedLayout{}, 0, true, f32.ctx).index_array_ea, 0x50011234u);
+	EXPECT_EQ(*resolve_draw_addresses(s32, InterleavedLayout{}, 0, 0, true, f32.ctx).index_array_ea, 0x50011234u);
 }
 
-TEST(VertexState, IndexBaseOffsetsTheFirstElement)
+TEST(VertexState, DrawFirstIndexOffsetsTheIndexBuffer)
 {
+	// RPCS3 `get_raw_index_array` returns `ptr + min_index * type_size`, so a
+	// draw whose first element is not 0 starts that far into the buffer.
+	Fixture f;
+	VertexDataState s;
+	s.index_type = IndexArrayType::u32;
+	s.index_array_offset = 0x1000;
+	f.map_main(0, 0x50000000u, 4);
+
+	const auto out = resolve_draw_addresses(s, InterleavedLayout{}, 4, 3, true, f.ctx);
+	ASSERT_TRUE(out.first_index_ea.has_value());
+	// Three 32-bit elements past the buffer start.
+	EXPECT_EQ(*out.first_index_ea, 0x50001000u + 12u);
+}
+
+TEST(VertexState, IndexBaseDoesNotMoveTheIndexBuffer)
+{
+	// The index base offset converts an index *value* into a vertex position
+	// when the element is read (RPCS3 VKVertexBuffers.cpp applies
+	// get_index_from_base to the value). It never offsets where the array is,
+	// so it must not move the address of the first element.
 	Fixture f;
 	VertexDataState s;
 	s.index_type = IndexArrayType::u32;
@@ -372,24 +392,25 @@ TEST(VertexState, IndexBaseOffsetsTheFirstElement)
 	s.index_array_offset = 0x1000;
 	f.map_main(0, 0x50000000u, 4);
 
-	const auto out = resolve_draw_addresses(s, InterleavedLayout{}, 0, true, f.ctx);
+	const auto out = resolve_draw_addresses(s, InterleavedLayout{}, 4, 0, true, f.ctx);
 	ASSERT_TRUE(out.first_index_ea.has_value());
-	// Four 32-bit elements past the buffer start.
-	EXPECT_EQ(*out.first_index_ea, 0x50001000u + 16u);
+	EXPECT_EQ(*out.first_index_ea, 0x50001000u);
 }
 
-TEST(VertexState, IndexBaseIsMaskedToTwentyBits)
+TEST(VertexState, IndexBaseAndDrawFirstIndexAreIndependent)
 {
 	Fixture f;
 	VertexDataState s;
-	s.index_type = IndexArrayType::u32;
-	s.index_base = 0x100000; // bit 20 does not survive
+	s.index_type = IndexArrayType::u16;
+	s.index_base = 0x100000; // masked to 20 bits by the consumer, irrelevant here
 	s.index_array_offset = 0x1000;
 	f.map_main(0, 0x50000000u, 4);
 
-	const auto out = resolve_draw_addresses(s, InterleavedLayout{}, 0, true, f.ctx);
+	// Only the draw's first index moves the address, and it scales with the
+	// element width.
+	const auto out = resolve_draw_addresses(s, InterleavedLayout{}, 4, 5, true, f.ctx);
 	ASSERT_TRUE(out.first_index_ea.has_value());
-	EXPECT_EQ(*out.first_index_ea, 0x50001000u);
+	EXPECT_EQ(*out.first_index_ea, 0x50001000u + 10u);
 }
 
 TEST(VertexState, UnmappedIndexBufferYieldsNoAddress)
@@ -398,7 +419,7 @@ TEST(VertexState, UnmappedIndexBufferYieldsNoAddress)
 	VertexDataState s;
 	s.index_array_offset = 0x1000;
 	// No pages mapped.
-	EXPECT_FALSE(resolve_draw_addresses(s, InterleavedLayout{}, 0, true, f.ctx).index_array_ea.has_value());
+	EXPECT_FALSE(resolve_draw_addresses(s, InterleavedLayout{}, 0, 0, true, f.ctx).index_array_ea.has_value());
 }
 
 TEST(VertexState, BlocksAndIndexBufferResolveTogether)
@@ -411,6 +432,7 @@ TEST(VertexState, BlocksAndIndexBufferResolveTogether)
 	// The index array address register carries no memory-location bit, so the
 	// index buffer is resolved through main memory. Offset 0x2000 is page 0.
 	s.index_array_offset = 0x2000;
+	// The index base offset is set to prove it plays no part in the address.
 	s.index_base = 2;
 	f.map_main(0, 0x60000000u, 4);
 
@@ -419,13 +441,14 @@ TEST(VertexState, BlocksAndIndexBufferResolveTogether)
 	inputs.input_mask = 0x1;
 	const auto layout = assemble_interleaved_blocks(inputs, false);
 
-	const auto out = resolve_draw_addresses(s, layout, 2, true, f.ctx);
+	const auto out = resolve_draw_addresses(s, layout, 2, 0, true, f.ctx);
 	ASSERT_EQ(out.blocks.size(), 1u);
 	// Two vertices of 32 bytes each.
 	EXPECT_EQ(out.blocks[0].size, 64u);
 	ASSERT_TRUE(out.index_array_ea.has_value());
 	EXPECT_EQ(*out.index_array_ea, 0x60002000u);
-	EXPECT_EQ(*out.first_index_ea, 0x60002000u + 4u);
+	// First index 0 leaves the index base offset with nothing to do.
+	EXPECT_EQ(*out.first_index_ea, 0x60002000u);
 }
 
 
@@ -562,13 +585,13 @@ TEST(VertexState, IndexBufferResolvesThroughTheDecodedLocation)
 
 	// Default is main memory.
 	f.map_main(0, 0x50000000u, 4);
-	auto addrs = resolve_draw_addresses(s, f.layout_for(s, 0x1), 4, true, f.ctx);
+	auto addrs = resolve_draw_addresses(s, f.layout_for(s, 0x1), 4, 0, true, f.ctx);
 	ASSERT_TRUE(addrs.index_array_ea.has_value());
 	EXPECT_EQ(*addrs.index_array_ea, 0x50001000u);
 
 	// Switch to local memory and the same offset lands somewhere else entirely.
 	s.write_register(kRegIndexArrayDma, 0x00);
-	addrs = resolve_draw_addresses(s, f.layout_for(s, 0x1), 4, true, f.ctx);
+	addrs = resolve_draw_addresses(s, f.layout_for(s, 0x1), 4, 0, true, f.ctx);
 	ASSERT_TRUE(addrs.index_array_ea.has_value());
 	EXPECT_EQ(*addrs.index_array_ea, kLocalMemBase + 0x1000u);
 }
@@ -583,13 +606,13 @@ TEST(VertexState, IndexTypeChangesElementSizeAndAlignment)
 
 	// 32-bit indices round down to a multiple of four.
 	s.write_register(kRegIndexArrayDma, 0x01);
-	auto addrs = resolve_draw_addresses(s, f.layout_for(s, 0x1), 4, true, f.ctx);
+	auto addrs = resolve_draw_addresses(s, f.layout_for(s, 0x1), 4, 0, true, f.ctx);
 	ASSERT_TRUE(addrs.index_array_ea.has_value());
 	EXPECT_EQ(*addrs.index_array_ea, 0x50001000u);
 
 	// 16-bit indices only need a two-byte boundary, so 0x1002 is already valid.
 	s.write_register(kRegIndexArrayDma, 0x11);
-	addrs = resolve_draw_addresses(s, f.layout_for(s, 0x1), 4, true, f.ctx);
+	addrs = resolve_draw_addresses(s, f.layout_for(s, 0x1), 4, 0, true, f.ctx);
 	ASSERT_TRUE(addrs.index_array_ea.has_value());
 	EXPECT_EQ(*addrs.index_array_ea, 0x50001002u);
 }

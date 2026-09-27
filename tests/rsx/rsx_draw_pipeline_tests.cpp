@@ -220,6 +220,42 @@ TEST(DrawPipelineTest, IndexedDrawResolvesTheIndexBuffer)
 	EXPECT_EQ(*draws[0].ranges[0].first_index_ea, 0x50001000u);
 }
 
+TEST(DrawPipelineTest, DrawFirstIndexOffsetsTheIndexBuffer)
+{
+	// RPCS3 `get_raw_index_array` returns `ptr + min_index * type_size`, so the
+	// draw's first index -- not the index base offset register -- is what moves
+	// the first element that gets read.
+	Harness h;
+	h.iomap.map_pages(0, 0x50000000u, 1);
+	h.local_array0(0x2000, 32);
+	h.pipeline->submit(w(kRegIndexArrayAddress, 0x1000));
+	h.draw(kRegDrawIndexArray, draw_arrays_word(3, 6));
+
+	const auto draws = h.flush();
+	ASSERT_EQ(draws.size(), 1u);
+	ASSERT_EQ(draws[0].ranges[0].first, 3u);
+	ASSERT_TRUE(draws[0].ranges[0].first_index_ea.has_value());
+	// Three 32-bit elements past the buffer start.
+	EXPECT_EQ(*draws[0].ranges[0].first_index_ea, 0x50001000u + 12u);
+}
+
+TEST(DrawPipelineTest, IndexBaseOffsetDoesNotMoveTheIndexBuffer)
+{
+	Harness h;
+	h.iomap.map_pages(0, 0x50000000u, 1);
+	h.local_array0(0x2000, 32);
+	h.pipeline->submit(w(kRegIndexArrayAddress, 0x1000));
+	h.pipeline->submit(w(kRegVertexDataBaseIndex, 8));
+	h.draw(kRegDrawIndexArray, draw_arrays_word(0, 6));
+
+	const auto draws = h.flush();
+	ASSERT_EQ(draws.size(), 1u);
+	ASSERT_TRUE(draws[0].ranges[0].first_index_ea.has_value());
+	// The index base offset converts an index value into a vertex position when
+	// the element is read; it never moves the array itself.
+	EXPECT_EQ(*draws[0].ranges[0].first_index_ea, 0x50001000u);
+}
+
 TEST(DrawPipelineTest, UnmappedIndexBufferYieldsNoAddress)
 {
 	Harness h;
