@@ -47,6 +47,16 @@ struct IndexScan
 IndexScan scan_index_elements(std::span<const std::byte> indices, IndexArrayType type, u32 count,
                               bool restart_enabled, u32 restart_index);
 
+// Reads `count` index elements from guest memory starting at `first_ea`, which
+// is the `ResolvedRange::first_index_ea` an address resolution already produced.
+// Elements are fetched one at a time so a range that crosses into an unmapped
+// page stops where the data runs out rather than failing outright.
+//
+// Absent a `ctx.read_bytes` there is no memory to read and the scan is empty;
+// use the span overload when the elements are already in hand.
+IndexScan scan_index_elements(const AddressContext& ctx, u32 first_ea, IndexArrayType type, u32 count,
+                              bool restart_enabled, u32 restart_index);
+
 // The range a renderer must supply to the draw call.
 struct RebasedIndexRange
 {

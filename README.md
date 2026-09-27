@@ -12,7 +12,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 883 tests)
+- Unit testing (GoogleTest, 892 tests)
 - Basic CLI executable
 
 Implemented so far:
@@ -63,23 +63,46 @@ silently rather than loudly.
   note that `cellGcmSys.cpp`'s `0x0E000000` was a candidate base was wrong:
   that one really is `gcmGetLocalMemorySize`, a *size*. Note this is the local
   memory (VRAM) window base, **not** the register page below.
-- **RSX register page base EA — still unverified.** Distinct from the local
-  memory base above. The guest-visible control block and FIFO registers live on
-  a separate page whose placement is established at init rather than by a
-  constant. Blocked on finding that init code.
-- **DMA window offset within the register page — unverified.** The window is
-  reached through `rsx_iomap_table::get_addr`, i.e. placed at init rather
-  than at a fixed constant. Needed before an address decoder can be written.
+- **RESOLVED — guest commands reach the RSX through the FIFO in main memory,
+  not through MMIO.** The two remaining "unverified" items about a register page
+  base and a DMA window offset were chasing a page that does not exist the way
+  the note assumed. Three findings settle it:
+  - PPU memory access in RPCS3 is not address-ranged for the RSX at all.
+    `ppu_read_mmio_aware_u32` / `ppu_write_mmio_aware_u32`
+    (`Emu/Cell/PPUThread.cpp:568-620`) only special-case RawSPU above
+    `RAW_SPU_BASE_ADDR`; anything else is an ordinary memory read or write.
+  - `gcmIoOffsetToAddress` (`Emu/Cell/Modules/cellGcmSys.cpp:101`) resolves the
+    "GCM IO offset" space through `iomap_table.ea[]`, clearing the upper bits
+    when the entry is at or above the local memory base. It is a *table*, not a
+    base constant.
+  - The puller reads its commands out of main memory: `FIFO_control::read` reads
+    a command word via `m_iotable->get_addr(m_internal_get)` and walks the
+    packet protocol in place (`Emu/RSX/RSXFIFO.cpp:338-450`).
+
+  So the guest pushes NV4097 register writes into a main-memory buffer and the
+  RSX pulls them; `src/rsx/fifo.h` already models that protocol, including the
+  packet count field, the auto-incrementing command register, the non-increment
+  form, and the jump/call/return flow-control words. The register file those
+  writes land in is a register-file *offset* space, resolved per location bit
+  through the iomap — which is what `src/rsx/rsx_address.cpp` does. There is no
+  page base to find.
+- **The remaining real gap is handing the RSX its memory, not decoding it.**
+  `AddressContext` carries a `read_bytes` callback so the library can fetch
+  guest data without depending on emulator internals; address resolution itself
+  never needs it, so a resolve-only context still works. What is still missing
+  is the *supplier* — wiring the callback to `MemorySpace` is the same
+  `src/memory/memory_space.h` work described below, and it is the prerequisite
+  for the renderer rather than a blocker on register semantics.
 - **MMIO dispatch in `MemorySpace` — not started.** `src/memory/memory_space.h`
-  is a flat 256 MiB image and explicitly defers `vm`-style MMIO. Any PPU
-  access to the RSX page needs a dispatch layer here first.
+  is a flat 256 MiB image and explicitly defers `vm`-style MMIO. A guest store
+  to a control register still needs a dispatch layer here.
 - **PPU store path and JIT integration — high risk, deferred.** The x64 JIT
-  emits guest stores directly (`src/ppu/jit/emitter.h`), so an MMIO store has
-  to be intercepted in the interpreter *and* the JIT. This is the least
-  test-covered code in the repo, which is why the register semantics above
+  emits guest stores directly (`src/ppu/jit/emitter.h`), so a control-register
+  store has to be intercepted in the interpreter *and* the JIT. This is the
+  least test-covered code in the repo, which is why the register semantics above
   were pinned down with tests first.
 - **Emulator device registry — not started.** `boot_elf` has no place to hang
-  a device; wiring MMIO means restructuring `src/emulator`.
+  a device; wiring control registers means restructuring `src/emulator`.
 - **Renderer / `DrawCall` consumer — not started.** `DrawCall` is produced
   and tested but nothing consumes it yet.
 - **Index buffer base addressing — corrected.** RPCS3's `get_raw_index_array`
@@ -100,6 +123,9 @@ silently rather than loudly.
   to the base the GPU is told about while keeping the raw minimum as the
   compensating `index_base` (`VKGSRender::upload_vertex_data`).
   `vertex_data_window` then reports the slice of a block those vertices occupy.
+  The scan reads either a span the caller already holds or guest memory through
+  `AddressContext::read_bytes`, so a draw can be walked end to end without a
+  renderer.
 - **Vertex data base offset register — done.** Address resolution
   (`src/rsx/rsx_address.cpp`) covers the 28-bit vertex-offset mask, the
   separate 20-bit index mask, local-memory and page-table dispatch, and the

@@ -99,6 +99,19 @@ struct AddressContext
 	// Optional final host-validity check, standing in for vm::check_addr.
 	// Returning false rejects the address.
 	std::function<bool(u32 ea, u32 size)> host_range_valid;
+	// Optional guest memory read, standing in for vm::read32 and friends.
+	//
+	// `size` bytes are copied from `ea` into `out` in guest order, so a
+	// big-endian value arrives in the buffer as the guest wrote it and the
+	// caller byteswaps. Returning false reports the range as not there, which
+	// is how an unmapped page or a fault surfaces; callers treat it the same
+	// way `host_range_valid` returning false is treated.
+	//
+	// This is a callback rather than a MemorySpace so the RSX library stays
+	// free of emulator internals. It is only consulted by the paths that
+	// actually fetch data -- address resolution never needs it, so a context
+	// without one still resolves addresses.
+	std::function<bool(u32 ea, u32 size, void* out)> read_bytes;
 };
 
 // Resolves one location to a real address, mirroring RSXThread.cpp

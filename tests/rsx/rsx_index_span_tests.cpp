@@ -273,4 +273,148 @@ TEST(IndexSpan, WindowPastTheAddressSpaceIsRejected)
 	EXPECT_FALSE(vertex_data_window(range, 0x10000).has_value());
 }
 
+// ---- reading guest memory ---------------------------------------------------
+
+namespace {
+
+// A context backed by a flat byte array, so a test can place index elements at
+// guest addresses and watch what the scan reads. Reads outside the array fail
+// the way an unmapped page does.
+AddressContext ctx_over(std::vector<std::byte>& bytes)
+{
+	AddressContext ctx;
+	ctx.read_bytes = [&bytes](u32 ea, u32 size, void* out) {
+		const u64 end = static_cast<u64>(ea) + size;
+		if (end > bytes.size())
+		{
+			return false;
+		}
+		auto* dst = static_cast<u8*>(out);
+		for (u32 i = 0; i < size; ++i)
+		{
+			dst[i] = static_cast<u8>(bytes[ea + i]);
+		}
+		return true;
+	};
+	return ctx;
+}
+
+} // namespace
+
+TEST(IndexSpan, ReadsThirtyTwoBitElementsFromMemory)
+{
+	auto bytes = be_indices({ 3, 11 }, 4);
+	auto ctx = ctx_over(bytes);
+
+	const auto s = scan_index_elements(ctx, 0, IndexArrayType::u32, 2, false, 0);
+	EXPECT_EQ(s.element_count, 2u);
+	EXPECT_EQ(s.min_index, 3u);
+	EXPECT_EQ(s.max_index, 11u);
+	EXPECT_TRUE(s.has_vertex);
+}
+
+TEST(IndexSpan, ReadsFromTheResolvedFirstElementAddress)
+{
+	// A draw whose first element is not at the start of the array hands in an
+	// address that is already past the elements before it.
+	auto bytes = be_indices({ 1, 4, 9 }, 4);
+	auto ctx = ctx_over(bytes);
+
+	const auto s = scan_index_elements(ctx, 4, IndexArrayType::u32, 2, false, 0);
+	EXPECT_EQ(s.element_count, 2u);
+	EXPECT_EQ(s.min_index, 4u);
+	EXPECT_EQ(s.max_index, 9u);
+}
+
+TEST(IndexSpan, ReadsSixteenBitElementsFromMemory)
+{
+	auto bytes = be_indices({ 0x0102, 0x0304 }, 2);
+	auto ctx = ctx_over(bytes);
+
+	const auto s = scan_index_elements(ctx, 0, IndexArrayType::u16, 2, false, 0);
+	EXPECT_EQ(s.min_index, 0x0102u);
+	EXPECT_EQ(s.max_index, 0x0304u);
+}
+
+TEST(IndexSpan, MemoryReadIsBigEndianLikeTheSpan)
+{
+	// Both entry points must agree, or a draw would scan differently depending
+	// on whether its elements were already in hand.
+	auto bytes = be_indices({ 0x0a0b0c0d }, 4);
+	auto ctx = ctx_over(bytes);
+
+	const auto from_memory = scan_index_elements(ctx, 0, IndexArrayType::u32, 1, false, 0);
+	const auto from_span =
+	    scan_index_elements(std::span<const std::byte>(bytes.data(), bytes.size()), IndexArrayType::u32, 1, false,
+	                        0);
+
+	EXPECT_EQ(from_memory.min_index, 0x0a0b0c0du);
+	EXPECT_EQ(from_memory.max_index, 0x0a0b0c0du);
+	EXPECT_EQ(from_memory.min_index, from_span.min_index);
+	EXPECT_EQ(from_memory.max_index, from_span.max_index);
+}
+
+TEST(IndexSpan, ReadingPastTheMappedRangeStops)
+{
+	auto bytes = be_indices({ 5, 6 }, 4);
+	auto ctx = ctx_over(bytes);
+
+	// Four elements requested, two mapped.
+	const auto s = scan_index_elements(ctx, 0, IndexArrayType::u32, 4, false, 0);
+	EXPECT_EQ(s.element_count, 2u);
+	EXPECT_EQ(s.max_index, 6u);
+}
+
+TEST(IndexSpan, RestartMarkersAreHonouredFromMemoryToo)
+{
+	auto bytes = be_indices({ 1, 0xffff, 7 }, 4);
+	auto ctx = ctx_over(bytes);
+
+	const auto s = scan_index_elements(ctx, 0, IndexArrayType::u32, 3, true, 0xffff);
+	EXPECT_EQ(s.min_index, 1u);
+	EXPECT_EQ(s.max_index, 7u);
+	EXPECT_TRUE(s.uses_restart);
+}
+
+TEST(IndexSpan, ContextWithoutAReaderScansNothing)
+{
+	// Address resolution never needs a reader, so a context that only resolves
+	// is still valid -- it just has no data to hand over.
+	AddressContext ctx;
+	const auto s = scan_index_elements(ctx, 0x1000, IndexArrayType::u32, 4, false, 0);
+
+	EXPECT_EQ(s.element_count, 0u);
+	EXPECT_FALSE(s.has_vertex);
+}
+
+TEST(IndexSpan, FailedReadLeavesNoVertex)
+{
+	auto bytes = be_indices({ 1 }, 4);
+	auto ctx = ctx_over(bytes);
+
+	// An address well past anything mapped.
+	const auto s = scan_index_elements(ctx, 0x90000000u, IndexArrayType::u32, 2, false, 0);
+	EXPECT_EQ(s.element_count, 0u);
+	EXPECT_FALSE(s.has_vertex);
+}
+
+TEST(IndexSpan, EndToEndFromAddressesToAVertexWindow)
+{
+	// The whole chain: a resolved index address, elements read from memory, a
+	// rebase, and the block bytes the draw needs.
+	auto bytes = be_indices({ 7, 2, 5 }, 4);
+	auto ctx = ctx_over(bytes);
+
+	const auto s = scan_index_elements(ctx, 0, IndexArrayType::u32, 3, false, 0);
+	const auto range = rebase_index_scan(s, 0, false);
+	const auto window = vertex_data_window(range, 32);
+
+	ASSERT_TRUE(range.valid);
+	EXPECT_EQ(range.vertex_count, 6u); // 7 - 2 + 1
+	EXPECT_EQ(range.vertex_base, 2u);
+	ASSERT_TRUE(window.has_value());
+	EXPECT_EQ(window->first, 2u * 32u);
+	EXPECT_EQ(window->size, 6u * 32u);
+}
+
 } // namespace cellforge::rsx
