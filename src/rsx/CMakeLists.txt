@@ -11,6 +11,7 @@ add_library(cellforge_rsx
     vertex_data_state.cpp
     draw_pipeline.cpp
     transform_rate.cpp
+    index_span.cpp
 )
 
 target_include_directories(cellforge_rsx PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

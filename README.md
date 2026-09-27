@@ -12,7 +12,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 862 tests)
+- Unit testing (GoogleTest, 883 tests)
 - Basic CLI executable
 
 Implemented so far:
@@ -90,6 +90,16 @@ silently rather than loudly.
   read (RPCS3 `VKVertexBuffers.cpp`), so it belongs to whoever consumes the
   array, not to where the array lives. `ResolvedRange::first_index_ea` now
   applies the draw's first index and the element width.
+- **Index buffer consumer — done.** `src/rsx/index_span.cpp` is the other half
+  of the index path. `resolve_draw_addresses` yields the address of the first
+  element and deliberately says nothing about the array's *contents*; this side
+  takes the elements as a big-endian byte span, the way RPCS3's
+  `get_raw_index_array` hands one to the renderer, and reports which vertices
+  the draw touches. Restart markers are excluded from the bounds, the span is
+  `max - min + 1` wide, and `rebase_index_scan` applies `get_index_from_base`
+  to the base the GPU is told about while keeping the raw minimum as the
+  compensating `index_base` (`VKGSRender::upload_vertex_data`).
+  `vertex_data_window` then reports the slice of a block those vertices occupy.
 - **Vertex data base offset register — done.** Address resolution
   (`src/rsx/rsx_address.cpp`) covers the 28-bit vertex-offset mask, the
   separate 20-bit index mask, local-memory and page-table dispatch, and the
