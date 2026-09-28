@@ -12,7 +12,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 898 tests)
+- Unit testing (GoogleTest, 971 tests)
 - Basic CLI executable
 
 Implemented so far:
@@ -79,10 +79,10 @@ packet protocol and the transform-rate rules all survived that re-reading
 unchanged, so the audit is a reason to trust those and not a reason to distrust
 everything.
 
-Not yet started: audio, input, and networking — see "Other subsystems" below,
-where both the networking and the input half are called out as needing a
-structural decision first, rather than being blocked on effort. Track B
-(execution adapters, workload profiler, CUDA) is also outstanding.
+Not yet started: audio and networking (the latter because RPCS3 gives nothing to
+check it against), plus the dispatch side of input — see "Other subsystems"
+below. Track B (execution adapters, workload profiler, CUDA) is also
+outstanding.
 
 ## Deferred work
 
@@ -263,6 +263,51 @@ silently rather than loudly.
   easy part, and it is worth doing on its own — as a self-contained pad state
   model, testable without any dispatch layer — before deciding how a guest call
   would reach it.
+
+  **Done, in `src/pad/`.** The state model, with 73 tests derived from the
+  reference rather than from the shape of the code. Nothing is wired to a
+  dispatch layer, which was the point of doing it separately. What the tests
+  pin down:
+
+  - the init/end lifecycle, including that `cellPadInit` tests "already
+    initialized" before it validates `max_connect`, so a second init with a
+    nonsense count is still ALREADY_INITIALIZED and not INVALID_PARAMETER;
+  - the shared port prologue and its *order*, which is observable: an
+    uninitialized system answers UNINITIALIZED even for port 999, and a
+    disconnected pad inside the range answers NO_DEVICE. Verified by mutation —
+    swapping those two checks fails `UninitializedBeatsAnOutOfRangePort` and
+    nothing else;
+  - `CellPadInfo` and `CellPadInfo2` disagreeing in two ways a game can see.
+    GetInfo reports max_connect *unclamped* (up to 127) while GetInfo2 clamps
+    it to 7; and GetInfo clears the sticky ASSIGN_CHANGES bit *before* copying
+    so it never appears, while GetInfo2 copies first so it appears exactly once
+    and is gone from the next call. Also verified by mutation;
+  - `set_port_setting` taking the whole mask rather than a delta — asking for
+    sensor-off also turns press off — while `set_press_mode`/`set_sensor_mode`
+    touch one bit each and reject a pad lacking the capability, which
+    `set_port_setting` never checks. All three return success for a port past
+    the setting range, before any capability is consulted;
+  - the length rules: the metadata word is `0x7 << 4 | len / 2`, press-off
+    zeroes the pressure slots while press-on carries them, and the sensor slots
+    are only filled when sensor mode is on;
+  - the ~10ms sensor resend window, which re-reports on a cadence even when
+    nothing moved, and is absent entirely with sensors off;
+  - that a cleared buffer is *not* all zeros (sticks rest at 128, the
+    accelerometer with 1G off Y) — but that a fresh controller reaches those
+    resting values through its seeded input list rather than through
+    `clear_pad_buffer`, because `CellPadData data{}` is zero-initialized and
+    `cellPadInit` never plants them;
+  - the LDD path, including that `cellPadLddGetPortNo` answers FATAL where its
+    siblings answer NO_DEVICE, and that its reads report on every call because
+    they return before the change detection.
+
+  The two digital words reuse bit values across them — START is 0x08 in word 1
+  and L1 is also 0x08 in word 2 — so the button type is split into
+  `Digital1Button` and `Digital2Button`. The reference gets away with one enum
+  because it has two separate switches; a caller of the model cannot, and a
+  single flat enum would have routed every press to the wrong word.
+
+  Still open, and the actual blocker: how a guest call would reach this model.
 - **Audio** — not started.
 - **SPU thread-group and DMA lifecycle** — MFC/DMA and the local store exist;
   the scheduling/lifecycle half is largely unverified.

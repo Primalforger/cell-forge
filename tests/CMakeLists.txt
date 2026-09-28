@@ -55,6 +55,7 @@ add_executable(cellforge_tests
     rsx/rsx_draw_pipeline_tests.cpp
     rsx/rsx_transform_rate_tests.cpp
     rsx/rsx_index_span_tests.cpp
+    pad/pad_tests.cpp
 )
 
 target_compile_definitions(cellforge_tests PRIVATE
@@ -68,6 +69,7 @@ target_link_libraries(cellforge_tests PRIVATE
     cellforge_ppu
     cellforge_kernel
     cellforge_rsx
+    cellforge_pad
     GTest::gtest_main
 )
 
