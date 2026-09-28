@@ -54,6 +54,31 @@ Implemented so far:
   state. Raising the change flag without moving the register would leave the
   renderer invalidating a cache for a base that never changed.
 
+### How these were verified, and what that caught
+
+Every item above is checked line-by-line against RPCS3 rather than reasoned out,
+and a test that merely agrees with the implementation is not evidence. Three
+claims that had been marked done turned out to be wrong when re-read against the
+reference, in each case because a test had been written from the same wrong
+assumption as the code:
+
+- The index buffer's first element was offset by the index base offset register
+  instead of the draw's first index. The two tests covering it asserted the
+  wrong address, so they passed and hid the defect.
+- A trailing vertex rebind raised its change flag and was then discarded, so the
+  renderer would invalidate a cache for a base that never moved.
+- `transform_rate_element_span` widened the end of a range to 64 bits and then
+  folded it straight back, so a range ending past 2^32 reported a span billions
+  wide.
+
+The lesson worth keeping is that a test written from the same reading as the code
+is not an independent check. Re-deriving each behaviour from the reference and
+comparing the *two* implementations is what finds these. The interleaved block
+assembly, the 1 MiB continuity walk, the 28-bit vertex offset mask, the FIFO
+packet protocol and the transform-rate rules all survived that re-reading
+unchanged, so the audit is a reason to trust those and not a reason to distrust
+everything.
+
 Not yet started: audio, input, and networking. Track B (execution adapters,
 workload profiler, CUDA) is also outstanding.
 
