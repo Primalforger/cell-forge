@@ -5,6 +5,7 @@
 namespace cellforge::rsx {
 
 using u32 = std::uint32_t;
+using u64 = std::uint64_t;
 
 // ---------------------------------------------------------------------------
 // Transform rate: how many vertices share one attribute value.
@@ -64,7 +65,12 @@ TransformRate resolve_transform_rate(u32 frequency, bool modulo_enabled, u32 fir
 // Which element of the attribute array vertex `vertex` reads. Out-of-range
 // indices are not clamped: a caller asking about a vertex it did not draw gets
 // the arithmetic answer, which is what makes the wrap visible.
-u32 transform_rate_element(u32 vertex, const TransformRate& rate);
+//
+// 64-bit because a vertex index is a full 32-bit number and the last vertex of a
+// range can be higher than that: `first_vertex + vertex_count - 1` overflows
+// 2^32 for a large range, and dividing the truncated value would alias onto a
+// small index.
+u64 transform_rate_element(u64 vertex, const TransformRate& rate);
 
 // How many distinct elements a range touches. For per-vertex that is the
 // vertex count; for division it is the length of the contiguous run of

@@ -12,7 +12,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 896 tests)
+- Unit testing (GoogleTest, 898 tests)
 - Basic CLI executable
 
 Implemented so far:

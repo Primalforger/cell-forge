@@ -33,7 +33,7 @@ TransformRate resolve_transform_rate(u32 frequency, bool modulo_enabled, u32 fir
 	return { TransformRateMode::per_vertex, 1 };
 }
 
-u32 transform_rate_element(u32 vertex, const TransformRate& rate)
+u64 transform_rate_element(u64 vertex, const TransformRate& rate)
 {
 	switch (rate.mode)
 	{
@@ -69,11 +69,16 @@ u32 transform_rate_element_span(const TransformRate& rate, u32 first_vertex, u32
 	}
 
 	// Division is monotonic in the vertex index, so the touched elements form a
-	// contiguous run and its length is the distance from first to last. Done in
-	// 64 bits, since first_vertex + vertex_count can exceed 2^32.
-	const std::uint64_t last = static_cast<std::uint64_t>(first_vertex) + vertex_count - 1;
-	const std::uint64_t lo = transform_rate_element(first_vertex, rate);
-	const std::uint64_t hi = transform_rate_element(static_cast<u32>(last), rate);
+	// contiguous run and its length is the distance from first to last.
+	//
+	// Done entirely in 64 bits. `first_vertex + vertex_count - 1` can exceed
+	// 2^32, and a vertex index is a full 32-bit number, so folding the end of
+	// the range to 32 bits would land it *below* the start and the subtraction
+	// would report a span billions wide instead of the handful of elements the
+	// run actually covers.
+	const u64 last = static_cast<u64>(first_vertex) + vertex_count - 1;
+	const u64 lo = transform_rate_element(first_vertex, rate);
+	const u64 hi = transform_rate_element(last, rate);
 	return static_cast<u32>(hi - lo) + 1u;
 }
 

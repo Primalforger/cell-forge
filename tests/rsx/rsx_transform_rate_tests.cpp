@@ -119,6 +119,25 @@ TEST(TransformRateTest, HugeRangeStillDetectsTheWrap)
 	EXPECT_EQ(r.mode, TransformRateMode::modulo);
 }
 
+TEST(TransformRateTest, DivisionSpanSurvivesARangeEndingPastThirtyTwoBits)
+{
+	// The wrap decision is made in 64 bits, but the element index a vertex maps
+	// to is a full 32-bit number: a vertex at 0xFFFFFFFF divided by 2 is
+	// 0x7FFFFFFF, and the one after it is 0x80000000. Both are representable, so
+	// the span is two elements. Folding the vertex index to 32 bits first would
+	// put the end of the range below its start and report a span billions wide.
+	const auto r = rate(2, false, 0xFFFFFFFFu, 2);
+	EXPECT_EQ(transform_rate_element_span(r, 0xFFFFFFFFu, 2), 2u);
+}
+
+TEST(TransformRateTest, ElementIndexIsNotTruncatedToThirtyTwoBits)
+{
+	const auto r = rate(2, false, 0, 2);
+	// A 64-bit vertex index divides out in 64 bits, so the element is the high
+	// half of the space rather than an alias of a small index.
+	EXPECT_EQ(transform_rate_element(0x100000000ull, r), 0x80000000ull);
+}
+
 TEST(TransformRateTest, PerVertexElementIsTheVertexItself)
 {
 	const auto r = rate(0, false, 0, 0);
