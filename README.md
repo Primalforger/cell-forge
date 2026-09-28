@@ -79,8 +79,10 @@ packet protocol and the transform-rate rules all survived that re-reading
 unchanged, so the audit is a reason to trust those and not a reason to distrust
 everything.
 
-Not yet started: audio, input, and networking. Track B (execution adapters,
-workload profiler, CUDA) is also outstanding.
+Not yet started: audio, input, and networking — see "Other subsystems" below,
+where the networking half is called out as blocked on having no reference to
+check against, and the input half as the tractable one. Track B (execution
+adapters, workload profiler, CUDA) is also outstanding.
 
 ## Deferred work
 
@@ -226,8 +228,25 @@ silently rather than loudly.
 
 ### Other subsystems
 
-- **Networking and input syscalls** — next after the RSX command path; the
-  kernel already covers 223 syscalls across other categories.
+- **Networking syscalls — blocked on a reference, not on effort.** `sys_net_*` is
+  the obvious next category and the kernel can host it easily, but RPCS3 gives
+  nothing to check it against: all 53 `sys_net_*` functions in
+  `Emu/Cell/Modules/sys_net_.cpp` are stubs whose entire body is
+  `return 0;` or `return CELL_OK;` behind a `libnet.todo(...)` log, and only
+  `sys_net_initialize_network_ex` is even registered. `sys_net_initialize`, the
+  one games actually call, is absent entirely.
+
+  This matters beyond tidiness. Copying the reference here would mean
+  `sys_net_socket` returning descriptor 0 for every socket — a plausible-looking
+  value that lets a game run on until it misbehaves much later, instead of
+  failing cleanly. A correct implementation needs the sockaddr struct layouts,
+  the errno mapping, the non-blocking rules and the `sys_net_socketpoll`
+  event-queue integration, and those have to come from documentation or a
+  different source. Pick the source before starting.
+- **Input syscalls** — not started, and reachable: `cellPad.cpp` in RPCS3 is
+  largely real (23 registered functions against 12 `todo` markers), so the pad
+  semantics can be derived the same way the RSX ones were. This is the tractable
+  half of "networking and input".
 - **Audio** — not started.
 - **SPU thread-group and DMA lifecycle** — MFC/DMA and the local store exist;
   the scheduling/lifecycle half is largely unverified.
