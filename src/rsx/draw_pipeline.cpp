@@ -87,12 +87,20 @@ u32 DrawPipeline::apply_barrier(VertexDataState& state, const CommandBarrier& ba
 
 ResolvedDraw DrawPipeline::resolve(const DrawCall& draw) const
 {
+	return resolve_internal(draw, nullptr);
+}
+
+ResolvedDraw DrawPipeline::resolve_internal(const DrawCall& draw, VertexDataState* post_state) const
+{
 	ResolvedDraw out;
 	out.draw = draw;
 	out.change_flags = pending_flags_;
 
 	// Immediate rendering ignores all vertex setup, and an inlined draw carries
-	// its own vertex data, so neither reads from memory.
+	// its own vertex data, so neither reads from memory. Neither can hold a
+	// deferred modifier either: a modifier is only deferred when the clause is
+	// non-empty, and these draws have no ranges to defer against, so the state
+	// has already moved by the time we get here.
 	if (draw.immediate || draw.command == DrawCommand::inlined_array)
 	{
 		return out;
@@ -157,8 +165,9 @@ ResolvedDraw DrawPipeline::resolve(const DrawCall& draw) const
 	}
 
 	// Barriers past the last range cannot affect this draw's own addresses, but
-	// they do change the state the next draw inherits, so they still count as a
-	// change.
+	// they do land in the register file, so whatever the game draws next
+	// inherits them. They still count as a change, and the caller is handed the
+	// resulting state so the next draw resolves against it.
 	while (next_barrier < draw.command_barriers.size())
 	{
 		flags |= apply_barrier(state, draw.command_barriers[next_barrier]);
@@ -166,6 +175,12 @@ ResolvedDraw DrawPipeline::resolve(const DrawCall& draw) const
 	}
 
 	out.change_flags = flags;
+	if (post_state)
+	{
+		// Only the barriers moved anything, so this writes back their effect and
+		// nothing else.
+		*post_state = state;
+	}
 	return out;
 }
 
@@ -174,7 +189,9 @@ std::vector<ResolvedDraw> DrawPipeline::take_draws()
 	std::vector<ResolvedDraw> out;
 	for (const DrawCall& draw : processor_.take_draws())
 	{
-		out.push_back(resolve(draw));
+		// Committed here, in stream order: a modifier that trailed the draw's
+		// last vertex range has to be in place before the next draw resolves.
+		out.push_back(resolve_internal(draw, &vertex_state_));
 	}
 	// The flags describe the transition into this batch, so they do not carry
 	// over to the next one.

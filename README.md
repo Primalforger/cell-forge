@@ -12,7 +12,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 892 tests)
+- Unit testing (GoogleTest, 896 tests)
 - Basic CLI executable
 
 Implemented so far:
@@ -43,6 +43,16 @@ Implemented so far:
   is how a game rebinds a vertex buffer part way through a draw. Outside a draw
   the function returns *before* the rollback, so the write applies immediately.
   Draws are therefore resolved per range, not as a whole.
+
+  A rebind with no vertices left after it cannot change the draw it was written
+  in, but it still lands in the register file — the reference does this in
+  `draw_clause::execute_pipeline_dependencies`, which calls `REGS(ctx)->decode`
+  and so mutates the real registers rather than a per-draw scratch copy. The
+  next draw therefore inherits it. `DrawPipeline::take_draws` writes the
+  post-barrier state back after resolving each draw; the public `resolve()` stays
+  a pure query, because a backend replaying a cached draw must not advance the
+  state. Raising the change flag without moving the register would leave the
+  renderer invalidating a cache for a base that never changed.
 
 Not yet started: audio, input, and networking. Track B (execution adapters,
 workload profiler, CUDA) is also outstanding.

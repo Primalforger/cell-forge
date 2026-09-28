@@ -112,6 +112,10 @@ public:
 	// processor's own draws go through take_draws, but immediate draws cannot
 	// be produced that way -- the processor does not model immediate mode yet --
 	// and a backend replaying a cached draw needs the same resolution anyway.
+	//
+	// This is a pure query: it leaves the vertex state alone, so resolving the
+	// same draw twice gives the same answer. Only take_draws commits, because
+	// only it is walking the command stream in order.
 	ResolvedDraw resolve(const DrawCall& draw) const;
 
 	const VertexDataState& vertex_state() const { return vertex_state_; }
@@ -125,6 +129,18 @@ private:
 	// Applies one deferred modifier to `state`, returning the change flag it
 	// implies.
 	static u32 apply_barrier(VertexDataState& state, const CommandBarrier& barrier);
+
+	// Resolves `draw`, threading the vertex state through its ranges. When
+	// `post_state` is given, the state left after the last barrier is written
+	// back to it.
+	//
+	// The write-back is the whole point: a modifier written after a draw's final
+	// vertex range cannot change that draw's own addresses, but the reference
+	// still lands it in the real register file (draw_call.cpp
+	// `execute_pipeline_dependencies` calls `REGS(ctx)->decode`), so the next
+	// draw inherits it. `resolve` passes null because it is a query;
+	// `take_draws` passes the pipeline's own state.
+	ResolvedDraw resolve_internal(const DrawCall& draw, VertexDataState* post_state) const;
 
 	AddressContext ctx_;
 	CommandProcessor processor_;

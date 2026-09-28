@@ -525,6 +525,98 @@ TEST(DrawPipelineTest, ModifierBetweenRangesOnlyAffectsLaterRanges)
 	EXPECT_EQ(draws[0].change_flags, vertex_base_changed | vertex_arrays_changed);
 }
 
+TEST(DrawPipelineTest, ModifierAfterTheLastRangeCarriesIntoTheNextDraw)
+{
+	// A rebind with no vertices left after it cannot change the draw it was
+	// written in, but the reference still lands it in the register file --
+	// draw_call.cpp `execute_pipeline_dependencies` calls `REGS(ctx)->decode` --
+	// so the next draw inherits it. Raising the change flag without moving the
+	// register would leave the renderer invalidating a cache for a base that
+	// never changed.
+	Harness h;
+	h.local_array0(0x2000, 32);
+	h.pipeline->submit(w(kRegSetBeginEnd, 5));
+	h.pipeline->submit(w(kRegDrawArrays, draw_arrays_word(0, 4)));
+	// Trailing modifier: no further vertices in this clause.
+	h.pipeline->submit(w(kRegVertexDataBaseOffset, 0x1000));
+	h.pipeline->submit(w(kRegSetBeginEnd, 0));
+	h.draw(kRegDrawArrays, draw_arrays_word(0, 4));
+
+	const auto draws = h.flush();
+	ASSERT_EQ(draws.size(), 2u);
+
+	// The first draw used the base as it stood when its vertices were written.
+	ASSERT_EQ(draws[0].ranges.size(), 1u);
+	ASSERT_EQ(draws[0].ranges[0].blocks.size(), 1u);
+	EXPECT_EQ(draws[0].ranges[0].blocks[0].ea, kLocalMemBase + 0x2000u);
+
+	// The second draw resolved after the write-back, so it sees the new base.
+	ASSERT_EQ(draws[1].ranges.size(), 1u);
+	ASSERT_EQ(draws[1].ranges[0].blocks.size(), 1u);
+	EXPECT_EQ(draws[1].ranges[0].blocks[0].ea, kLocalMemBase + 0x3000u);
+}
+
+TEST(DrawPipelineTest, ModifierPersistsInTheVertexState)
+{
+	// The register itself, not just the addresses, has to move.
+	Harness h;
+	h.local_array0(0x2000, 32);
+	h.pipeline->submit(w(kRegSetBeginEnd, 5));
+	h.pipeline->submit(w(kRegDrawArrays, draw_arrays_word(0, 4)));
+	h.pipeline->submit(w(kRegVertexDataBaseOffset, 0x1000));
+	h.pipeline->submit(w(kRegSetBeginEnd, 0));
+
+	EXPECT_EQ(h.pipeline->vertex_state().base_offset, 0u);
+	h.flush();
+	EXPECT_EQ(h.pipeline->vertex_state().base_offset, 0x1000u);
+}
+
+TEST(DrawPipelineTest, ArrayOffsetModifierAfterTheLastRangeAlsoCarries)
+{
+	// The same write-back has to cover the array offsets, not just the bases.
+	Harness h;
+	h.local_array0(0x2000, 32);
+	h.pipeline->submit(w(kRegSetBeginEnd, 5));
+	h.pipeline->submit(w(kRegDrawArrays, draw_arrays_word(0, 4)));
+	h.pipeline->submit(w(kRegVertexDataArrayOffset, 0x5000));
+	h.pipeline->submit(w(kRegSetBeginEnd, 0));
+	h.draw(kRegDrawArrays, draw_arrays_word(0, 4));
+
+	const auto draws = h.flush();
+	ASSERT_EQ(draws.size(), 2u);
+	EXPECT_EQ(draws[0].ranges[0].blocks[0].ea, kLocalMemBase + 0x2000u);
+	ASSERT_EQ(draws[1].ranges[0].blocks[0].ea, kLocalMemBase + 0x5000u);
+}
+
+TEST(DrawPipelineTest, ResolveIsAPureQuery)
+{
+	// A backend replaying a cached draw resolves it without walking the stream,
+	// so resolve() must not advance the state as a side effect.
+	Harness h;
+	h.local_array0(0x2000, 32);
+	h.pipeline->submit(w(kRegSetBeginEnd, 5));
+	h.pipeline->submit(w(kRegDrawArrays, draw_arrays_word(0, 4)));
+	h.pipeline->submit(w(kRegVertexDataBaseOffset, 0x1000));
+	h.pipeline->submit(w(kRegSetBeginEnd, 0));
+	const auto draws = h.flush();
+	ASSERT_EQ(draws.size(), 1u);
+
+	// The write-back already happened when the draw was taken, so the state
+	// sits at the new base and a replay lands there. What matters is that
+	// resolving does not push it any further, and that two replays agree.
+	const u32 base = h.pipeline->vertex_state().base_offset;
+	ASSERT_EQ(base, 0x1000u);
+
+	const auto first = h.pipeline->resolve(draws[0].draw);
+	const auto second = h.pipeline->resolve(draws[0].draw);
+
+	EXPECT_EQ(h.pipeline->vertex_state().base_offset, base);
+	ASSERT_EQ(first.ranges.size(), 1u);
+	ASSERT_EQ(second.ranges.size(), 1u);
+	EXPECT_EQ(first.ranges[0].blocks[0].ea, kLocalMemBase + 0x3000u);
+	EXPECT_EQ(first.ranges[0].blocks[0].ea, second.ranges[0].blocks[0].ea);
+}
+
 // ---- transform rates reach the resolved draw -------------------------------
 
 TEST(DrawPipelineTest, ResolvedRangeCarriesPerAttributeTransformRates)
