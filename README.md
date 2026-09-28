@@ -80,9 +80,9 @@ unchanged, so the audit is a reason to trust those and not a reason to distrust
 everything.
 
 Not yet started: audio, input, and networking — see "Other subsystems" below,
-where the networking half is called out as blocked on having no reference to
-check against, and the input half as the tractable one. Track B (execution
-adapters, workload profiler, CUDA) is also outstanding.
+where both the networking and the input half are called out as needing a
+structural decision first, rather than being blocked on effort. Track B
+(execution adapters, workload profiler, CUDA) is also outstanding.
 
 ## Deferred work
 
@@ -243,10 +243,26 @@ silently rather than loudly.
   the errno mapping, the non-blocking rules and the `sys_net_socketpoll`
   event-queue integration, and those have to come from documentation or a
   different source. Pick the source before starting.
-- **Input syscalls** — not started, and reachable: `cellPad.cpp` in RPCS3 is
-  largely real (23 registered functions against 12 `todo` markers), so the pad
-  semantics can be derived the same way the RSX ones were. This is the tractable
-  half of "networking and input".
+- **Input (pad) is not a syscall category either.** This looked like the
+  tractable half of "networking and input" and is not, for a structural reason
+  worth writing down. There are no LV2 kernel syscalls in the pad path: RPCS3
+  implements `cellPad*` as a native host module, and `cellPadGetData` reads
+  `pad::get_pad_thread()->GetPads()` directly with no syscall in between. Games
+  reach it by calling into `libpad.sprx`.
+
+  So the work is not "add rows to `kSyscallTable`" the way the other 223 were.
+  It needs (a) a host-library layer that intercepts guest calls to a library
+  export, which does not exist here — `sys_prx_*` is bookkeeping that hands back
+  module ids and does not execute or stand in for a module — and (b) a
+  controller backend, since there is no hardware behind it.
+
+  The *semantics* are well documented by the reference: `cellPad.cpp` is largely
+  real (23 registered functions against 12 `todo` markers), so port limits,
+  uninitialized/no-device error ordering, the `CellPadData` layout and the
+  press/sensor mode state can all be derived as the RSX work was. That is the
+  easy part, and it is worth doing on its own — as a self-contained pad state
+  model, testable without any dispatch layer — before deciding how a guest call
+  would reach it.
 - **Audio** — not started.
 - **SPU thread-group and DMA lifecycle** — MFC/DMA and the local store exist;
   the scheduling/lifecycle half is largely unverified.
