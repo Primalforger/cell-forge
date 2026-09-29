@@ -287,9 +287,13 @@ public:
     // holds the buffer it refers to. `now_ms` drives the sensor resend window,
     // so callers own the clock and tests stay deterministic.
     u32 read_data(u32 port, u64 now_ms);
-    const std::array<u16, kPadMaxCodes>& out_data(u32 port) const { return ports_[port].out; }
-    const std::array<u16, kPadMaxCodes>& state(u32 port) const { return ports_[port].state; }
-    u32 data_len(u32 port) const { return data_len_[port]; }
+    // These three are the accessors a caller reaches for after a validated call.
+    // They were direct `ports_[port]` indexes, which is fine for a port a
+    // validation already passed and undefined behaviour for anything else; they
+    // now answer empty rather than reading off the end of a 127-entry array.
+    const std::array<u16, kPadMaxCodes>& out_data(u32 port) const;
+    const std::array<u16, kPadMaxCodes>& state(u32 port) const;
+    u32 data_len(u32 port) const { return port < kCellMaxPads ? data_len_[port] : 0; }
 
     // cellPadSetPortSetting: ORs/ANDs only the press and sensor bits, consults
     // no capability, and returns success for any port past kPadMaxPortNum
@@ -306,7 +310,9 @@ public:
 
     // cellPadSetActDirect. `motors` is {small, large}, the struct's own order.
     u32 set_act_direct(u32 port, const std::array<u8, kPadActuatorMax>& motors);
-    std::array<u8, kPadActuatorMax> motor(u32 port) const { return ports_[port].motor; }
+    std::array<u8, kPadActuatorMax> motor(u32 port) const {
+        return port < kCellMaxPads ? ports_[port].motor : std::array<u8, kPadActuatorMax>{};
+    }
 
     // cellPadGetCapabilityInfo: info[0] is the device capability mask.
     u32 get_capability_info(u32 port, std::array<u32, kPadMaxCapabilityInfo>& info) const;

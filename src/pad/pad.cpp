@@ -426,6 +426,16 @@ u32 PadSystem::read_data(u32 port, u64 now_ms) {
     return len;
 }
 
+const std::array<u16, kPadMaxCodes>& PadSystem::out_data(u32 port) const {
+    static const std::array<u16, kPadMaxCodes> empty{};
+    return port < kCellMaxPads ? ports_[port].out : empty;
+}
+
+const std::array<u16, kPadMaxCodes>& PadSystem::state(u32 port) const {
+    static const std::array<u16, kPadMaxCodes> empty{};
+    return port < kCellMaxPads ? ports_[port].state : empty;
+}
+
 u32 PadSystem::set_port_setting(u32 port, u32 setting) {
     // cellPadSetPortSetting, cellPad.cpp:1036-1067. There is no mode-argument
     // check here and no capability is consulted, so this succeeds even for a
