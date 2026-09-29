@@ -12,7 +12,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 971 tests)
+- Unit testing (GoogleTest, 1016 tests)
 - Basic CLI executable
 
 Implemented so far:
@@ -264,10 +264,13 @@ silently rather than loudly.
   model, testable without any dispatch layer — before deciding how a guest call
   would reach it.
 
-  **Done, in `src/pad/`.** The state model, with 73 tests derived from the
-  reference rather than from the shape of the code. Nothing is wired to a
-  dispatch layer, which was the point of doing it separately. What the tests
-  pin down:
+  **Done, in two layers.** The state model is `src/pad` (73 tests, derived from
+  the reference rather than from the shape of the code). Below it, `src/input` is
+  the Input API the roadmap asks for at section 30 — PS3 Input → Input API →
+  Host Controller — which is what a real controller would feed. Neither is wired
+  to a dispatch layer, which was the point of doing them separately.
+
+  What the state-model tests pin down:
 
   - the init/end lifecycle, including that `cellPadInit` tests "already
     initialized" before it validates `max_connect`, so a second init with a
@@ -307,7 +310,32 @@ silently rather than loudly.
   because it has two separate switches; a caller of the model cannot, and a
   single flat enum would have routed every press to the wrong word.
 
-  Still open, and the actual blocker: how a guest call would reach this model.
+  The Input API layer (45 more tests) is the part that decides what a
+  controller *is*. It reports raw host slots plus a mapping rather than
+  normalized floats, because a device's counts, travel and resting point are
+  device-specific, and a host that normalized them itself would push its own
+  deadzone into every backend where the emulator's config can no longer correct
+  it. Three rules in the reference's normalization that the obvious
+  implementation gets wrong, all pinned:
+
+  - the deadzone is a **rescale**, not a subtraction: it raises the minimum and
+    stretches what is left back out, so a value at the deadzone is 0 *and full
+    travel still reaches the full range*. Subtracting it caps the top of the
+    range, and a trigger then feels like it tops out early;
+  - `ConvertAxis` truncates, so a centred axis is **127**, while the pad
+    model's resting value is 128. A stick that has been moved and returned
+    reads 127 and one that has never been touched reads 128, and a game
+    watching for that difference sees a change where the player sees nothing;
+  - stick Y is inverted as `255 - y` on the *converted* value, which is not the
+    same as negating the input, because the conversion truncates a half step.
+    The two differ by one, so there is a test that pins the exact form.
+
+  The reference's stick and trigger axes also do not share a convention: a stick
+  axis is centred on zero and a trigger axis is 0-based with release at 0, and
+  `NormalizeStickDeadzone` is why. Both the rescale and the Y inversion were
+  mutation-checked.
+
+  Still open, and the actual blocker: how a guest call would reach any of this.
 - **Audio** — not started.
 - **SPU thread-group and DMA lifecycle** — MFC/DMA and the local store exist;
   the scheduling/lifecycle half is largely unverified.
