@@ -245,9 +245,9 @@ TEST(InputBridge, ATriggerReportsBothItsBitAndItsPressure) {
     EXPECT_EQ(f.read(), pad::kLenChangePressOn);
 
     const auto& data = f.pads.out_data(0);
-    EXPECT_EQ(data[pad::kOffsetDigital2] & static_cast<u16>(pad::Digital2Button::L1),
-              static_cast<u16>(pad::Digital2Button::L1));
-    EXPECT_EQ(data[pad::kOffsetPressL1], 255u);
+    EXPECT_EQ(data[pad::kOffsetDigital2] & static_cast<u16>(pad::Digital2Button::L2),
+              static_cast<u16>(pad::Digital2Button::L2));
+    EXPECT_EQ(data[pad::kOffsetPressL2], 255u);
 }
 
 TEST(InputBridge, ATriggerSittingOnItsThresholdIsNotPressed) {
@@ -263,8 +263,8 @@ TEST(InputBridge, ATriggerSittingOnItsThresholdIsNotPressed) {
     f.read();
 
     const auto& data = f.pads.out_data(0);
-    EXPECT_EQ(data[pad::kOffsetDigital2] & static_cast<u16>(pad::Digital2Button::L1), 0u);
-    EXPECT_EQ(data[pad::kOffsetPressL1], 0u);
+    EXPECT_EQ(data[pad::kOffsetDigital2] & static_cast<u16>(pad::Digital2Button::L2), 0u);
+    EXPECT_EQ(data[pad::kOffsetPressL2], 0u);
 }
 
 TEST(InputBridge, AnInvertedTriggerIsFullyOnAtItsRestingEnd) {
@@ -281,7 +281,7 @@ TEST(InputBridge, AnInvertedTriggerIsFullyOnAtItsRestingEnd) {
 
     // Resting on an inverted trigger reads as a full pull, because the mapping is
     // the thing that says which end of the device's travel is "on".
-    EXPECT_EQ(f.pads.out_data(0)[pad::kOffsetPressL1], 255u);
+    EXPECT_EQ(f.pads.out_data(0)[pad::kOffsetPressL2], 255u);
 }
 
 // ---------------------------------------------------------------------------

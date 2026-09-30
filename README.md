@@ -12,7 +12,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 1016 tests)
+- Unit testing (GoogleTest, 1046 tests)
 - Basic CLI executable
 
 Implemented so far:
@@ -334,6 +334,51 @@ silently rather than loudly.
   axis is centred on zero and a trigger axis is 0-based with release at 0, and
   `NormalizeStickDeadzone` is why. Both the rescale and the Y inversion were
   mutation-checked.
+
+  **The Host Controller layer is `src/input/sdl_*` (31 more tests), and SDL3
+  rather than SDL2 for one API**: SDL2 has no gamepad sensor interface, so the
+  accelerometer and gyro a PS3 pad reports would simply be unavailable. The
+  reference made the same choice. It is split so that only
+  `sdl_device_source.cpp` includes SDL — the mapping, the translation and the
+  controller all sit behind a `DeviceSource` interface, so the whole backend is
+  exercised with no controller attached.
+
+  Three things in it that are not obvious and were each caught by the tests
+  failing before they were right:
+
+  - **L1/R1 are the shoulder buttons and L2/R2 are the analog triggers**, not
+    the other way round. The trigger axes go to L2/R2 and the shoulder *buttons*
+    are digital. Both reference backends separate them this way (evdev:
+    BTN_TL/BTN_TR versus ABS_Z/ABS_RZ), and getting it backwards reports a
+    pressure a real L1 cannot produce while leaving the actual triggers silent.
+    The face buttons share digital2 with them, which is why that word holds six
+    bindings and digital1 holds nine.
+  - **A stick's raw counts have to be rescaled before the deadzone sees them.**
+    `NormalizeStickDeadzone` divides by 255 to get a magnitude, but `ConvertAxis`
+    does *not* clamp what comes out, so an SDL count handed straight through
+    reports 2127 instead of 255 — a stick thrown several times past its stops.
+    The reference avoids this by normalizing each direction through
+    `NormalizeStickInput` first and only then differencing the two directions
+    (PadHandler.cpp:458 and :773). The deadzone is a *fraction* of travel either
+    way, so it survives the rescale unchanged.
+  - **The accelerometer's sign flip belongs to the mapping, not the translation.**
+    SDL reports the device's own frame and the reference negates all three axes
+    getting to a DS3's (sdl_pad_handler.cpp:665-667) — but not the gyro, which it
+    scales as it stands (:684), because a DS3 already reads rotation that way
+    round. So it is `MotionBinding::inverted`, while the m/s² and rad/s to
+    milli-unit conversions are `translate`'s, since those are properties of SDL's
+    API rather than of a DS3.
+
+  Two smaller reference behaviours are pinned: a sensor only counts if it can also
+  be *enabled* (:261-262 and :290-309), so a pad advertising a gyro it will not
+  produce reports as having none; and trigger rumble is deliberately not claimed,
+  because the reference asks for it and then never sends it (:868-871).
+
+  `InputSystem` puts each gamepad on the lowest free pad port and drops the ones
+  that go away, enumerating rather than tracking SDL events so a controller
+  already attached at startup is found. Nothing calls its `poll()` yet — the
+  emulator is still a headless ELF runner with no frame loop, and inventing one to
+  hang this off seemed worse than leaving the layer complete and unwired.
 
   Still open, and the actual blocker: how a guest call would reach any of this.
 - **Audio** — not started.

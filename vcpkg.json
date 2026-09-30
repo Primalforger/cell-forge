@@ -5,6 +5,7 @@
   "dependencies": [
     "fmt",
     "gtest",
-    "spdlog"
+    "spdlog",
+    "sdl3"
   ]
 }

@@ -58,6 +58,7 @@ add_executable(cellforge_tests
     pad/pad_tests.cpp
     input/convert_tests.cpp
     input/bridge_tests.cpp
+    input/sdl_backend_tests.cpp
 )
 
 target_compile_definitions(cellforge_tests PRIVATE

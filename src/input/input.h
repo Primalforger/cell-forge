@@ -161,9 +161,8 @@ struct ControllerMapping {
 // conforming pad, which is what a digital-only controller is.
 u32 capability_mask(const ControllerMapping& mapping, bool has_actuators);
 
-// A DualShock 3 on the canonical slots: sticks on the two pairs, shoulders as
-// triggers so their pressure reaches the press slots, motion on the last four
-// axes.
+// A DualShock 3 on the canonical slots: sticks on the two pairs, the two trigger
+// axes on L2 and R2, motion on the last four axes.
 ControllerMapping default_dualshock_mapping();
 
 // What the emulator asks of a controller. Backends -- evdev, XInput, a replay

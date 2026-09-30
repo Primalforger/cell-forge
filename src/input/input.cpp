@@ -46,13 +46,22 @@ ControllerMapping default_dualshock_mapping() {
     d1(HostButton::DpadLeft, pad::Digital1Button::Left);
     d1(HostButton::DpadRight, pad::Digital1Button::Right);
 
-    // The shoulders are triggers, not buttons: a trigger binding reports the bit
-    // *and* puts the analog value in the matching press slot, which is what a
-    // digital binding cannot do.
+    // L1 and R1 are the shoulder buttons *near* the sticks, and they are plain
+    // buttons. L2 and R2 are the wide lower triggers, and they are the ones with
+    // analog pressure. Both the reference's evdev and SDL handlers separate them
+    // this way (evdev: BTN_TL/BTN_TR versus ABS_Z/ABS_RZ), which is the opposite
+    // of routing the trigger axes at L1/R1 -- a mix-up that would put the
+    // analog value in a press slot that has none, and leave the real triggers
+    // silent.
+    d2(HostButton::LeftShoulder, pad::Digital2Button::L1);
+    d2(HostButton::RightShoulder, pad::Digital2Button::R1);
+
+    // A trigger binding reports the bit *and* puts the analog value in the
+    // matching press slot, which a digital binding cannot do.
     mapping.triggers.push_back(TriggerBinding{static_cast<u32>(HostAxis::TriggerLeft),
-                                              pad::Digital2Button::L1, 0});
+                                              pad::Digital2Button::L2, 0});
     mapping.triggers.push_back(TriggerBinding{static_cast<u32>(HostAxis::TriggerRight),
-                                              pad::Digital2Button::R1, 0});
+                                              pad::Digital2Button::R2, 0});
 
     mapping.sticks.push_back(StickBinding{static_cast<u32>(HostAxis::LeftX),
                                           static_cast<u32>(HostAxis::LeftY), pad::Stick::LeftX,
