@@ -384,12 +384,17 @@ u32 PadSystem::read_data(u32 port, u64 now_ms) {
         const u32 len = (setting & kSettingSensorOn)  ? kLenChangeSensorOn
                         : (setting & kSettingPressOn) ? kLenChangePressOn
                                                       : kLenChangeDefault;
+        // Slot 0 and slot 1 are copied *verbatim* here rather than regenerated.
+        // The reference memcpies all `len` slots out of the inserted buffer and
+        // returns before it ever reaches the block that writes 0x0 into slot 0 and
+        // the 0x7<<4|len/2 metadata into slot 1 (cellPad.cpp:385 against :570-574).
+        // That is the point of the LDD path: the guest-side library formats the
+        // whole buffer, metadata included, and overwriting the first two slots here
+        // would replace what it asked for with the model's own idea of the format.
         p.out.fill(0);
         for (u32 i = 0; i < len; ++i) {
             p.out[i] = p.ldd_data[i];
         }
-        p.out[0] = 0;
-        p.out[1] = static_cast<u16>((0x7u << 4) | std::min(len / 2, 15u));
         data_len_[port] = len;
         return len;
     }

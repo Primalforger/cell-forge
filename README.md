@@ -12,7 +12,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 1046 tests)
+- Unit testing (GoogleTest, 1048 tests)
 - Basic CLI executable
 
 Implemented so far:
@@ -302,7 +302,23 @@ silently rather than loudly.
     `cellPadInit` never plants them;
   - the LDD path, including that `cellPadLddGetPortNo` answers FATAL where its
     siblings answer NO_DEVICE, and that its reads report on every call because
-    they return before the change detection.
+    they return before the change detection. The audit of it turned up a real
+    bug: an LDD read memcpies all `len` slots out of the inserted buffer and
+    returns *before* the block that writes 0x0 into slot 0 and `0x7<<4|len/2`
+    into slot 1 (cellPad.cpp:385 against :570-574), so those two slots belong to
+    the guest-side library that inserted the data and must not be regenerated
+    here. This model had been overwriting them, which threw away the one part of
+    the buffer an LDD caller is in a position to get right and the model is not.
+    Mutation-checked: putting the regeneration back fails
+    `TheInsertedBufferOwnsSlotsZeroAndOne` and nothing else, so no other test had
+    come to depend on it. A companion test pins the other half — an ordinary
+    port's slot 1 *is* the model's own metadata — so the exemption cannot be
+    mistaken for "the header is never written".
+
+  The same audit found `get_info2` already correct: `device_capability` and
+  `device_type` come from the live pad object rather than from `reported_info`
+  (cellPad.cpp:989-990), and the sticky ASSIGN_CHANGES bit is cleared *after* the
+  copy, so it shows up in exactly one query. Both were left alone.
 
   The two digital words reuse bit values across them — START is 0x08 in word 1
   and L1 is also 0x08 in word 2 — so the button type is split into

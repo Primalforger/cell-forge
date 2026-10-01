@@ -838,6 +838,46 @@ TEST(PadLdd, RegisterFillsEveryPortThenReportsTooMany) {
     EXPECT_EQ(pad.ldd_register_controller(), kErrorTooManyDevices);
 }
 
+TEST(PadLdd, TheInsertedBufferOwnsSlotsZeroAndOne) {
+    // The audit that matters here. The reference memcpies all `len` slots out of
+    // the inserted buffer and returns before the block that writes 0x0 into slot 0
+    // and 0x7<<4|len/2 into slot 1 (cellPad.cpp:385 against :570-574). Regenerating
+    // them instead would throw away the guest-side library's own header, which is
+    // the one thing an LDD caller is in a position to get right and the model is
+    // not: the whole point of the LDD path is that the library above it formats the
+    // whole buffer itself.
+    PadSystem pad;
+    ASSERT_EQ(pad.init(2), kErrorNone);
+    const u32 handle = pad.ldd_register_controller();
+
+    std::array<u16, kPadMaxCodes> data{};
+    // Deliberately not what the normal path would write, so a regenerated header
+    // cannot pass by coincidence.
+    data[0] = 0xbeef;
+    data[1] = 0xcafe;
+    ASSERT_EQ(pad.ldd_data_insert(static_cast<s32>(handle), data), kErrorNone);
+
+    EXPECT_EQ(pad.read_data(handle, 0), kLenChangeDefault);
+    const auto& out = pad.out_data(handle);
+    EXPECT_EQ(out[0], 0xbeefu);
+    EXPECT_EQ(out[1], 0xcafeu);
+}
+
+TEST(PadLdd, TheHeaderIsRegeneratedForAnOrdinaryPort) {
+    // The other half of the same distinction, so the LDD exemption cannot be
+    // mistaken for "the header is never written". A normal pad's slot 1 is the
+    // model's own metadata: 0x7 in bits 7-4 and the length in halves.
+    PadSystem pad;
+    ASSERT_EQ(pad.init(2), kErrorNone);
+    ASSERT_TRUE(pad.attach(0, 0x123));
+    pad.press_button(0, Digital2Button::Cross, true);
+
+    EXPECT_EQ(pad.read_data(0, 0), kLenChangeDefault);
+    const auto& out = pad.out_data(0);
+    EXPECT_EQ(out[0], 0u);
+    EXPECT_EQ(out[1], (0x7u << 4) | (kLenChangeDefault / 2));
+}
+
 TEST(PadLdd, ReadIsServedFromTheInsertedData) {
     PadSystem pad;
     ASSERT_EQ(pad.init(2), kErrorNone);
