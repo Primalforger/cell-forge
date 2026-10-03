@@ -11,6 +11,10 @@ class MemorySpace;
 
 namespace cellforge::ppu {
 
+// Intercept table for guest addresses that stand for a host module export.
+// Owned by whoever built the device registry; see far_jump.h.
+class FarJumpTable;
+
 // Condition Register (CR) field number for integer compares written by the
 // "record" variants of fixed-point instructions.
 
@@ -58,6 +62,28 @@ struct PpuState
 	bool illegal = false;
 	bool trap = false; // tdi/twi/td/tw fired
 	u64 illegal_pc = 0;
+
+	// ---- Host-side attachment -----------------------------------------------
+	//
+	// These two live at the *end* of the struct deliberately. The JIT hardcodes
+	// byte offsets into the register spill image (`jit_off` in jit/jit.h), and
+	// `PpuJit.StateOffsetsAreExact` pins them, so nothing may be inserted ahead of
+	// `nia`. Both are set by the driver rather than executed, and neither is part
+	// of the architectural state.
+
+	// Guest addresses that stand for a host module export. Null means the PPU has
+	// no device layer attached, which is the case for every test that is not about
+	// dispatch; `ppu_step` then only ever sees ordinary code.
+	//
+	// Borrowed, like `mem`: the table belongs to the machine, outlives the thread,
+	// and is not reset by `clear()`.
+	FarJumpTable* far_jumps = nullptr;
+
+	// Monotonic milliseconds for `CallContext`, forwarded to export handlers.
+	// Supplied by the driver for the same reason `CallContext` takes it as a
+	// parameter: an export whose behaviour depends on the clock must stay
+	// testable.
+	std::uint64_t now_ms = 0;
 
 	// ---- Condition Register helpers ----------------------------------------
 

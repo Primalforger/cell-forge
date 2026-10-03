@@ -94,6 +94,10 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 	{
 		memory::MemorySpace mem;
 		ppu::PpuState state{mem};
+		// Attach before loading, so a call into an export stub is intercepted from
+		// the first instruction onwards rather than only once the entry point has
+		// been reached.
+		devs.attach_to(state);
 		const ppu::PpuLoadResult load = ppu::ppu_load_elf(state, elf, size);
 		if (!load.ok)
 		{

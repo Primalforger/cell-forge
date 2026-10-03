@@ -12,7 +12,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 1099 tests)
+- Unit testing (GoogleTest, 1121 tests)
 - Basic CLI executable
 
 Implemented so far:
@@ -80,9 +80,11 @@ unchanged, so the audit is a reason to trust those and not a reason to distrust
 everything.
 
 Not yet started: audio and networking (the latter because RPCS3 gives nothing to
-check it against), plus the dispatch side of input — see "Other subsystems"
-below. Track B (execution adapters, workload profiler, CUDA) is also
-outstanding.
+check it against). The dispatch side of input is done end to end — the registry,
+the `cellPad` registration, and the PPU far jump that carries a guest `bl` into
+them — and a controller's state now reaches a handler through a real guest call.
+What is still missing is the frame loop that calls `InputSystem::poll()`. Track B
+(execution adapters, workload profiler, CUDA) is also outstanding.
 
 ## Deferred work
 
@@ -138,8 +140,11 @@ silently rather than loudly.
   store has to be intercepted in the interpreter *and* the JIT. This is the
   least test-covered code in the repo, which is why the register semantics above
   were pinned down with tests first.
-- **Emulator device registry — not started.** `boot_elf` has no place to hang
-  a device; wiring control registers means restructuring `src/emulator`.
+- **Emulator device registry — done, see "Other subsystems".** `boot_elf` takes an
+  optional `EmulatedDevices`, so the registry has somewhere to live and
+  `cellPad` is registered against it, and a PPU far jump now carries a guest
+  `bl` into it. What remains for control registers is the MMIO dispatch above,
+  not a place to hang devices.
 - **Renderer / `DrawCall` consumer — not started.** `DrawCall` is produced
   and tested but nothing consumes it yet.
 - **Index buffer base addressing — corrected.** RPCS3's `get_raw_index_array`
@@ -403,11 +408,14 @@ silently rather than loudly.
   emulator is still a headless ELF runner with no frame loop, and inventing one to
   hang this off seemed worse than leaving the layer complete and unwired.
 
-  Still open, and the actual blocker: how a guest call would reach any of this.
+    Still open: a frame loop to drive `InputSystem::poll()`, and the JIT's
+  handling of a branch traced into an export stub. The three input layers, the
+  registry and the far jump are done.
 - **The module registry and the host-library interception layer are `src/device`.**
   `ppu_module_manager` in RPCS3 is a per-module table keyed by function id, and a
-  game reaches `libpad.sprx` by having the PPU call into it. Reproducing the
-  table is the tractable half of that blocker; reproducing the call is not, yet.
+  game reaches `libpad.sprx` by having the PPU call into it. Both halves are now
+  reproduced — the table in `src/device`, and the call itself in
+  `src/ppu/far_jump.cpp`.
 
   **Done: `src/device/fnid`, `device_registry` and `guest_memory` (26 tests), plus
   `src/pad/pad_device.cpp` (25 more).** The registry mirrors
@@ -463,15 +471,104 @@ silently rather than loudly.
   that honours `len` silently dropped them. `GetDataExtraReadsOnceAndClearsTheTwoTrailingSlots`
   seeds both slots with junk and reads them back.
 
-  **Not done, and deliberately not guessed: the outer `_sceErmodStart` call.**
-  `DeviceRegistry::call` takes already-decoded `CallArgs`, so something upstream
-  still has to marshal a guest `CellFunctionList` into those slots. That code
-  lives in `Emu/FS/sys_ermod.h` and `Emu/Cell/Module.cpp`, neither of which is
-  present in the local checkout — and the argument layout, which register holds
-  the return value, and what happens on a module with no such export are all
-  things that would have to be invented. Writing a plausible-looking guess here
-  fails silently rather than loudly, so the registry stops at the boundary the
-  reference can actually be checked against.
+  **Referenceable, and then implemented. An earlier note here said the
+  guest-side call was not referenceable, and that was wrong** — I had assumed
+  the marshalling lived in `_sceErmodStart`, whose implementation is in
+  `Emu/FS/sys_ermod.h` and `Emu/Cell/Module.cpp`, neither of which is in the
+  local checkout. It does not.
+  A guest export call is intercepted *inside the PPU*, by a far jump, and all of
+  that is in files we do have:
+
+  - `ppu_far_jumps_t::all_info_t::get_target` (`PPUThread.cpp:889-935`) is the
+    whole contract: a far jump is registered at a guest `entry` and carries
+    `{target, link, with_toc, module_name}`. For an export, `target` is the
+    **FNID** rather than an address (`PPUThread.cpp:1099`, "Exported functions
+    are using target as FNID, must not be changed"), and `module_name` being
+    non-empty forces `with_toc = true` and `link = true` (`:1137-1147`).
+  - `ppu_get_exported_func_addr(fnid, module_name)` is one line
+    (`PPUModule.cpp:699-702`): a lookup of `(module_name, fnid)` in
+    `ppu_linkage_info`. That is the bridge to the module registry, and it is a
+    table lookup — which is what `DeviceRegistry` already is.
+  - `flink.export_addr = target - 4` (`PPUModule.cpp:897`) is why the recorded
+    address is four *below* the stub: the guest's `bl` lands on the stub and the
+    arithmetic has to come back out one instruction later. On return,
+    `ppu_return_from_far_jump` sets `cia = saved.cia + 4` and restores LR and R2
+    from a per-thread stack (`PPUThread.cpp:859-874`).
+  - the OPD (`ppu_func_opd_t`) read at the resolved address supplies `rtoc` into
+    R2, which is why LR and R2 are saved rather than just clobbered
+    (`PPUThread.cpp:909-926`).
+
+  So the missing piece is narrower than it looked: gather r3-r10, call the
+  registry, put the result in r3, restore LR/R2, advance cia by 4. That is a
+  real slice and it is now the next one.
+
+  **Done since: `src/ppu/far_jump.{h,cpp}` (22 tests), wired into `ppu_step`.**
+  A guest export call now runs end to end. The table is consulted at the top of
+  `ppu_step` instead of by installing a decoder entry at each stub
+  (`ppu_register_function_at`, `PPUThread.cpp:1154`), which is the same
+  interception without the function-registration machinery and leaves the JIT
+  untouched. Two consequences of doing it here rather than there:
+
+  - the check runs **before the fetch**, so a stub the loader never wrote is still
+    callable. That is not a convenience — a stub address is not ordinary guest
+    memory, so a valid export call would otherwise fault as a bad fetch.
+  - it only covers the interpreter. `ppu_run_jit` reaches the same code through
+    its `ppu_step` fallback, but a branch that the JIT traces *into* a stub is not
+    intercepted, because the trace follows the branch itself. That is the next
+    thing to check, not something this slice claims.
+
+  What the table does and does not keep is worth stating, because the omissions
+  look like oversights:
+
+  - the reference record is `{target, link, with_toc, module_name}`, and only
+    `{target, module_name}` survives here. `with_toc` and `link` are *forced* true
+    for any far jump naming a module (`:1137-1147`), so they cannot vary; the
+    function-descriptor path then turns `link` back off (`:913`) and installs a
+    return trampoline instead, so LR is never written for an export. What is left
+    is the part a guest can observe.
+  - **LR and R2 are left untouched**, which is the one place this needed a
+    judgement call. The reference genuinely writes both — `gpr[2]` to `opd.rtoc`,
+    `lr` to a trampoline address (`:915-926`) — and then restores them in
+    `ppu_return_from_far_jump`. With no host stub the `rtoc` read is zero, so the
+    round trip is the identity and the faithful *net* effect is that a call is
+    transparent to both. This is flagged in the header as the spot to revisit if a
+    real LLE stub with a TOC is ever added.
+  - `flink.export_addr = target - 4` (`PPUModule.cpp:897`) is **not** modelled. It
+    is host-side bookkeeping that locates the function descriptor preceding a
+    JIT-compiled stub; there is no guest address four below anything here.
+    Reproducing it would be trivia with no observable effect, which is worse than
+    omitting it.
+  - a far jump with an *empty* module name is a different feature — a jump to
+    patched guest code, not a host export — and is not modelled. It therefore
+    *misses* rather than dispatching somewhere, which
+    `FarJump.AnEmptyModuleNameDoesNotResolve` pins.
+
+  Two of the design constraints were forced by existing code rather than chosen.
+  `PpuJit.StateOffsetsAreExact` caught the new `PpuState` fields immediately: the
+  JIT hardcodes byte offsets into the register spill image (`jit_off` in
+  `jit/jit.h`, `gpr` at 8 because only the `MemorySpace&` precedes it), so the two
+  host-side fields live at the *end* of the struct, past `nia`, and nothing is
+  inserted ahead of the register block. And `FarJumpTable` holds its
+  `DeviceRegistry` by reference fixed at construction rather than taking it per
+  call, which makes a mismatched table/registry pair unrepresentable — at the cost
+  of `EmulatedDevices` having to be non-copyable and non-movable, since a move
+  would leave the table pointing at the old object.
+
+  The dispatch is mutation-checked: 15 mutations, none surviving. Dropping the
+  `entry + 4`, writing the result anywhere but r3, shifting the argument window by
+  one register, truncating it to four slots, turning the half-open `remove` range
+  into a closed one, dropping the 64-bit end computation, reporting an unresolved
+  export as dispatched, and nulling the `MemorySpace` were each caught. So were all
+  three interpreter-side mutations: skipping the call, mis-reporting a consumed
+  step, and losing the fault address.
+
+  Writing the tests was itself worth recording, because the failures were all
+  *test* bugs that looked like implementation bugs. Seven tests built a table,
+  forgot `add_export`, and read a null dispatch as a dispatch failure; the next
+  five built the table correctly but forgot `s.nia = kStub`, which `call` resolves
+  the entry from. Both classes are now unrepresentable — `call` reads the address
+  out of the thread, so the fixture owns the registry, the table, *and* a thread
+  already parked on the stub.
 - **Audio** — not started.
 - **SPU thread-group and DMA lifecycle** — MFC/DMA and the local store exist;
   the scheduling/lifecycle half is largely unverified.

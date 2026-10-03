@@ -1,4 +1,5 @@
-﻿#include "interpreter.h"
+#include "interpreter.h"
+#include "far_jump.h"
 #include "memory_space.h"
 
 #include <bit>
@@ -75,7 +76,7 @@ struct frsqrte_lut_t
 			const u64 expv = (i >> 3) & 0x7ff;
 			const u64 exp = 0x3fe0'0000 - (((expv + 0x1c01) >> 1) << (52 - 32));
 
-			if (expv == 0) // Â±INF on zero/denormal
+			if (expv == 0) // ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â±INF on zero/denormal
 			{
 				data[i] = static_cast<u32>(0x7ff0'0000 | (sign << 31));
 			}
@@ -2863,6 +2864,37 @@ bool ppu_step(PpuState& state)
 	{
 		return false;
 	}
+
+	// A branch to a module export must land on the handler rather than on the
+	// four bytes the stub occupies, so the far jump is resolved before the fetch.
+	// RPCS3 gets this by registering a decoder entry at the stub address
+	// (`ppu_register_function_at`, PPUThread.cpp:1154) and firing
+	// `ppu_far_jump` from it; consulting the table here is the same interception
+	// without the function-registration machinery.
+	//
+	// Note the stub address is usually *not* backed by RAM -- the loader may
+	// never write it -- so this also has to come before the `mem.valid` fetch
+	// check below, or a perfectly valid export call would fault as a bad fetch.
+	if (state.far_jumps != nullptr)
+	{
+		const ExportCallResult dispatched = state.far_jumps->call(state, state.now_ms);
+		if (dispatched == ExportCallResult::dispatched)
+		{
+			// `call` already positioned `nia` past the stub. Returning true
+			// reports a consumed step, and skipping the fall-through advance is
+			// what keeps the two from double-counting.
+			return true;
+		}
+		if (dispatched == ExportCallResult::unresolved_export)
+		{
+			state.illegal = true;
+			state.illegal_pc = static_cast<u32>(state.nia);
+			state.halted = true;
+			return false;
+		}
+		// not_a_far_jump: ordinary guest code, fall through to the fetch.
+	}
+
 	if (state.nia & 3)
 	{
 		state.illegal = true;
