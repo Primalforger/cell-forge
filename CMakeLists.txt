@@ -22,6 +22,7 @@ find_package(fmt REQUIRED CONFIG)
 
 add_subdirectory(src/emulator)
 add_subdirectory(src/memory)
+add_subdirectory(src/device)
 add_subdirectory(src/spu)
 add_subdirectory(src/ppu)
 add_subdirectory(src/kernel)

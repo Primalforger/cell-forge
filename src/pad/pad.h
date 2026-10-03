@@ -342,8 +342,11 @@ public:
     // reads are served from inserted data instead of the live buffer.
     u32 ldd_register_controller();
     u32 ldd_data_insert(s32 handle, const std::array<u16, kPadMaxCodes>& data);
-    // Unlike its siblings, a handle that is not an LDD pad is fatal here.
+    // A non-LDD handle is FATAL here, not NO_DEVICE -- an upstream inconsistency
+    // its own author flagged (cellPad.cpp:1258-1259). Reproduced deliberately.
     u32 ldd_get_port_no(s32 handle) const;
+    // Unregister answers NO_DEVICE for the same case (cellPad.cpp:1282-1283),
+    // so these two siblings genuinely differ.
     u32 ldd_unregister_controller(s32 handle);
 
     // The shared prologue every port-addressed entry point validates against,

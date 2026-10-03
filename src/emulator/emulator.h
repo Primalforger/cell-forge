@@ -7,6 +7,8 @@
 
 namespace cellforge {
 
+class EmulatedDevices;
+
 // Version string of the CellForge emulator core.
 std::string_view version();
 
@@ -39,6 +41,11 @@ struct BootResult
 	// CPU-specific termination detail (PPU: r11 syscall id; SPU: stop signal).
 	std::uint64_t cpu_signal = 0;
 
+	// Guest-visible modules the boot exposes, so a caller can tell an
+	// emulator with no devices from one whose registry was never built.
+	// See src/emulator/devices.h.
+	std::uint64_t device_modules = 0;
+
 	std::string error;
 };
 
@@ -47,6 +54,13 @@ struct BootResult
 // the program counter / NIA to the entry point, and run until the CPU stops,
 // faults, or `max_steps` instructions execute. Returns false in `ok` with
 // `error` set when the image cannot be loaded at all.
-BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max_steps = 1ull << 22);
+//
+// `devices` is optional. When supplied it is used as-is, so a caller can reach
+// the module registry and the pad model after the boot; when null a local
+// instance is created and discarded. Either way the registry is populated, so
+// the guest-call entry point has somewhere to dispatch to (see
+// src/emulator/devices.h for why that entry point is not wired yet).
+BootResult boot_elf(const std::uint8_t* elf, std::size_t size,
+                    std::uint64_t max_steps = 1ull << 22, EmulatedDevices* devices = nullptr);
 
 } // namespace cellforge

@@ -166,6 +166,12 @@ void PadSystem::notify_state_change(u32 port, u32 status) {
     // clamped range is dropped, and a status that does not move the CONNECTED
     // bit is ignored outright -- so re-reporting the same connection never
     // raises ASSIGN_CHANGES.
+    //
+    // Both checks are currently shadowed: attach/detach are the only callers and
+    // both already guard (attach returns false for a redundant CONNECTED,
+    // detach always flips the bit). The duplicate is kept because it is the
+    // upstream shape, and a future NotifyStateChange caller would otherwise
+    // silently re-arm the sticky bit.
     if (port >= max_connect_clamped()) {
         return;
     }
@@ -703,8 +709,11 @@ u32 PadSystem::ldd_unregister_controller(s32 handle) {
     if (handle < 0 || static_cast<u32>(handle) >= kCellMaxPads) {
         return kErrorInvalidParameter;
     }
+    // cellPad.cpp:1282-1283 checks the LDD flag separately from the range and
+    // answers NO_DEVICE. The range check above is against the whole pad table,
+    // so a valid port that simply is not an LDD controller lands here.
     if (!ports_[handle].ldd) {
-        return kErrorFatal;
+        return kErrorNoDevice;
     }
     ports_[handle].ldd = false;
     detach(static_cast<u32>(handle));

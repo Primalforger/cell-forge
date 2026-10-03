@@ -1,5 +1,7 @@
 #include "emulator.h"
 
+#include "devices.h"
+
 #include <spdlog/sinks/basic_file_sink.h>
 #include <spdlog/sinks/msvc_sink.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
@@ -69,13 +71,21 @@ BootResult probe_first(const std::uint8_t* elf, std::size_t size)
 
 } // namespace
 
-BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max_steps)
+BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max_steps,
+                    EmulatedDevices* devices)
 {
 	BootResult r = probe_first(elf, size);
 	if (!r.error.empty())
 	{
 		return r;
 	}
+
+	// The registry is populated even for a run that never calls a module, so
+	// that a caller holding this instance sees the same set of modules
+	// regardless of how far the image got.
+	EmulatedDevices local_devices;
+	EmulatedDevices& devs = devices != nullptr ? *devices : local_devices;
+	r.device_modules = devs.module_count();
 
 	const bool is_ppu = (r.machine == el_em_ppc64) && (elf[4] == el_elf_class64);
 	const bool is_spu = (r.machine == el_em_spu) && (elf[4] != el_elf_class64);

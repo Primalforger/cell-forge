@@ -12,7 +12,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 1048 tests)
+- Unit testing (GoogleTest, 1099 tests)
 - Basic CLI executable
 
 Implemented so far:
@@ -300,10 +300,17 @@ silently rather than loudly.
     resting values through its seeded input list rather than through
     `clear_pad_buffer`, because `CellPadData data{}` is zero-initialized and
     `cellPadInit` never plants them;
-  - the LDD path, including that `cellPadLddGetPortNo` answers FATAL where its
-    siblings answer NO_DEVICE, and that its reads report on every call because
-    they return before the change detection. The audit of it turned up a real
-    bug: an LDD read memcpies all `len` slots out of the inserted buffer and
+  - the LDD path, including that `cellPadLddGetPortNo` answers **FATAL** where
+    `cellPadLddUnregisterController` answers **NO_DEVICE** for the identical
+    situation (an in-range port that is not an LDD controller) — an
+    inconsistency upstream flagged itself as "might be incorrect"
+    (cellPad.cpp:1258-1259 against :1282-1283), reproduced deliberately rather
+    than smoothed over. This model had it wrong: unregister answered FATAL,
+    which is `GetPortNo`'s answer, not its own. That was found by mutation
+    rather than by re-reading, which is the point of running it. LDD reads also
+    report on every call because they return before the change detection. The
+    audit turned up a second real bug: an LDD read memcpies all `len` slots out
+    of the inserted buffer and
     returns *before* the block that writes 0x0 into slot 0 and `0x7<<4|len/2`
     into slot 1 (cellPad.cpp:385 against :570-574), so those two slots belong to
     the guest-side library that inserted the data and must not be regenerated
@@ -397,6 +404,74 @@ silently rather than loudly.
   hang this off seemed worse than leaving the layer complete and unwired.
 
   Still open, and the actual blocker: how a guest call would reach any of this.
+- **The module registry and the host-library interception layer are `src/device`.**
+  `ppu_module_manager` in RPCS3 is a per-module table keyed by function id, and a
+  game reaches `libpad.sprx` by having the PPU call into it. Reproducing the
+  table is the tractable half of that blocker; reproducing the call is not, yet.
+
+  **Done: `src/device/fnid`, `device_registry` and `guest_memory` (26 tests), plus
+  `src/pad/pad_device.cpp` (25 more).** The registry mirrors
+  `ppu_module_manager` rather than inventing a shape:
+
+  - a **module owns its exports**, and the registry owns the modules. This is
+    not a style preference. The first implementation registered a pointer to a
+    function-local `Module`, so the registry kept a reference to a destroyed
+    stack frame; it showed up as 22 failures that were all access violations
+    rather than wrong answers, which is the least diagnosable failure mode
+    available. `register_module(std::unique_ptr<Module>)` makes it
+    unrepresentable, and `Registry.OwnsItsModulesRatherThanBorrowing` builds a
+    module in a scope that has already exited and then resolves it.
+  - **first registration of a name wins**, because the reference registers with
+    `map::emplace` (PPUModule.cpp:113): a second module of the same name is
+    discarded whole, exports included, rather than merging.
+  - a duplicate FNID **inside** a module is refused, matching
+    `access_static_function` throwing (PPUModule.cpp:118). The reference throws
+    where this returns `false` — registration failure is a link-time condition
+    here, so there is no caller to catch it, but the *state* is the same: the
+    colliding export is dropped and the original survives.
+  - **FNID is SHA-1**, not a checksum: `name` plus a fixed 16-byte suffix, first
+    four digest bytes little-endian. Implemented from scratch so the vectors can
+    be checked against something other than the implementation, and pinned
+    against six reference ids plus names either side of the 64-byte SHA-1 block
+    boundary. Both endianness of the read and the presence of the suffix are
+    mutation-checked, as is SHA-1's 56-mod-64 padding rule — dropping it breaks
+    37 tests.
+  - exports dispatch by FNID but are also reachable **by name**, because the name
+    is the only handle a developer has on a symbol; `REG_FNID` exists so a symbol
+    can be exported under a name that is not its C++ name, and both lookup paths
+    follow the id rather than re-hashing the display name.
+  - a call takes a `CallContext` carrying an **optional** `MemorySpace` and a
+    deterministic clock. Optional because a scalar-only export has to work with
+    nothing configured, and the clock because the sensor resend window needs one
+    and the real thing comes from a thread. An export registered with no handler
+    is listed but not dispatchable, so an unimplemented entry point looks like
+    "no such export" rather than throwing out of the bridge.
+
+  `src/pad/pad_device.cpp` sits on top of that and registers 19 of `cellPad`'s
+  entry points, marshalling guest pointers to and from XDR big-endian through
+  `guest_memory.h`. Three are deliberately not registered —
+  `cellPadPeriphGetInfo`, `cellPadPeriphGetData` and `cellPadFilterIIRInit` —
+  because the reference implements the first two as `todo` stubs with no
+  behaviour to copy. `cellPadInit`'s `ppu_thread&` argument is dropped: it is
+  not guest state, and keeping it would shift `max_connect` into r4 and make
+  every title see INVALID_PARAMETER.
+
+  One marshalling bug was caught here by mutation rather than by reading.
+  `cellPadGetDataExtra` clears `button[24]` and `button[25]` *outside* the
+  `len > NO_CHANGE` guard that covers the rest of the buffer (cellPad.cpp:722-723),
+  because a BD remote has no sensor slots; writing the buffer through a helper
+  that honours `len` silently dropped them. `GetDataExtraReadsOnceAndClearsTheTwoTrailingSlots`
+  seeds both slots with junk and reads them back.
+
+  **Not done, and deliberately not guessed: the outer `_sceErmodStart` call.**
+  `DeviceRegistry::call` takes already-decoded `CallArgs`, so something upstream
+  still has to marshal a guest `CellFunctionList` into those slots. That code
+  lives in `Emu/FS/sys_ermod.h` and `Emu/Cell/Module.cpp`, neither of which is
+  present in the local checkout — and the argument layout, which register holds
+  the return value, and what happens on a module with no such export are all
+  things that would have to be invented. Writing a plausible-looking guess here
+  fails silently rather than loudly, so the registry stops at the boundary the
+  reference can actually be checked against.
 - **Audio** — not started.
 - **SPU thread-group and DMA lifecycle** — MFC/DMA and the local store exist;
   the scheduling/lifecycle half is largely unverified.

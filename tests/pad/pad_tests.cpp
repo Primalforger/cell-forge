@@ -930,7 +930,14 @@ TEST(PadLdd, UnregisterLeavesThePortDisconnected) {
     const u32 handle = pad.ldd_register_controller();
     ASSERT_EQ(pad.ldd_unregister_controller(static_cast<s32>(handle)), kErrorNone);
     EXPECT_EQ(pad.check_port(handle), kErrorNoDevice);
-    EXPECT_EQ(pad.ldd_unregister_controller(static_cast<s32>(handle)), kErrorFatal);
+
+    // A second unregister sees a valid port that is no longer an LDD controller.
+    // cellPadLddUnregisterController answers NO_DEVICE there (cellPad.cpp:1282-1283),
+    // while cellPadLddGetPortNo answers FATAL for the identical situation
+    // (cellPad.cpp:1258-1259). That upstream inconsistency is reproduced, not
+    // smoothed over.
+    EXPECT_EQ(pad.ldd_unregister_controller(static_cast<s32>(handle)), kErrorNoDevice);
+    EXPECT_EQ(pad.ldd_get_port_no(static_cast<s32>(handle)), kErrorFatal);
 }
 
 TEST(PadLdd, UninitializedBeatsTheLddChecks) {
