@@ -12,7 +12,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 1121 tests)
+- Unit testing (GoogleTest, 1149 tests)
 - Basic CLI executable
 
 Implemented so far:
@@ -79,6 +79,28 @@ packet protocol and the transform-rate rules all survived that re-reading
 unchanged, so the audit is a reason to trust those and not a reason to distrust
 everything.
 
+The MMIO slice produced two more instances of the same shape, both worth keeping
+because both produced *plausible* results rather than obvious nonsense:
+
+- Every `MmioInterp` test in the first draft addressed EA 0. In `lwz rD, d(rA)`,
+  `rA == 0` does not mean "address by r0", it means no base register at all — and
+  `run_inst` stages the instruction word at EA 0, so the tests read their own
+  instruction back as data and compared it against the expected register value.
+  Four of them failed on a value that *looked* like a plausible load result. They
+  now go through a named `kBaseReg`.
+- `Mmio.AnAccessStraddlingTheLocalStoreBoundary*` asserted that an access at
+  `LS_SIZE - 3`, which spans the local store and the register half, is served as
+  a local-store access. It is not: upstream the test is
+  `offset + 3 < SPU_LS_SIZE`, which asks whether the *whole* access fits, so that
+  address is a register access. The reasoning about which side of the comparison
+  the start address falls on was simply wrong, and it was wrong in the direction
+  that makes the implementation look more forgiving than the reference.
+
+The second one survived a full green run and was caught only because a mutation
+campaign ran afterwards. That is the argument for mutating new code rather than
+trusting a passing suite: a `<=` in place of a `<` changes exactly one address in
+the whole 512 MiB window, and no test happened to look at it until one did.
+
 Not yet started: audio and networking (the latter because RPCS3 gives nothing to
 check it against). The dispatch side of input is done end to end — the registry,
 the `cellPad` registration, and the PPU far jump that carries a guest `bl` into
@@ -132,14 +154,78 @@ silently rather than loudly.
   is the *supplier* — wiring the callback to `MemorySpace` is the same
   `src/memory/memory_space.h` work described below, and it is the prerequisite
   for the renderer rather than a blocker on register semantics.
-- **MMIO dispatch in `MemorySpace` — not started.** `src/memory/memory_space.h`
-  is a flat 256 MiB image and explicitly defers `vm`-style MMIO. A guest store
-  to a control register still needs a dispatch layer here.
-- **PPU store path and JIT integration — high risk, deferred.** The x64 JIT
-  emits guest stores directly (`src/ppu/jit/emitter.h`), so a control-register
-  store has to be intercepted in the interpreter *and* the JIT. This is the
-  least test-covered code in the repo, which is why the register semantics above
-  were pinned down with tests first.
+- **MMIO dispatch in `MemorySpace` — done (dispatch layer; no device yet).**
+  `MemorySpace` now decodes the RawSPU window and dispatches 32-bit accesses to a
+  per-slot device. The decode rules turned out to be small and fully referenceable:
+  - the window is `RAW_SPU_BASE_ADDR = 0xE0000000` with `RAW_SPU_OFFSET =
+    0x100000` per thread slot (`SPUThread.h:174-175`), and
+    `ppu_read_mmio_aware_u32` (`PPUThread.cpp:568-594`) special-cases nothing
+    else — an address below the base is an ordinary read, full stop;
+  - inside a slot, `(ea - base) % RAW_SPU_OFFSET + 3 < SPU_LS_SIZE (0x40000)`
+    selects the local store, and that branch is **deliberately empty** upstream:
+    RawSPU's LS really is guest memory, so it falls through to the plain access.
+    Reproducing an empty branch is only correct if you know that, and the note
+    here previously implied the whole window was register-mapped;
+  - everything else in the slot goes to the thread's `read_reg`/`write_reg`, and
+    an offset the thread does not implement throws rather than reading RAM.
+
+  What landed:
+  - `MmioDevice` (`read_reg`/`write_reg` taking the *effective address*, matching
+    the reference signature) and `MemorySpace::attach_mmio`/`mmio_device_for`/
+    `classify`/`read_u32`/`write_u32`.
+  - `ld_be`/`st_be` route their **32-bit instantiation** through it. They are the
+    single choke point for every big-endian load and store in the interpreter, so
+    that one change covers `lwz`/`lwzu`/`stw`/`stwu`/`stwx`/`stwux` and their
+    indexed forms at once.
+
+  Three decisions worth recording, all of which are divergence-shaped:
+
+  - **Only 32-bit accesses consult the window.** `__read_maybe_mmio32` and
+    `__write_maybe_mmio32` (`PPUThread.cpp:4931-4932`) are the *only* MMIO-aware
+    accessors in the reference, so a byte load or an `ldq` from a control register
+    is a plain RAM access upstream and is one here too. Widening this would be an
+    easy and wrong improvement: poking a status bit with a byte store is exactly
+    the kind of thing firmware does, so the narrow rule is load-bearing.
+  - **The local store is reported, not served.** The window sits above our RAM, so
+    the LS fall-through lands out of range. It gets its own `AccessResult`
+    (`unmapped_local_store`) rather than sharing a code with a bad register
+    offset, because "missing mapping" and "decode bug" are different problems.
+    When the LS mapping lands, `MmioInterp.AStoreToTheUnmappedLocalStoreHaltsTheThread`
+    is the test that has to change — to a passing store, not to a deletion.
+  - **Failure is an enum, not a bool.** `AccessResult` separates `no_device` from
+    `unknown_register` from `unmapped_local_store`, because the failure mode this
+    layer exists to prevent is a control register that silently reads as zero, and
+    that is undebuggable if every miss looks the same. On any failure the output
+    word is left untouched, so a caller that ignores the result gets a stale value
+    rather than a plausible zero. The interpreter maps all of these onto its
+    existing `illegal`/`halted` path rather than adding a reason code to
+    `PpuState`: every field after `nia` is part of the JIT spill-image layout, and
+    a diagnostic is not worth that. `AccessResult` is asserted on directly in the
+    memory tests instead.
+
+  Two things it deliberately does *not* do. `vm::check_addr(..., page_executable)`
+  is not reproduced, because `MemorySpace` has no protection model at all (see the
+  far-jump note below for the one place that matters). And `kMmioSlots` is 8 while
+  the address space decodes 512 slots — an address in an unsupported slot is
+  `no_device`, because indexing the array with a slot number that came straight
+  out of a 32-bit address is an out-of-bounds read waiting to happen. Both of
+  those are load-bearing, not incidental: the mutation pass turns either one into
+  a crash.
+
+  Still missing is the device side — no `MmioDevice` is implemented, so nothing
+  is attached to a slot in production yet, and this is a dispatch layer with
+  nothing behind it until the SPU register file grows a `read_reg`/`write_reg`.
+  That is the next piece of this slice, not a separate one.
+- **PPU store path and JIT integration — deferred, but less urgent than it
+  looked.** The x64 JIT emits guest stores directly (`src/ppu/jit/emitter.h`),
+  so a control-register store has to be intercepted in the interpreter *and* the
+  JIT. The new fact is that **the JIT is not on the live execution path**:
+  `kernel.cpp:8333` runs `ppu::ppu_run`, the interpreter, and nothing in the
+  boot or kernel path calls `ppu_run_jit`. So MMIO can land on the interpreter
+  first, leaving the JIT honestly uncovered rather than half-covered, and the
+  "least test-covered code in the repo" risk applies only to that second step.
+  The register semantics are already pinned with tests, which is what makes the
+  split safe.
 - **Emulator device registry — done, see "Other subsystems".** `boot_elf` takes an
   optional `EmulatedDevices`, so the registry has somewhere to live and
   `cellPad` is registered against it, and a PPU far jump now carries a guest
@@ -566,12 +652,57 @@ silently rather than loudly.
   *test* bugs that looked like implementation bugs. Seven tests built a table,
   forgot `add_export`, and read a null dispatch as a dispatch failure; the next
   five built the table correctly but forgot `s.nia = kStub`, which `call` resolves
-  the entry from. Both classes are now unrepresentable — `call` reads the address
+  the entry from. Both classes are now unrepresentable - `call` reads the address
   out of the thread, so the fixture owns the registry, the table, *and* a thread
   already parked on the stub.
+
+  Two follow-ups from reading the reference harder while writing this, one of
+  which corrects a note above:
+
+  - **What is still missing is a PRX loader, and it is blocked.** A far jump has
+    to be *registered* by something, and in RPCS3 that is `ppu_load_imports`
+    (`PPUModule.cpp:971-1064`), which walks a module's import table and writes a
+    link address into each import slot. It reads `ppu_prx_module_info` for the
+    module name, the FNID array and the address-of-use array. **Neither that
+    struct nor the `lib_info` struct carrying `imports_start`/`imports_end` is in
+    this checkout** - both are referenced from `PPUModule.cpp` and defined
+    nowhere in the tree, which holds only 39 files under `Emu/Cell`. So the
+    import-table layout is exactly the situation `_sceErmodStart` was, and
+    guessing a binary layout that then gets written into guest memory is the
+    failure mode this README warns about twice already. Nothing in `src/` calls
+    `add_export` yet, and that is deliberate rather than forgotten: there is no
+    referenceable way to learn which address is which export.
+  - **One divergence is a real permissiveness, not a fidelity point.**
+    `ppu_form_branch_to_code` refuses to register unless
+    `vm::check_addr(entry, vm::page_executable)` (`PPUThread.cpp:1129-1133`), so
+    upstream a far jump always sits in executable memory. `MemorySpace` has no
+    protection model, so this table will accept an entry over *nothing* - which
+    is what makes the unwritten-stub case work, and which also means a table
+    populated from bad metadata fails later and further away than it would
+    upstream. Kept, because refusing would need a protection model we do not
+    have, but it should be read as a known looseness rather than a feature.
+  - for the record, the keying does match. `ppu_far_jump` resolves through
+    `vm::get_addr(this_op)` (`PPUThread.cpp:1084`) - the address of the
+    instruction being executed, which is the branch target and also the key
+    `add_value` used. An earlier note in this file claimed it indexed `cia - 4`;
+    it does not.
+
 - **Audio** — not started.
+- **PRX import resolution — blocked.** The one thing standing between the far
+  jump and a real guest reaching `cellPad`. See the note under the module
+  registry for which two struct layouts are missing and why guessing them is
+  worse than leaving the gap visible.
 - **SPU thread-group and DMA lifecycle** — MFC/DMA and the local store exist;
   the scheduling/lifecycle half is largely unverified.
+- **SPU `read_reg`/`write_reg` — the device side of the MMIO slice.** The
+  dispatch layer in `MemorySpace` is done and tested, but no `MmioDevice` is
+  implemented and nothing is attached to a slot in production, so the window
+  currently answers `no_device` for every register access. The reference decode
+  is `RawSPUThread::read_reg`/`write_reg`, which switches on the offset within the
+  slot; the register set itself is the work.
+- **RawSPU local store mapping** — the window's LS half classifies as
+  `unmapped_local_store` rather than being served, because it sits above our
+  256 MiB of RAM. See the MMIO note above.
 - **Memory Level 2** — not started.
 - **Track B** — execution adapters, workload profiler, CUDA.
 

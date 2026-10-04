@@ -13,16 +13,87 @@ using u16 = std::uint16_t;
 using u32 = std::uint32_t;
 using u64 = std::uint64_t;
 
+// ---------------------------------------------------------------------------
+// MMIO
+// ---------------------------------------------------------------------------
+//
+// The only MMIO the reference implements is the RawSPU window. From
+// `ppu_read_mmio_aware_u32` / `ppu_write_mmio_aware_u32`
+// (`Emu/Cell/PPUThread.cpp:568-622`), which are the *only* MMIO-aware accessors
+// in the tree -- the LLVM backend emits them under the names
+// `__read_maybe_mmio32` / `__write_maybe_mmio32` (`PPUThread.cpp:4931-4932`) --
+// the rules are:
+//
+//   ea < kRawSpuBase            ->  ordinary memory. Nothing else is special.
+//   ea in [base, base + 0x40000) ->  the local store, and that case is
+//                                    *deliberately* an empty branch upstream: a
+//                                    RawSPU's LS really is guest memory, so it
+//                                    falls through to the plain access.
+//   otherwise                   ->  the slot's read_reg/write_reg. An offset
+//                                    the thread does not implement throws
+//                                    rather than reading RAM.
+//
+// Two consequences worth stating, because both are easy to get wrong:
+//
+//  - **Only 32-bit accesses are MMIO-aware.** There is no u8/u16/u64 variant in
+//    the reference, so a byte load from a control register is an ordinary RAM
+//    read there and is one here too. Widening this to every width would be a
+//    divergence, and a plausible one, since a byte access to a real register
+//    usually *is* how firmware pokes a status bit.
+//  - **The window is above our RAM.** Main RAM ends at 0x10000000 and this
+//    starts at 0xE0000000, so the local-store case falls through to an access
+//    that is out of range for us. That is reported as `unmapped_local_store`
+//    rather than as a bad register offset, because the two mean different things
+//    to whoever has to fix it: one is a missing mapping, the other is a decode
+//    bug.
+
+inline constexpr u32 kRawSpuBase = 0xE0000000u;   // SPUThread.h:174
+inline constexpr u32 kRawSpuOffset = 0x00100000u; // SPUThread.h:175, per thread slot
+inline constexpr u32 kSpuLsSize = 0x00040000u;     // SPUThread.h:139
+
+// How a 32-bit access was resolved.
+//
+// The failure cases are enumerated rather than collapsed into a bool because the
+// interesting bug in this layer is a control register that silently reads as
+// zero, and "the device does not implement this offset" needs to be
+// distinguishable from "nothing is attached to this slot" if that is ever going
+// to be debuggable.
+enum class AccessResult
+{
+	ok,                  // served from RAM or from a register
+	out_of_range,        // not RAM, and not MMIO-mapped either
+	unmapped_local_store, // the RawSPU local store, which we do not map into EA
+	no_device,           // an MMIO slot with nothing attached to it
+	unknown_register,    // attached, but it does not implement this offset
+};
+
+// A device occupying one MMIO slot.
+//
+// `read_reg`/`write_reg` take the *effective address*, not an offset into the
+// slot, matching the reference signature. A device is expected to decode the
+// address itself; that keeps a device able to span registers without the slot
+// having to know anything about its layout.
+class MmioDevice
+{
+public:
+	virtual ~MmioDevice() = default;
+
+	// Both return false for an address this device does not implement. That is
+	// reported as `unknown_register`, never as a RAM read.
+	virtual bool read_reg(u32 ea, u32& out) = 0;
+	virtual bool write_reg(u32 ea, u32 value) = 0;
+};
+
 // Simplified PS3 memory architecture for the reference emulator.
 //
-// The system has a single 32-bit effective-address (EA) space. For the
-// reference model only main RAM is reachable through it:
+// The system has a single 32-bit effective-address (EA) space:
 //
 //   [0x00000000, 0x10000000)  ->  256 MiB XDR main memory
+//   [0xE0000000, 0x100000000) ->  RawSPU MMIO, one 1 MiB slot per thread
 //
-// SPU local stores are NOT aliased into EA in this phase (`vm`-style MMIO and
-// shared-local-storage mappings are out of scope), so DMA targets must lie in
-// main memory.
+// Only 32-bit accesses consult the MMIO window; see the note above `kRawSpuBase`.
+// SPU local stores are still NOT aliased into EA (shared-local-storage mappings
+// are out of scope), so DMA targets must lie in main memory.
 //
 // Bounds are caller-checked via `valid()`/`ptr()`; out-of-range access returns
 // nullptr so the MFC layer can fault deterministically. The 256 MiB image is
@@ -114,11 +185,140 @@ public:
 		return rsv_ea;
 	}
 
+	// ---- MMIO ---------------------------------------------------------------
+	//
+	// The decode is a function of the address alone, so it is exposed separately
+	// from the accessors: it is worth testing on its own, and a caller building a
+	// view of the address space wants to ask "what is this address?" without
+	// performing a read.
+
+	// Number of slots we can hold devices for. The *address* decode supports 512
+	// (the window runs to the top of the 32-bit space), but a machine with more
+	// RawSPUs than this is not a configuration worth supporting yet, and an
+	// oversized fixed array in the hottest struct in the emulator is a worse
+	// trade than an explicit limit.
+	static constexpr u32 kMmioSlots = 8;
+
+	// Binds `device` to `slot`, replacing whatever was there. `slot` must be
+	// below `kMmioSlots`; anything else is ignored rather than clamped, because a
+	// clamped slot would silently answer for the wrong device.
+	//
+	// Borrowed, not owned: a device is typically a PPU-visible SPU that the
+	// machine owns, and tying its lifetime to the address space would be backwards.
+	void attach_mmio(u32 slot, MmioDevice* device) noexcept
+	{
+		if (slot < kMmioSlots)
+		{
+			mmio_[slot] = device;
+		}
+	}
+
+	MmioDevice* mmio(u32 slot) const noexcept
+	{
+		return slot < kMmioSlots ? mmio_[slot] : nullptr;
+	}
+
+	// Resolves an address to the device that owns it. Returns null for RAM, for
+	// an unmapped local store, and for a slot with nothing attached -- use
+	// `classify` when the difference matters.
+	//
+	// `slot_offset` receives the offset within the 1 MiB slot, which is what a
+	// device register index is derived from.
+	MmioDevice* mmio_device_for(u32 ea, u32& slot_offset) const noexcept
+	{
+		if (ea < kRawSpuBase)
+		{
+			return nullptr;
+		}
+		const u32 rel = ea - kRawSpuBase;
+		slot_offset = rel % kRawSpuOffset;
+		// The local store is not register-mapped; see the note at the top of this
+		// file. A 4-byte access at `slot_offset` ends at +3.
+		if (slot_offset + sizeof(u32) - 1 < kSpuLsSize)
+		{
+			return nullptr;
+		}
+		return mmio(rel / kRawSpuOffset);
+	}
+
+	// Full decode, distinguishing the cases `mmio_device_for` collapses.
+	AccessResult classify(u32 ea, u32 size = sizeof(u32)) const noexcept
+	{
+		if (ea < kRawSpuBase)
+		{
+			return valid(ea, size) ? AccessResult::ok : AccessResult::out_of_range;
+		}
+		const u32 rel = ea - kRawSpuBase;
+		const u32 slot_offset = rel % kRawSpuOffset;
+		if (slot_offset + size - 1 < kSpuLsSize)
+		{
+			return AccessResult::unmapped_local_store;
+		}
+		// The window runs to the top of the 32-bit space, which decodes 512 slots.
+		// Indexing `mmio_` with that directly would be out of bounds, so an
+		// address in an unsupported slot is `no_device` like any other empty one
+		// rather than undefined behaviour.
+		return mmio(rel / kRawSpuOffset) == nullptr ? AccessResult::no_device
+		                                            : AccessResult::ok;
+	}
+
+	// The MMIO-aware 32-bit accessors. These, and only these, correspond to the
+	// reference's `__read_maybe_mmio32` / `__write_maybe_mmio32`; narrower and
+	// wider accesses go straight to RAM, as they do upstream.
+	//
+	// `out` is left untouched on any failure, so a caller that ignores the result
+	// reads a stale value rather than a zero that looks like hardware.
+	AccessResult read_u32(u32 ea, u32& out) noexcept
+	{
+		u32 slot_offset = 0;
+		if (MmioDevice* const device = mmio_device_for(ea, slot_offset))
+		{
+			if (!device->read_reg(ea, out))
+			{
+				return AccessResult::unknown_register;
+			}
+			return AccessResult::ok;
+		}
+		const AccessResult where = classify(ea);
+		if (where != AccessResult::ok)
+		{
+			return where;
+		}
+		const u8* const p = cptr(ea);
+		out = (u32{p[0]} << 24) | (u32{p[1]} << 16) | (u32{p[2]} << 8) | u32{p[3]};
+		return AccessResult::ok;
+	}
+
+	AccessResult write_u32(u32 ea, u32 value) noexcept
+	{
+		u32 slot_offset = 0;
+		if (MmioDevice* const device = mmio_device_for(ea, slot_offset))
+		{
+			return device->write_reg(ea, value) ? AccessResult::ok
+			                                    : AccessResult::unknown_register;
+		}
+		const AccessResult where = classify(ea);
+		if (where != AccessResult::ok)
+		{
+			return where;
+		}
+		u8* const p = ptr(ea);
+		p[0] = static_cast<u8>(value >> 24);
+		p[1] = static_cast<u8>(value >> 16);
+		p[2] = static_cast<u8>(value >> 8);
+		p[3] = static_cast<u8>(value);
+		return AccessResult::ok;
+	}
+
 private:
 	std::unique_ptr<u8[]> ram_;
 	bool rsv_valid = false;
 	u32 rsv_ea = 0;
 	std::array<u8, 128> rsv_data{};
+
+	// Indexed by slot; a null entry means the slot is empty, which is what makes
+	// `no_device` distinguishable from `unknown_register`.
+	std::array<MmioDevice*, kMmioSlots> mmio_{};
 };
 
 } // namespace cellforge::memory

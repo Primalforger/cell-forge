@@ -18,6 +18,8 @@ add_executable(cellforge_tests
     ppu/ppu_loader_tests.cpp
     ppu/far_jump_tests.cpp
 
+    memory/mmio_tests.cpp
+
     kernel/kernel_tests.cpp
     kernel/kernel_thread_introspection_tests.cpp
     kernel/kernel_thread_tests.cpp

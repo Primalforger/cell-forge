@@ -139,24 +139,48 @@ inline u64 dup32(u32 x)
 template <typename T>
 bool ld_be(PpuState& s, u32 ea, T& out)
 {
-	if (!s.mem.valid(ea, sizeof(T)))
+	if constexpr (sizeof(T) == 4)
 	{
-		s.illegal = true;
-		s.illegal_pc = static_cast<u32>(s.nia);
-		s.halted = true;
-		return false;
+		// 32-bit loads are the only MMIO-aware width in the reference
+		// (`__read_maybe_mmio32`, PPUThread.cpp:4931). See memory_space.h.
+		//
+		// Faults reuse `illegal`/`halted` exactly as the plain out-of-range path
+		// below does: `PpuState` is not extended with a reason code, because every
+		// field after `nia` is part of the JIT spill-image layout and a diagnostic
+		// is not worth that. `AccessResult` carries the detail and is asserted on
+		// directly in the memory tests.
+		u32 v = 0;
+		if (s.mem.read_u32(ea, v) != memory::AccessResult::ok)
+		{
+			s.illegal = true;
+			s.illegal_pc = static_cast<u32>(s.nia);
+			s.halted = true;
+			return false;
+		}
+		out = v;
+		return true;
 	}
-	const u8* p = s.mem.cptr(ea);
-	u64 v = 0;
-	for (u32 i = 0; i < sizeof(T); i++)
+	else
 	{
-		v = (v << 8) | p[i];
+		if (!s.mem.valid(ea, sizeof(T)))
+		{
+			s.illegal = true;
+			s.illegal_pc = static_cast<u32>(s.nia);
+			s.halted = true;
+			return false;
+		}
+		const u8* p = s.mem.cptr(ea);
+		u64 v = 0;
+		for (u32 i = 0; i < sizeof(T); i++)
+		{
+			v = (v << 8) | p[i];
+		}
+		if constexpr (sizeof(T) == 1) out = static_cast<T>(v);
+		if constexpr (sizeof(T) == 2) out = static_cast<T>(v);
+		if constexpr (sizeof(T) == 4) out = static_cast<T>(v);
+		if constexpr (sizeof(T) == 8) out = static_cast<T>(v);
+		return true;
 	}
-	if constexpr (sizeof(T) == 1) out = static_cast<T>(v);
-	if constexpr (sizeof(T) == 2) out = static_cast<T>(v);
-	if constexpr (sizeof(T) == 4) out = static_cast<T>(v);
-	if constexpr (sizeof(T) == 8) out = static_cast<T>(v);
-	return true;
 }
 
 template <typename T>
@@ -185,19 +209,34 @@ bool ld_le(PpuState& s, u32 ea, T& out)
 template <typename T>
 bool st_be(PpuState& s, u32 ea, u64 v)
 {
-	if (!s.mem.valid(ea, sizeof(T)))
+	if constexpr (sizeof(T) == 4)
 	{
-		s.illegal = true;
-		s.illegal_pc = static_cast<u32>(s.nia);
-		s.halted = true;
-		return false;
+		// 32-bit stores are the only MMIO-aware width; see ld_be above.
+		if (s.mem.write_u32(ea, static_cast<u32>(v)) != memory::AccessResult::ok)
+		{
+			s.illegal = true;
+			s.illegal_pc = static_cast<u32>(s.nia);
+			s.halted = true;
+			return false;
+		}
+		return true;
 	}
-	u8* p = s.mem.ptr(ea);
-	for (u32 i = 0; i < sizeof(T); i++)
+	else
 	{
-		p[i] = static_cast<u8>(v >> (8 * (sizeof(T) - 1 - i)));
+		if (!s.mem.valid(ea, sizeof(T)))
+		{
+			s.illegal = true;
+			s.illegal_pc = static_cast<u32>(s.nia);
+			s.halted = true;
+			return false;
+		}
+		u8* p = s.mem.ptr(ea);
+		for (u32 i = 0; i < sizeof(T); i++)
+		{
+			p[i] = static_cast<u8>(v >> (8 * (sizeof(T) - 1 - i)));
+		}
+		return true;
 	}
-	return true;
 }
 
 template <typename T>
