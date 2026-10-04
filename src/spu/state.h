@@ -11,6 +11,24 @@ class MemorySpace;
 
 namespace cellforge::spu {
 
+// `SPU_Status_offs` bits (`SPUThread.h:127-133`; the reference's own comment calls
+// the set "not accurate", and it is reproduced rather than corrected).
+//
+// These live here rather than in `mmio.h` because they describe execution state that
+// the run loops publish, not just values a register read returns. `mmio.h` is the
+// decode table; this is the state.
+inline constexpr u32 kSpuStatusStopped = 0x0;
+inline constexpr u32 kSpuStatusRunning = 0x1;
+inline constexpr u32 kSpuStatusStoppedByStop = 0x2;
+inline constexpr u32 kSpuStatusStoppedByHalt = 0x4;
+inline constexpr u32 kSpuStatusWaitingForChannel = 0x8;
+inline constexpr u32 kSpuStatusSingleStep = 0x10;
+inline constexpr u32 kSpuStatusIsIsolated = 0x80;
+
+// `SPU_RunCntl_offs` request values (`SPUThread.h:121-122`).
+inline constexpr u32 kRunCntlStopRequest = 0;
+inline constexpr u32 kRunCntlRunRequest = 1;
+
 // Floating-point exception flag bits (SPU FPSCR), same values as RPCS3.
 namespace fpflag {
 inline constexpr u32 SDIFF = 1 << 0;
@@ -171,13 +189,11 @@ struct SpuState
 	// These are the registers a PPU reaches through the RawSPU window rather than
 	// through SPU channels. They are kept apart from the channel state above
 	// because the reference keeps them apart too: `status`/`npc` live in one atomic
-	// pair that the *SPU thread* publishes (SPUThread.h:759-765), while the mailboxes
-	// are channels the SPU pushes and pops. Nothing in `src/` publishes into
-	// `status`/`npc` yet, so `SPU_NPC` and `SPU_Status` are a register file that
-	// only the PPU side can currently move. That coupling is the open half of this
-	// slice, and it is why `status` is not simply derived from `halted` here.
+	// pair that the *SPU thread* publishes (`SPUThread.cpp:1379-1391`, `:6497-6506`
+	// and `:6960-6965`), while the mailboxes are channels the SPU pushes and pops.
+	// `spu_run` is that publisher here.
 
-	// `SPU_Status_offs`. Bit 0 is `SPU_STATUS_RUNNING` (SPUThread.h:129); the read
+	// `SPU_Status_offs`. Bit 0 is `SPU_STATUS_RUNNING` (`SPUThread.h:129`); the read
 	// side of `SPU_NPC_offs` masks on it, so it has to be a real stored bit and not
 	// a derived one.
 	u32 status = 0;
@@ -189,6 +205,18 @@ struct SpuState
 	// `SPU_RunCntl_offs`. The reference stores the written value and acts on it
 	// (SPUThread.h:756), reading it back verbatim.
 	u32 run_ctrl = 0;
+
+	// A stop request from `SPU_RunCntl` that has not been acted on yet. The reference
+	// sets `cpu_flag::stop` and then *spins on `status` until the SPU clears RUNNING*
+	// (`RawSPUThread.cpp:385-405`), so the stop is a synchronous join from the PPU's
+	// point of view. CellForge has no host threads to join, so the request is recorded
+	// here and honoured by whichever run loop owns the SPU -- see `spu_try_stop`.
+	//
+	// Held here rather than derived from `run_ctrl` because the reference does not
+	// derive it either: a stop request that arrives while the SPU is already stopped
+	// is dropped, and a start clears any pending request (`try_start` does
+	// `state -= cpu_flag::stop`).
+	bool stop_requested = false;
 
 	// `Prxy_QueryMask_offs` and, less obviously, `Prxy_TagStatus_offs`: the
 	// reference returns this same field from both (RawSPUThread.cpp:192 and :244).
@@ -211,12 +239,13 @@ struct SpuState
 	u8 mfc_prxy_write_state = 0;
 
 	// Note on `status`/`npc`: the reference publishes these from the SPU thread, and
-	// reads `SPU_NPC_offs` as zero while `SPU_STATUS_RUNNING` is set. CellForge has no
-	// such publisher yet -- `spu_run` is a batch stepper with no scheduled thread and
-	// no running flag -- so nothing writes these two fields except the MMIO read/write
-	// side itself. That makes "RUNNING" a value the guest can observe but never a
-	// fact about execution. `SpuControlRegisters` deliberately reproduces the read
-	// rule anyway, so the behaviour is correct once a publisher appears.
+	// reads `SPU_NPC_offs` as zero while `SPU_STATUS_RUNNING` is set. `spu_run` is
+	// that publisher here -- it sets RUNNING for the duration of the batch and clears
+	// it with the matching `STOPPED_BY_*` bit and a published NPC when the run ends.
+	// `SpuControlRegisters` writes them too, through `spu_try_start`/`spu_try_stop`.
+	// What is still absent is a *scheduler*: `spu_run` is a batch stepper, so an SPU
+	// only makes progress when something calls it, and a guest cannot observe RUNNING
+	// from between two instructions the way it could against a real SPU thread.
 
 	void attach_memory(memory::MemorySpace* mem)
 	{
@@ -349,7 +378,8 @@ struct SpuState
 		out_intr_mbox_count = 0;
 		status = 0;
 		npc = 0;
-		run_ctrl = 0;
+run_ctrl = 0;
+		stop_requested = false;
 		mfc_prxy_mask = 0;
 		mfc_prxy_cmd = {};
 		mfc_prxy_write_state = 0;

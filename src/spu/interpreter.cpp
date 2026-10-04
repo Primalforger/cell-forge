@@ -2415,6 +2415,44 @@ bool dispatch(SpuState& s, const SpuInstruction& op)
 
 namespace cellforge::spu {
 
+bool spu_try_start(SpuState& state)
+{
+	if (state.status & kSpuStatusRunning)
+	{
+		return false;
+	}
+
+	// `value.status = SPU_STATUS_RUNNING | (value.status & SPU_STATUS_IS_ISOLATED)`
+	// (`RawSPUThread.cpp:24`) -- an assignment, not an OR. Getting that wrong would
+	// leave `STOPPED_BY_STOP`/`STOPPED_BY_HALT` set alongside RUNNING, so a guest
+	// would read a status claiming both "running" and "stopped by halt".
+	state.status = kSpuStatusRunning | (state.status & kSpuStatusIsIsolated);
+	return true;
+}
+
+bool spu_try_stop(SpuState& state)
+{
+	if (!(state.status & kSpuStatusRunning))
+	{
+		return false;
+	}
+
+	state.stop_requested = true;
+	return true;
+}
+
+// The NPC the reference publishes whenever a raw SPU stops:
+// `state.npc = pc | +interrupts_enabled` (`SPUThread.cpp:1386`, `:6964`, `:1924`).
+//
+// Bit 0 is the interrupt-enabled flag, which survives into the register even though
+// a *guest* write to `SPU_NPC` is masked with 0x3FFFD and therefore clears it
+// (`RawSPUThread.cpp:416`). The mask is on the write path only, so this is
+// observable and worth not "tidying up".
+u32 publish_npc(const SpuState& state)
+{
+	return state.pc | (state.interrupt_enabled ? 1u : 0u);
+}
+
 bool spu_step(SpuState& state)
 {
 	if (state.halted)
@@ -2454,17 +2492,55 @@ bool spu_step(SpuState& state)
 SpuRunResult spu_run(SpuState& state, u64 max_steps)
 {
 	SpuRunResult result;
+
+	// This batch *is* the thread body, so RUNNING tracks it. Going through
+	// `spu_try_start` rather than assigning the bit by hand means the entry here and
+	// the `SPU_RunCntl` write cannot drift apart.
+	//
+	// Skipped when already halted: the reference never runs a stopped thread's body,
+	// and starting one only to stop it again would publish a spurious NPC.
+	if (!state.halted)
+	{
+		spu_try_start(state);
+	}
+
 	while (true)
 	{
+		// Ahead of `halted`, deliberately. A stop request left set across a halt would
+		// make the *next* `spu_run` exit before executing anything, which is not a
+		// behaviour the reference has -- there the flag is consumed by the thread's
+		// exit path.
+		if (state.stop_requested)
+		{
+			state.stop_requested = false;
+			result.stop_requested = true;
+			// `cpu_return` (`SPUThread.cpp:1379-1391`), whose comment says it is
+			// "used only by RunCtrl stop requests": clear RUNNING, publish the NPC,
+			// and set *no* `STOPPED_BY_*` bit. `STOPPED_BY_STOP` belongs to
+			// `stop_and_signal` (`SPUThread.cpp:6502`), which is the SPU-syscall path,
+			// not this one.
+			state.status &= ~kSpuStatusRunning;
+			state.npc = publish_npc(state);
+			break;
+		}
 		if (state.halted)
 		{
 			result.halted = true;
 			result.signal = state.signal_code;
+			// `halt()` (`SPUThread.cpp:6960-6965`). Upstream throws instead of
+			// publishing, but a batch stepper has to leave something coherent behind,
+			// and "stopped by halt" is what an abnormal exit is.
+			state.status |= kSpuStatusStoppedByHalt;
+			state.status &= ~kSpuStatusRunning;
+			state.npc = publish_npc(state);
 			break;
 		}
 		if (result.steps >= max_steps)
 		{
 			result.step_limit = true;
+			// RUNNING deliberately left set. A budget is not a lifecycle event: the
+			// SPU has not stopped, so publishing a stop reason here would tell a guest
+			// the thread exited when it is merely mid-run and resumable.
 			break;
 		}
 		if (!spu_step(state))

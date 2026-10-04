@@ -8,6 +8,7 @@ add_executable(cellforge_tests
     spu/spu_loader_tests.cpp
     spu/spu_mfc_tests.cpp
     spu/spu_mmio_tests.cpp
+    spu/spu_lifecycle_tests.cpp
 
     spu/spu_jit_tests.cpp
     ppu/ppu_decoder_tests.cpp

@@ -1,5 +1,6 @@
 #include "mmio.h"
 
+#include "interpreter.h"
 #include "mfc.h"
 #include "state.h"
 
@@ -234,8 +235,19 @@ bool SpuControlRegisters::write_reg(std::uint32_t ea, std::uint32_t value)
 		// Only 0 and 1 are requests; anything else falls through to the illegal
 		// arm upstream *after* `run_ctrl` has already been stored
 		// (`RawSPUThread.cpp:379-409`). Stored-then-rejected is reproduced.
-		if (value == kRunCntlRunRequest || value == kRunCntlStopRequest)
+		if (value == kRunCntlRunRequest)
 		{
+			spu_try_start(*state_);
+			return true;
+		}
+		if (value == kRunCntlStopRequest)
+		{
+			// Upstream this then spins until the SPU clears RUNNING, so the write does
+			// not return until the thread has stopped. There is no thread here to join,
+			// so the request is recorded and the run loop acts on it. The end state a
+			// guest observes -- RUNNING clear, NPC published -- is the same; only the
+			// blocking differs.
+			spu_try_stop(*state_);
 			return true;
 		}
 		return false;
@@ -341,10 +353,13 @@ bool SpuControlRegisters::commit_mfc_command(std::uint32_t& out)
 			}
 		}
 
-		// `MFC_START_MASK` would call `try_start` here (`RawSPUThread.cpp:162-165`).
-		// Still blocked rather than faked: nothing in `src/` can put an SPU into a
-		// running state, so there is nothing to release.
-		//
+		// `MFC_START_MASK` calls `try_start` here, after the transfer and after the
+		// push_snr a notification command would do (`RawSPUThread.cpp:162-165`).
+		if (cmd.cmd & mfccmd::START_MASK)
+		{
+			spu_try_start(*state_);
+		}
+
 		// A failed transfer is *not* reported here. The reference ignores the return of
 		// `do_dma_transfer` and answers `ENQUEUE_SUCCESSFUL` regardless; a bounds
 		// violation faults the SPU through `fault()`, which is the observable part.

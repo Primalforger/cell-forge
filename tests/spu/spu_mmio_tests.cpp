@@ -1056,6 +1056,97 @@ TEST(SpuMmio, NpcWritesAreIgnoredWhileRunning)
 }
 
 // ---------------------------------------------------------------------------
+// Run control acting on the SPU
+// ---------------------------------------------------------------------------
+
+TEST(SpuMmio, ARunRequestStartsTheSpu)
+{
+	Fixture f;
+	std::uint32_t v = 0;
+
+	EXPECT_EQ(f.write(reg::kSpuRunCntl, kRunCntlRunRequest), AccessResult::ok);
+
+	// `try_start(*this)` on the run request (`RawSPUThread.cpp:381-384`).
+	EXPECT_EQ(f.state.status & kSpuStatusRunning, kSpuStatusRunning);
+	// And it is visible through the register the guest would actually poll, rather
+	// than only in the struct.
+	EXPECT_EQ(f.read(reg::kSpuStatus, v), AccessResult::ok);
+	EXPECT_EQ(v, kSpuStatusRunning);
+}
+
+TEST(SpuMmio, AStopRequestWhileRunningIsRecordedButDoesNotStopImmediately)
+{
+	Fixture f;
+
+	ASSERT_EQ(f.write(reg::kSpuRunCntl, kRunCntlRunRequest), AccessResult::ok);
+	ASSERT_EQ(f.write(reg::kSpuRunCntl, kRunCntlStopRequest), AccessResult::ok);
+
+	// Upstream this write does not return until the SPU has stopped: it sets the stop
+	// flag and then spins on `status` (`RawSPUThread.cpp:394-404`). With no thread to
+	// join the request is recorded instead, so RUNNING is still set here.
+	//
+	// Pinned because the alternative -- clearing RUNNING in the write -- would make a
+	// guest's poll of SPU_Status report "stopped" while the SPU has not stopped, which
+	// is the one observable the register exists to provide.
+	EXPECT_TRUE(f.state.stop_requested);
+	EXPECT_EQ(f.state.status & kSpuStatusRunning, kSpuStatusRunning);
+}
+
+TEST(SpuMmio, AStopRequestWhileStoppedIsDropped)
+{
+	Fixture f;
+
+	// No start first, so the guard at `RawSPUThread.cpp:396` is false and the arm does
+	// nothing. The point is that nothing is left behind: a request armed here would
+	// kill the next run the moment it began.
+	EXPECT_EQ(f.write(reg::kSpuRunCntl, kRunCntlStopRequest), AccessResult::ok);
+	EXPECT_FALSE(f.state.stop_requested);
+	// `run_ctrl` is still stored -- the register records the write either way.
+	EXPECT_EQ(f.state.run_ctrl, kRunCntlStopRequest);
+}
+
+TEST(SpuMmio, TheStartMaskOnAProxyCommandStartsTheSpu)
+{
+	Fixture f;
+	std::uint32_t status = 0xFFu;
+
+	// `try_start(*this)` after the transfer, on any command carrying the bit
+	// (`RawSPUThread.cpp:162-165`).
+	f.arm_command(mfc::PUTS, /*size=*/ 4, /*tag=*/ 1, /*lsa=*/ 0x40, /*eal=*/ 0x7000);
+
+	// The transfer still happens -- START is not a transfer modifier.
+	EXPECT_EQ(f.read(reg::kMfcCmdStatus, status), AccessResult::ok);
+	EXPECT_EQ(status, mfcstatus::ENQUEUE_SUCCESSFUL);
+	EXPECT_EQ(f.mem.cptr(0x7000)[0], 0u);
+	// ...and so does the start.
+	EXPECT_EQ(f.state.status & kSpuStatusRunning, kSpuStatusRunning);
+}
+
+TEST(SpuMmio, AGetWithTheStartMaskAlsoStartsTheSpu)
+{
+	Fixture f;
+	std::uint32_t status = 0xFFu;
+
+	f.mem.ptr(0x7000)[0] = 0x77;
+	f.arm_command(mfc::GETS, /*size=*/ 4, /*tag=*/ 1, /*lsa=*/ 0x40, /*eal=*/ 0x7000);
+
+	EXPECT_EQ(f.read(reg::kMfcCmdStatus, status), AccessResult::ok);
+	EXPECT_EQ(f.state.ls.data[0x40], 0x77);
+	EXPECT_EQ(f.state.status & kSpuStatusRunning, kSpuStatusRunning);
+}
+
+TEST(SpuMmio, AProxyCommandWithoutTheStartMaskLeavesTheSpuAlone)
+{
+	Fixture f;
+	std::uint32_t status = 0xFFu;
+
+	f.arm_command(mfc::PUT, /*size=*/ 4, /*tag=*/ 1, /*lsa=*/ 0x40, /*eal=*/ 0x7000);
+	EXPECT_EQ(f.read(reg::kMfcCmdStatus, status), AccessResult::ok);
+
+	EXPECT_EQ(f.state.status & kSpuStatusRunning, 0u);
+}
+
+// ---------------------------------------------------------------------------
 // Signal notification
 // ---------------------------------------------------------------------------
 

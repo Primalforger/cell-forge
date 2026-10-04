@@ -840,12 +840,32 @@ u64 run_block(const SlotMeta& m, SpuState& state, u64 pre_steps)
 SpuRunResult spu_run_jit(SpuState& state, u64 max_steps)
 {
 	SpuRunResult result;
+
+	// Mirrors `spu_run` exactly -- see the lifecycle notes there. `jit.cpp`'s whole
+	// contract is that the two run loops agree, so RUNNING, the stop request, and the
+	// status/NPC publication are duplicated deliberately rather than factored out.
+	if (!state.halted)
+	{
+		spu_try_start(state);
+	}
+
 	while (true)
 	{
+		if (state.stop_requested)
+		{
+			state.stop_requested = false;
+			result.stop_requested = true;
+			state.status &= ~kSpuStatusRunning;
+			state.npc = state.pc | (state.interrupt_enabled ? 1u : 0u);
+			break;
+		}
 		if (state.halted)
 		{
 			result.halted = true;
 			result.signal = state.signal_code;
+			state.status |= kSpuStatusStoppedByHalt;
+			state.status &= ~kSpuStatusRunning;
+			state.npc = state.pc | (state.interrupt_enabled ? 1u : 0u);
 			break;
 		}
 		if (result.steps >= max_steps)
@@ -859,6 +879,9 @@ SpuRunResult spu_run_jit(SpuState& state, u64 max_steps)
 			state.illegal_pc = state.pc;
 			state.halted = true;
 			result.halted = true;
+			state.status |= kSpuStatusStoppedByHalt;
+			state.status &= ~kSpuStatusRunning;
+			state.npc = state.pc | (state.interrupt_enabled ? 1u : 0u);
 			break;
 		}
 		if (state.pc >= spu_ls_size)
@@ -867,6 +890,9 @@ SpuRunResult spu_run_jit(SpuState& state, u64 max_steps)
 			state.illegal_pc = state.pc;
 			state.halted = true;
 			result.halted = true;
+			state.status |= kSpuStatusStoppedByHalt;
+			state.status &= ~kSpuStatusRunning;
+			state.npc = state.pc | (state.interrupt_enabled ? 1u : 0u);
 			break;
 		}
 

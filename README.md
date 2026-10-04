@@ -12,14 +12,15 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 1202 tests)
+- Unit testing (GoogleTest, 1228 tests)
 - Basic CLI executable
 
 Implemented so far:
 
 - **PPU** — instruction decoder, interpreter, x64 JIT, ELF loader
-- **SPU** — decoder, interpreter, JIT, MFC/DMA, 256 KiB local store, and the
-  RawSPU control registers with their real proxy transfers
+- **SPU** — decoder, interpreter, JIT, MFC/DMA, 256 KiB local store, the RawSPU
+  control registers with their real proxy transfers, and a run-control lifecycle
+  that starts, stops, and publishes `SPU_Status`/`SPU_NPC`
 - **Memory** — 256 MiB main RAM, heap allocator, memory containers, shared
   memory mapper
 - **Kernel** — 223 syscalls across threads, processes, synchronization,
@@ -156,6 +157,26 @@ reference — changed nothing observable. `SDCRZ`'s own bounds check and its
 null-memory fault had no test at all, because the one `SDCRZ` test used a good
 address with memory attached, which is the only case where either check does
 nothing.
+
+One subtlety from the proxy slice is worth restating here because both halves of it
+are easy to get wrong: the proxy *dispatch* switch matches the raw command byte while
+only the *direction* derivation strips bits. So `GET|BARRIER|FENCE|START` (`0x4B`) is
+an illegal offset even though stripping those bits would have named a GET. The only
+byte values that reach the transfer are ones the dispatch already lists -- which is
+exactly why those variants have one of the bits set in the first place.
+
+The run-control slice added two more of the "equivalent mutant" kind, both found the
+same way -- by mutating rather than by reading:
+
+- The `if (!state.halted)` guard at the top of `spu_run` looked free to drop. Starting
+  an already-dead SPU and letting the loop immediately halt it again leaves RUNNING
+  cleared and the NPC republished, so every field a test could read came out the same.
+  The only thing lost was a status bit the start *discards* and the halt path does not
+  restore, which is why the test stages `WAITING_FOR_CHANNEL` and asserts it survives.
+- The interpreter/JIT parity test compared the published `status` and `npc` but not
+  whether the stop request was *consumed*. A loop that exits without clearing it
+  passes every published field and then kills the next run before it executes
+  anything.
 
 Not yet started: audio and networking (the latter because RPCS3 gives nothing to
 check it against). The dispatch side of input is done end to end — the registry,
@@ -774,21 +795,20 @@ silently rather than loudly.
   Two things are knowingly absent, both because the infrastructure does not exist
   yet rather than because the decode is unknown:
 
-  - **`SPU_RunCntl` does not start or stop anything**, and `MFC_START_MASK` does not
-    `try_start`. `spu_run` (`src/spu/interpreter.h`) is a batch stepper with no
-    scheduled thread and no running flag, so there is nothing to start.
-  - **Nothing publishes `SPU_Status`/`SPU_NPC`.** For the same reason. The read
-    rules are implemented anyway, so they become correct the moment a publisher
-    appears. An earlier draft carried a `status_npc_published` flag to make "RUNNING"
-    mean something; with no producer anywhere in the tree it was removed rather than
-    shipped as a field implying a mechanism that does not exist.
-
-  One subtlety worth stating, because both halves of it are easy to get wrong: the
-  proxy *dispatch* switch matches the raw command byte while only the *direction*
-  derivation strips bits. So `GET|BARRIER|FENCE|START` (`0x4B`) is an illegal offset
-  even though stripping those bits would have named a GET. The only byte values that
-  reach the transfer are ones the dispatch already lists -- which is exactly why
-  those variants have one of the bits set in the first place.
+  - **Nothing schedules the SPU.** `spu_run` is a batch stepper: it starts the SPU on
+    entry, publishes `SPU_Status`/`SPU_NPC` on exit, and otherwise only advances when
+    something calls it. `SPU_RunCntl` and `MFC_START_MASK` now really do start and
+    stop it — `spu_try_start` is `try_start` (`RawSPUThread.cpp:9-37`) and
+    `spu_try_stop` is the stop arm (`:385-405`) — but a guest cannot observe RUNNING
+    from between two instructions the way it could against a real SPU thread, and a
+    stop request is honoured by the next run rather than by the write that made it.
+    That last one is a deliberate divergence: upstream's stop *spins* on `status` until
+    the SPU clears RUNNING, so the write is a synchronous join. There is no thread
+    here to join, and blocking would deadlock a single-threaded emulator.
+  - **`SpuControlRegisters` is never instantiated in production.** It is constructed
+    only by the test fixture; `emulator.cpp` builds a throwaway `SpuState` on the
+    stack per boot with no device attached. So the lifecycle above is real but
+    unreachable from a guest until something wires a device to a slot.
 
   Auditing the lifecycle blockers turned up four constraints that are not obvious
   from the register code and that shape the fix. They are recorded here because
@@ -797,12 +817,15 @@ silently rather than loudly.
   - **`SpuState`'s layout is pinned by the JIT.** `src/spu/jit/jit.h:15-25`
     hardcodes byte offsets and `SpuJit.StateOffsetsAreExact` asserts each one
     against the real struct, so every field from `srr0` (0x40814) onward shifts if
-    anything is inserted before it. New lifecycle fields have to be appended at the
-    end, or `jit_off::*` and that test move together.
+    anything is inserted before it. `stop_requested` is therefore placed after
+    `run_ctrl`, and `kSpuStatus*`/`kRunCntl*` moved out of `mmio.h` into `state.h`
+    rather than being duplicated.
   - **`spu_run` has no cancellation check at all.** It exits on `halted`, on the
-    step budget, and on nothing else -- so a stop request has nowhere to land. The
-    identical loop in `spu_run_jit` (`jit.cpp:843`) has to gain the same condition,
-    because its own comments promise the two are observably identical.
+    step budget, and on nothing else — so a stop request had nowhere to land. The
+    identical loop in `spu_run_jit` (`jit.cpp:852`) has to gain the same condition,
+    because its own comments promise the two are observably identical. They are now
+    duplicated rather than factored out, so the parity test is what keeps the
+    promise honest.
   - **There is no host threading anywhere in `src/`.** No `<thread>`, no mutex, no
     condition variable, no event loop; `kernel.h:1025` states the policy outright.
     Every 40-plus kernel test depends on deterministic single-threaded ordering. A
@@ -813,15 +836,33 @@ silently rather than loudly.
   - **`src/kernel/` does not link `cellforge_spu` and never includes `../spu/*`.**
     `PpuKernel` schedules `PpuVirtualThread`, whose payload is a `ppu::PpuState`,
     and `KernelSpu` (`kernel.h:838-845`) is a slot table with no state in it. So
-    the two halves of the machine are presently disjoint, and whichever side gets
-    the lifecycle needs the dependency added.
+    the two halves of the machine are presently disjoint, and wiring the scheduler
+    to the SPU needs the dependency added.
 
-  Two smaller facts, both worth knowing before the next slice starts. The MMIO
-  device is **never instantiated in production** -- `SpuControlRegisters` is
-  constructed only by the test fixture, and `emulator.cpp:131-157` builds a
-  throwaway `SpuState` on the stack per boot with no device attached. And
-  `run_ctrl` is currently a write-only register file: it stores, validates, and
-  nothing reads it.
+  Three details in what landed are worth stating because the reference does the
+  opposite of what looks reasonable:
+
+  - **`try_start` replaces `status`, it does not OR into it.**
+    `value.status = RUNNING | (value.status & IS_ISOLATED)` (`RawSPUThread.cpp:24`)
+    discards `STOPPED_BY_STOP` and `STOPPED_BY_HALT` on the way through. OR-ing
+    instead would leave a status claiming the SPU is both running and stopped.
+  - **A RunCntl stop sets no `STOPPED_BY_*` bit.** The exit path is `cpu_return`
+    (`SPUThread.cpp:1379-1391`), whose own comment says it is "used only by RunCtrl
+    stop requests", and it clears RUNNING and publishes the NPC and nothing else.
+    `STOPPED_BY_STOP` belongs to `stop_and_signal` (`:6502`), the SPU-syscall path,
+    which `spu_run` does not implement.
+  - **A published NPC carries the interrupt-enabled bit in bit 0**
+    (`state.npc = pc | +interrupts_enabled`, `:1386` and `:6964`), even though a
+    *guest* write to `SPU_NPC` is masked with `0x3FFFD` and so clears it. The mask
+    is on the write path only; applying it on publication would be a plausible
+    "consistency" fix that loses a real bit.
+
+  And one piece of upstream behaviour deliberately *not* reproduced: `try_start`
+  clears the pending stop flag (`spu.state -= cpu_flag::stop`), but that clear is
+  unreachable here, because `spu_try_stop` refuses to arm a request unless RUNNING
+  is set and every run that clears RUNNING also consumes the request. Shipping the
+  clear anyway would be a statement about a mechanism that does not exist — the same
+  mistake as the `status_npc_published` field removed earlier.
 - **RawSPU local store mapping** — the window's LS half classifies as
   `unmapped_local_store` rather than being served, because it sits above our
   256 MiB of RAM. See the MMIO note above.

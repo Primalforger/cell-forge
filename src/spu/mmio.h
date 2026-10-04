@@ -96,12 +96,10 @@ inline constexpr std::uint32_t ENQUEUE_SUCCESSFUL = 0x00;
 inline constexpr std::uint32_t SEQUENCE_ERROR = 0x01;
 } // namespace mfcstatus
 
-// `SPU_Status_offs` bit 0 (`SPUThread.h:129`).
-inline constexpr std::uint32_t kSpuStatusRunning = 0x1;
-
-// `SPU_RunCntl_offs` request values (`SPUThread.h:121-122`).
-inline constexpr std::uint32_t kRunCntlStopRequest = 0;
-inline constexpr std::uint32_t kRunCntlRunRequest = 1;
+// The `SPU_Status_offs` bits (`kSpuStatusRunning`, `kSpuStatusStoppedByHalt`, ...) and
+// the `SPU_RunCntl_offs` request values live in `state.h`, next to the fields they
+// describe. They are execution state that the run loops publish, not decode-table
+// entries, and `interpreter.cpp` needs them without pulling in this header.
 
 // The PPU-visible control registers of one SPU thread, as an MMIO device.
 //
