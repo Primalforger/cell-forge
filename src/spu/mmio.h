@@ -83,9 +83,10 @@ inline constexpr std::uint32_t SDCRT = 0x80;
 inline constexpr std::uint32_t SDCRTST = 0x81;
 inline constexpr std::uint32_t SDCRZ = 0x89;
 
-// `MFC_START_MASK` (`MFC.h:28`). Set on a command that should also release the
-// SPU from a stopped state.
-inline constexpr std::uint32_t START_MASK = 0x08;
+// The barrier/fence/start bit masks (`MFC.h:25-28`) are deliberately *not*
+// duplicated here: `mfccmd::` in `mfc.h` already carries them, and the proxy path
+// needs all three to derive transfer direction the way `do_dma_transfer` does. A
+// third copy of `0x08` is one more thing that can drift.
 
 } // namespace mfc
 

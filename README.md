@@ -12,7 +12,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 1191 tests)
+- Unit testing (GoogleTest, 1202 tests)
 - Basic CLI executable
 
 Implemented so far:
@@ -732,14 +732,19 @@ silently rather than loudly.
   `Prxy_QueryMask` (an upstream quirk, kept), the mailbox counts, the `0x3FFFD` NPC
   mask, and the `SPU_NPC` reads-zero-while-running rule.
 
-  Three things are knowingly absent, all of them because the infrastructure does
-  not exist yet rather than because the decode is unknown:
+  The proxy transfer path is now real. `PUT`/`GET` commit through
+  `spu_dma_transfer`, direction decided the reference's way -- mask
+  `BARRIER|FENCE|START` off the command byte and compare against `MFC_GET_CMD`
+  (`SPUThread.cpp:2044`) -- so `GETB`/`GETF`/`GETS` are read correctly instead of
+  being mistaken for writes. `SDCRZ` writes zeros through `spu_dma_zero` and never
+  reads the local store, matching the zero-buffer substitution at
+  `SPUThread.cpp:2144`. As in the reference, a zero size short-circuits before any
+  address validation, and a bounds violation faults the SPU without changing the
+  `ENQUEUE_SUCCESSFUL` the proxy reports.
 
-  - **Proxy transfers do not transfer.** `PUT`/`GET`/`SDCRZ` commit and report
-    `ENQUEUE_SUCCESSFUL` without doing the DMA the reference does, because the
-    proxy path shares no code with the channel MFC in `src/spu/mfc.cpp`. Reporting
-    success is a claim the code cannot back yet; it is called out here rather than
-    left to look finished.
+  Two things are knowingly absent, both because the infrastructure does not exist
+  yet rather than because the decode is unknown:
+
   - **`SPU_RunCntl` does not start or stop anything**, and `MFC_START_MASK` does not
     `try_start`. `spu_run` (`src/spu/interpreter.h`) is a batch stepper with no
     scheduled thread and no running flag, so there is nothing to start.
@@ -748,6 +753,13 @@ silently rather than loudly.
     appears. An earlier draft carried a `status_npc_published` flag to make "RUNNING"
     mean something; with no producer anywhere in the tree it was removed rather than
     shipped as a field implying a mechanism that does not exist.
+
+  One subtlety worth stating, because both halves of it are easy to get wrong: the
+  proxy *dispatch* switch matches the raw command byte while only the *direction*
+  derivation strips bits. So `GET|BARRIER|FENCE|START` (`0x4B`) is an illegal offset
+  even though stripping those bits would have named a GET. The only byte values that
+  reach the transfer are ones the dispatch already lists -- which is exactly why
+  those variants have one of the bits set in the first place.
 - **RawSPU local store mapping** — the window's LS half classifies as
   `unmapped_local_store` rather than being served, because it sits above our
   256 MiB of RAM. See the MMIO note above.

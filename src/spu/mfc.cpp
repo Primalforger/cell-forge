@@ -130,6 +130,28 @@ bool spu_dma_transfer(SpuState& s, bool is_get, u32 lsa, u32 eal, u32 size)
 	return true;
 }
 
+bool spu_dma_zero(SpuState& s, u32 eal, u32 size)
+{
+	memory::MemorySpace* mem = s.memory;
+	if (!mem)
+	{
+		fault(s);
+		return false;
+	}
+
+	// No LSA check: the local store is not a participant in SDCRZ. Only the
+	// destination has to be addressable, which is what separates a zero-fill from a
+	// PUT here.
+	if (!mem->valid(eal, size))
+	{
+		fault(s);
+		return false;
+	}
+
+	std::memset(mem->ptr(eal), 0, size);
+	return true;
+}
+
 void spu_process_list(SpuState& s, const MfcCommand& cmd, bool is_get, u32 list_ea, u32 cur_lsa, u32 bytes_left)
 {
 	u32 ea = list_ea & ~7u;

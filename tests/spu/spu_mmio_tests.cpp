@@ -1,8 +1,10 @@
 #include <cstdint>
+#include <cstring>
 
 #include <gtest/gtest.h>
 
 #include "../../src/memory/memory_space.h"
+#include "../../src/spu/mfc.h"
 #include "../../src/spu/mmio.h"
 #include "../../src/spu/state.h"
 
@@ -36,6 +38,11 @@ struct Fixture
 	Fixture()
 	{
 		mem.attach_mmio(0, &device);
+		// The proxy transfers move data, so the SPU needs the same memory the
+		// dispatch layer is attached to. Without this `spu_dma_transfer` faults on the
+		// missing pointer and every transfer test would pass while asserting nothing
+		// about the transfer.
+		state.attach_memory(&mem);
 	}
 
 	std::uint32_t ea(std::uint32_t offset) const
@@ -343,6 +350,307 @@ TEST(SpuMmio, SdcrTAndSdcrTstCommitSuccessfully)
 	}
 }
 
+TEST(SpuMmio, ProxyPutMovesLocalStoreToMainMemory)
+{
+	Fixture f;
+	std::uint32_t status = 0xFFu;
+
+	for (std::uint32_t i = 0; i < 16; i++)
+	{
+		f.state.ls.data[0x40 + i] = static_cast<std::uint8_t>(0xA0 + i);
+	}
+	// Poison a window wider than the transfer on both sides, so a transfer that
+	// over- or under-runs is visible at the bytes just outside it.
+	std::memset(f.mem.ptr(0x2000) - 8, 0x5A, 16 + 16);
+
+	f.arm_command(mfc::PUT, /*size=*/ 16, /*tag=*/ 1, /*lsa=*/ 0x40, /*eal=*/ 0x2000);
+	EXPECT_EQ(f.read(reg::kMfcCmdStatus, status), AccessResult::ok);
+	EXPECT_EQ(status, mfcstatus::ENQUEUE_SUCCESSFUL);
+	EXPECT_FALSE(f.state.halted);
+
+	const std::uint8_t* const ram = f.mem.cptr(0x2000);
+	for (std::uint32_t i = 0; i < 16; i++)
+	{
+		EXPECT_EQ(ram[i], static_cast<std::uint8_t>(0xA0 + i)) << "byte " << i;
+	}
+
+	// The transfer must not spill past `size` in either buffer.
+	EXPECT_EQ(ram[-1], 0x5Au);
+	EXPECT_EQ(f.state.ls.data[0x40 - 1], 0x00u);
+	EXPECT_EQ(ram[16], 0x5Au);
+	EXPECT_EQ(f.state.ls.data[0x40 + 16], 0x00u);
+}
+
+TEST(SpuMmio, ProxyGetMovesMainMemoryToLocalStore)
+{
+	Fixture f;
+	std::uint32_t status = 0xFFu;
+
+	for (std::uint32_t i = 0; i < 16; i++)
+	{
+		f.mem.ptr(0x3000)[i] = static_cast<std::uint8_t>(0x10 + i);
+	}
+	// Poison the local store so a no-op GET is distinguishable.
+	std::memset(f.state.ls.data.data() + 0x80 - 8, 0xC3, 16 + 16);
+
+	f.arm_command(mfc::GET, /*size=*/ 16, /*tag=*/ 1, /*lsa=*/ 0x80, /*eal=*/ 0x3000);
+	EXPECT_EQ(f.read(reg::kMfcCmdStatus, status), AccessResult::ok);
+	EXPECT_EQ(status, mfcstatus::ENQUEUE_SUCCESSFUL);
+	EXPECT_FALSE(f.state.halted);
+
+	for (std::uint32_t i = 0; i < 16; i++)
+	{
+		EXPECT_EQ(f.state.ls.data[0x80 + i], static_cast<std::uint8_t>(0x10 + i)) << "byte " << i;
+	}
+	EXPECT_EQ(f.state.ls.data[0x80 - 1], 0xC3u);
+	EXPECT_EQ(f.state.ls.data[0x80 + 16], 0xC3u);
+}
+
+TEST(SpuMmio, SdcrzZeroFillsWithoutReadingTheLocalStore)
+{
+	Fixture f;
+	std::uint32_t status = 0xFFu;
+
+	std::memset(f.mem.ptr(0x4000) - 8, 0xFF, 8 + 16);
+	// The local store is deliberately non-zero: SDCRZ substitutes a zero buffer for
+	// the transfer *source* (`SPUThread.cpp:2144`), so none of this may appear at the
+	// destination. A PUT of the local store would put it there.
+	for (std::uint32_t i = 0; i < 8; i++)
+	{
+		f.state.ls.data[0xC0 + i] = 0x77;
+	}
+
+	f.arm_command(mfc::SDCRZ, /*size=*/ 8, /*tag=*/ 1, /*lsa=*/ 0xC0, /*eal=*/ 0x4000);
+	EXPECT_EQ(f.read(reg::kMfcCmdStatus, status), AccessResult::ok);
+	EXPECT_EQ(status, mfcstatus::ENQUEUE_SUCCESSFUL);
+	EXPECT_FALSE(f.state.halted);
+
+	for (std::uint32_t i = 0; i < 8; i++)
+	{
+		EXPECT_EQ(f.mem.cptr(0x4000)[i], 0x00u) << "byte " << i;
+	}
+	// Untouched beyond the requested size, and the local store is left alone.
+	EXPECT_EQ(f.mem.cptr(0x4000)[8], 0xFFu);
+	EXPECT_EQ(f.mem.cptr(0x4000)[-1], 0xFFu);
+	EXPECT_EQ(f.state.ls.data[0xC0], 0x77u);
+}
+
+TEST(SpuMmio, AZeroSizedTransferMovesNothing)
+{
+	Fixture f;
+	std::uint32_t status = 0xFFu;
+
+	f.state.ls.data[0x40] = 0xEE;
+	std::memset(f.mem.ptr(0x5000), 0x5A, 8);
+
+	// `do_dma_transfer` is only called when `cmd.size` is non-zero
+	// (`RawSPUThread.cpp:156`), so a zero size is a successful no-op -- not a
+	// zero-length write and not a fault.
+	f.arm_command(mfc::PUT, /*size=*/ 0, /*tag=*/ 1, /*lsa=*/ 0x40, /*eal=*/ 0x5000);
+	EXPECT_EQ(f.read(reg::kMfcCmdStatus, status), AccessResult::ok);
+	EXPECT_EQ(status, mfcstatus::ENQUEUE_SUCCESSFUL);
+	EXPECT_FALSE(f.state.halted);
+	EXPECT_EQ(f.mem.cptr(0x5000)[0], 0x5Au);
+}
+
+TEST(SpuMmio, DirectionIgnoresTheBarrierFenceAndStartBits)
+{
+	// `do_dma_transfer` strips BARRIER|FENCE|START before comparing against
+	// `MFC_GET_CMD` (`SPUThread.cpp:2044`). If those bits were compared as part of the
+	// command byte, GETB (0x41) would be misread as a PUT and copy the wrong way --
+	// silent data corruption rather than a rejected command.
+	//
+	// These are the bits one at a time, and that is the whole point: the reference's
+	// *dispatch* switch matches the raw command byte, so the only byte values that
+	// reach `do_dma_transfer` are the ones it also lists -- GETB, GETF, GETS and
+	// friends already have one of these bits set. Setting all three at once produces
+	// 0x4B, which is not a command at all; that case is pinned separately below
+	// because "the direction strips bits" and "the dispatch accepts any bit
+	// combination" are different claims and only the first one is true.
+	//
+	// Typed as uint32_t rather than left to deduce: the masks are `u8` and the
+	// literal is `unsigned`, so a braced list mixing them has no common type.
+	constexpr std::uint32_t kExtras[] = {
+	    0x00u,
+	    mfccmd::BARRIER_MASK, // GET -> GETB
+	    mfccmd::FENCE_MASK,   // GET -> GETF
+	    mfccmd::START_MASK,   // GET -> GETS
+	};
+	for (std::uint32_t extra : kExtras)
+	{
+		// GET with the bits set must still read memory into the local store.
+		{
+			Fixture f;
+			std::uint32_t status = 0xFFu;
+			f.mem.ptr(0x6000)[0] = 0x3C;
+			std::memset(f.state.ls.data.data() + 0x90, 0x00, 4);
+			f.arm_command(mfc::GET | extra, /*size=*/ 4, /*tag=*/ 1, /*lsa=*/ 0x90,
+			              /*eal=*/ 0x6000);
+			EXPECT_EQ(f.read(reg::kMfcCmdStatus, status), AccessResult::ok);
+			EXPECT_EQ(status, mfcstatus::ENQUEUE_SUCCESSFUL) << "extra 0x" << std::hex << extra;
+			EXPECT_EQ(f.state.ls.data[0x90], 0x3Cu) << "extra 0x" << std::hex << extra;
+			// A GET must not write to memory.
+			EXPECT_EQ(f.mem.cptr(0x6000)[1], 0x00u);
+		}
+
+		// PUT with the bits set must still write the local store out to memory.
+		{
+			Fixture f;
+			std::uint32_t status = 0xFFu;
+			f.state.ls.data[0xA0] = 0x7B;
+			std::memset(f.mem.ptr(0x7000), 0x00, 4);
+			f.arm_command(mfc::PUT | extra, /*size=*/ 4, /*tag=*/ 1, /*lsa=*/ 0xA0,
+			              /*eal=*/ 0x7000);
+			EXPECT_EQ(f.read(reg::kMfcCmdStatus, status), AccessResult::ok);
+			EXPECT_EQ(status, mfcstatus::ENQUEUE_SUCCESSFUL) << "extra 0x" << std::hex << extra;
+			EXPECT_EQ(f.mem.cptr(0x7000)[0], 0x7Bu) << "extra 0x" << std::hex << extra;
+			// A PUT must not pull memory into the local store.
+			EXPECT_EQ(f.state.ls.data[0xA1], 0x00u);
+		}
+	}
+}
+
+TEST(SpuMmio, AnOutOfBoundsTransferFaultsButStillReportsSuccess)
+{
+	Fixture f;
+	std::uint32_t status = 0xFFu;
+
+	f.state.ls.data[0x40] = 0x99;
+	// 0xE0000000 is the RawSPU window, not RAM. Worth pinning *why* it faults: the
+	// reference calls `do_dma_transfer(nullptr, cmd, ls)`, and that function's
+	// register-routing branch is guarded on `_this` being non-null
+	// (`SPUThread.cpp:2067`), which it is not for a proxy command. So a proxy
+	// transfer into the window is an ordinary memory access to an address with no
+	// memory behind it, and faults. It does *not* get register semantics.
+	f.arm_command(mfc::PUT, /*size=*/ 4, /*tag=*/ 1, /*lsa=*/ 0x40, /*eal=*/ kBase);
+	EXPECT_EQ(f.read(reg::kMfcCmdStatus, status), AccessResult::ok);
+	EXPECT_EQ(status, mfcstatus::ENQUEUE_SUCCESSFUL);
+	EXPECT_TRUE(f.state.halted);
+	EXPECT_TRUE(f.state.illegal);
+}
+
+TEST(SpuMmio, AGetPastTheEndOfTheLocalStoreFaults)
+{
+	Fixture f;
+	std::uint32_t status = 0xFFu;
+
+	// lsa 0x3FFFF with size 4 runs one byte past the end of the 0x40000-byte local
+	// store. Note lsa 0x3FFFC would *not* fault: 0x3FFFC + 4 == 0x40000 exactly, and
+	// `spu_dma_transfer` tests `ls_base + size > kLsSize`, so a transfer that ends
+	// precisely on the boundary is in bounds.
+	f.arm_command(mfc::GET, /*size=*/ 4, /*tag=*/ 1, /*lsa=*/ kLs - 1, /*eal=*/ 0x8000);
+	EXPECT_EQ(f.read(reg::kMfcCmdStatus, status), AccessResult::ok);
+	EXPECT_EQ(status, mfcstatus::ENQUEUE_SUCCESSFUL);
+	EXPECT_TRUE(f.state.halted);
+}
+
+TEST(SpuMmio, ACommandByteWithEveryMaskBitIsStillNotACommand)
+{
+	// The companion to the test above, and the reason it is worth having. GET is
+	// 0x40, so GET|BARRIER|FENCE|START is 0x4B. The direction derivation in
+	// `do_dma_transfer` would happily strip those bits and call it a GET -- but the
+	// dispatch switch that decides *whether to call* `do_dma_transfer` matches the raw
+	// byte, and 0x4B is in none of its cases. So it is an illegal offset.
+	//
+	// Two different masks in two different places, and only one of them is generous.
+	constexpr std::uint32_t kAllBits = mfccmd::BARRIER_MASK | mfccmd::FENCE_MASK | mfccmd::START_MASK;
+
+	{
+		Fixture f;
+		f.arm_command(mfc::GET | kAllBits, /*size=*/ 4, /*tag=*/ 1, /*lsa=*/ 0x90,
+		              /*eal=*/ 0x6000);
+		std::uint32_t v = 0xFFu;
+		EXPECT_EQ(f.read(reg::kMfcCmdStatus, v), AccessResult::unknown_register);
+		// The write state is already cleared. The reference copies the command and
+		// zeroes `mfc_prxy_write_state` *before* the dispatch switch
+		// (`RawSPUThread.cpp:110-111`), so an unrecognised command byte leaves it at
+		// zero -- unlike a *partial* write, which returns early and keeps the mask
+		// (`RawSPUThread.cpp:113-117`). The PPU has to rewrite all five fields again.
+		EXPECT_EQ(f.state.mfc_prxy_write_state, 0x00u);
+	}
+
+	// The same for PUT: 0x20 | 0x0B is 0x2B, which is not a command either.
+	{
+		Fixture f;
+		f.arm_command(mfc::PUT | kAllBits, /*size=*/ 4, /*tag=*/ 1, /*lsa=*/ 0x90,
+		              /*eal=*/ 0x6000);
+		std::uint32_t v = 0xFFu;
+		EXPECT_EQ(f.read(reg::kMfcCmdStatus, v), AccessResult::unknown_register);
+	}
+
+	// Whereas each single-bit form is a real command and does transfer.
+	EXPECT_EQ(mfc::GET | mfccmd::BARRIER_MASK, mfc::GETB);
+	EXPECT_EQ(mfc::GET | mfccmd::FENCE_MASK, mfc::GETF);
+	EXPECT_EQ(mfc::GET | mfccmd::START_MASK, mfc::GETS);
+	EXPECT_EQ(mfc::PUT | mfccmd::START_MASK, mfc::PUTS);
+}
+
+TEST(SpuMmio, AZeroSizedTransferIsNotEvenBoundsChecked)
+{
+	Fixture f;
+	std::uint32_t status = 0xFFu;
+
+	// `do_dma_transfer` is called only when `cmd.size` is non-zero
+	// (`RawSPUThread.cpp:156`), so a zero size short-circuits *before* any address
+	// validation. That is observable: a zero-sized transfer to an address with no
+	// memory behind it succeeds, where a one-byte transfer to the same address
+	// faults. Worth pinning because the obvious "harmless no-op" and "silently
+	// skipped validation" look identical from the status word alone.
+	f.arm_command(mfc::PUT, /*size=*/ 0, /*tag=*/ 1, /*lsa=*/ 0x40, /*eal=*/ kBase);
+	EXPECT_EQ(f.read(reg::kMfcCmdStatus, status), AccessResult::ok);
+	EXPECT_EQ(status, mfcstatus::ENQUEUE_SUCCESSFUL);
+	EXPECT_FALSE(f.state.halted);
+
+	// The same address with a non-zero size does fault.
+	{
+		Fixture g;
+		g.arm_command(mfc::PUT, /*size=*/ 1, /*tag=*/ 1, /*lsa=*/ 0x40, /*eal=*/ kBase);
+		EXPECT_EQ(g.read(reg::kMfcCmdStatus, status), AccessResult::ok);
+		EXPECT_EQ(status, mfcstatus::ENQUEUE_SUCCESSFUL);
+		EXPECT_TRUE(g.state.halted);
+	}
+
+	// ...and so does a transfer that merely *ends* past the end of RAM.
+	{
+		Fixture g;
+		g.arm_command(mfc::SDCRZ, /*size=*/ 8, /*tag=*/ 1, /*lsa=*/ 0x40,
+		              /*eal=*/ static_cast<std::uint32_t>(memory::MemorySpace::kRamSize) - 4);
+		EXPECT_EQ(g.read(reg::kMfcCmdStatus, status), AccessResult::ok);
+		EXPECT_TRUE(g.state.halted);
+	}
+}
+
+TEST(SpuMmio, SdcrzToAnUnmappedAddressFaults)
+{
+	Fixture f;
+	std::uint32_t status = 0xFFu;
+
+	// SDCRZ goes through its own bounds check rather than `spu_dma_transfer`, so it
+	// needs one of its own. Without it a zero fill into an unmapped address would be
+	// a silent no-op rather than a fault.
+	f.arm_command(mfc::SDCRZ, /*size=*/ 4, /*tag=*/ 1, /*lsa=*/ 0x40, /*eal=*/ kBase);
+	EXPECT_EQ(f.read(reg::kMfcCmdStatus, status), AccessResult::ok);
+	EXPECT_EQ(status, mfcstatus::ENQUEUE_SUCCESSFUL);
+	EXPECT_TRUE(f.state.halted);
+	EXPECT_TRUE(f.state.illegal);
+}
+
+TEST(SpuMmio, SdcrzWithNoAttachedMemoryFaults)
+{
+	Fixture f;
+	std::uint32_t status = 0xFFu;
+
+	// The SPU is not attached to a `MemorySpace`. That is a fault, not a silent skip:
+	// a zero fill with nowhere to write is a broken SPU, and the reference reaches
+	// `vm::_ptr` unconditionally here.
+	f.state.attach_memory(nullptr);
+
+	f.arm_command(mfc::SDCRZ, /*size=*/ 4, /*tag=*/ 1, /*lsa=*/ 0x40, /*eal=*/ 0x9000);
+	EXPECT_EQ(f.read(reg::kMfcCmdStatus, status), AccessResult::ok);
+	EXPECT_EQ(status, mfcstatus::ENQUEUE_SUCCESSFUL);
+	EXPECT_TRUE(f.state.halted);
+}
+
 TEST(SpuMmio, TransferCommandsCommitSuccessfully)
 {
 	// Every command in the PUT/GET group the reference dispatches on. `size` is
@@ -358,6 +666,9 @@ TEST(SpuMmio, TransferCommandsCommitSuccessfully)
 		EXPECT_EQ(f.read(reg::kMfcCmdStatus, v), AccessResult::ok)
 			<< "cmd 0x" << std::hex << cmd;
 		EXPECT_EQ(v, 0x0u) << "cmd 0x" << std::hex << cmd;
+		// The status word is the PPU's only feedback, so it must not be the thing
+		// that reports a bad address -- the SPU fault is.
+		EXPECT_FALSE(f.state.halted) << "cmd 0x" << std::hex << cmd;
 	}
 }
 
@@ -397,7 +708,7 @@ TEST(SpuMmio, TheStartMaskAloneIsNotACommand)
 	// 0x08 is `MFC_START_MASK`, not a command. Upstream it falls to `default:` and
 	// the offset is reported illegal.
 	Fixture f;
-	f.arm_command(mfc::START_MASK, /*size=*/ 0);
+	f.arm_command(mfccmd::START_MASK, /*size=*/ 0);
 	std::uint32_t v = 0;
 	EXPECT_EQ(f.read(reg::kMfcCmdStatus, v), AccessResult::unknown_register);
 }

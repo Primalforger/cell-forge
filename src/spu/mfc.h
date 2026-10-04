@@ -64,6 +64,13 @@ bool spu_read_list_element(SpuState& s, u32 ea, DmaListElement& out);
 // returned.
 bool spu_dma_transfer(SpuState& s, bool is_get, u32 lsa, u32 eal, u32 size);
 
+// Write `size` zero bytes at `eal`, never reading the local store. This is SDCRZ:
+// the reference swaps a static zero buffer in as the transfer *source*
+// (`SPUThread.cpp:2142-2147`), which is neither a GET nor an ordinary PUT -- the
+// local store is not consulted at all. Same bounds and fault behaviour as
+// `spu_dma_transfer`.
+bool spu_dma_zero(SpuState& s, u32 eal, u32 size);
+
 // Process the DMA list described by `cmd` (list base = cmd.eal, byte budget =
 // cmd.size, LSA cursor = cur_lsa) from `list_ea`. `bytes_left` is the remaining
 // list byte budget (cmd.size for a fresh list, the saved resume count when

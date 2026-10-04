@@ -1,5 +1,6 @@
 #include "mmio.h"
 
+#include "mfc.h"
 #include "state.h"
 
 namespace cellforge::spu {
@@ -312,13 +313,41 @@ bool SpuControlRegisters::commit_mfc_command(std::uint32_t& out)
 	case mfc::GETBS:
 	case mfc::GETFS:
 	case mfc::SDCRZ:
-		// The reference performs the transfer here, then starts the SPU if the
-		// command carries `MFC_START_MASK`. We do neither: the proxy path shares no
-		// code with the channel MFC (`src/spu/mfc.cpp` is the channel path), and
-		// wiring the two is the open half of this slice. Reporting success is
-		// therefore a claim we cannot back yet, and is flagged as such in the
-		// README rather than quietly treated as done.
-		(void)cmd;
+		// `do_dma_transfer` decides direction by masking the barrier/fence/start bits
+		// off the command byte and comparing against `MFC_GET_CMD`
+		// (`SPUThread.cpp:2044`) -- the same masking `classify` does for the channel
+		// path, but as a boolean because `do_dma_transfer` wants one flag. Deriving it
+		// any other way would misread the command bytes that carry those bits, which is
+		// why the masks are stripped here rather than compared for equality.
+		//
+		// Note this is *not* `cmd.eah << 32 | cmd.eal`: `do_dma_transfer` uses
+		// `args.eal` alone (`SPUThread.cpp:2046`), so a 64-bit EA assembled from both
+		// fields would be a divergence from the reference rather than a completion of
+		// it.
+		if (cmd.size != 0)
+		{
+			const bool is_get = (cmd.cmd & ~(mfccmd::BARRIER_MASK | mfccmd::FENCE_MASK |
+			                                mfccmd::START_MASK)) == mfccmd::GET;
+			if (cmd.cmd == mfc::SDCRZ)
+			{
+				// SDCRZ substitutes a static zero buffer for the transfer source
+				// (`SPUThread.cpp:2144`), so it writes zeros and never reads the local
+				// store -- not even the `lsa` it carries.
+				spu_dma_zero(*state_, cmd.eal, cmd.size);
+			}
+			else
+			{
+				spu_dma_transfer(*state_, is_get, cmd.lsa, cmd.eal, cmd.size);
+			}
+		}
+
+		// `MFC_START_MASK` would call `try_start` here (`RawSPUThread.cpp:162-165`).
+		// Still blocked rather than faked: nothing in `src/` can put an SPU into a
+		// running state, so there is nothing to release.
+		//
+		// A failed transfer is *not* reported here. The reference ignores the return of
+		// `do_dma_transfer` and answers `ENQUEUE_SUCCESSFUL` regardless; a bounds
+		// violation faults the SPU through `fault()`, which is the observable part.
 		out = mfcstatus::ENQUEUE_SUCCESSFUL;
 		return true;
 
