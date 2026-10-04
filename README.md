@@ -18,7 +18,8 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 Implemented so far:
 
 - **PPU** — instruction decoder, interpreter, x64 JIT, ELF loader
-- **SPU** — decoder, interpreter, JIT, MFC/DMA, 256 KiB local store
+- **SPU** — decoder, interpreter, JIT, MFC/DMA, 256 KiB local store, and the
+  RawSPU control registers with their real proxy transfers
 - **Memory** — 256 MiB main RAM, heap allocator, memory containers, shared
   memory mapper
 - **Kernel** — 223 syscalls across threads, processes, synchronization,
@@ -127,6 +128,34 @@ for one reason:
   its stop request (0) never written, so dropping `|| value == kRunCntlStopRequest`
   changed nothing observable. Neither is the kind of thing that shows up in a code
   review, and both are the kind of thing a mutation pass finds in a minute.
+
+The proxy-transfer slice added three, and the first is the subtlest mistake in
+the SPU so far — it passed as a *direction bug* wearing a plausible costume:
+
+- The direction test asserted that `GET|BARRIER|FENCE|START` (`0x4B`) transfers.
+  It is not a command. The proxy *dispatch* switch matches the raw byte while only
+  the *direction* derivation strips bits, and `0x4B` is in no dispatch case, so it
+  is an illegal offset. Both halves were derived from the same sentence of
+  reference prose and the test silently assumed the generous half applied
+  everywhere. This is why the reference's `GETB`/`GETF`/`GETS` constants exist at
+  all: the one-bit forms *are* the reachable ones, and masking is a read-side
+  necessity rather than an admission rule.
+- `AGetPastTheEndOfTheLocalStoreFaults` used `lsa = kLs - 4` with `size = 4` and
+  called it out of bounds. `ls_base + size` there is exactly `0x40000`, and the
+  test is `> kLsSize`, so it ends precisely *on* the boundary and is in bounds.
+  Off-by-one reasoning about an inclusive end, in the direction that made the
+  implementation look stricter than it is.
+- Both bulk tests asserted bytes just outside the transfer window were
+  untouched, having poisoned only the window itself — so the spill checks were
+  comparing against memory the test had never written.
+
+And again three mutations survived, all test gaps rather than code gaps. A
+zero-sized transfer was exercised only at a *valid* address, so making the size
+gate `!= 1` — which makes zero-size transfers bounds-checked, the opposite of the
+reference — changed nothing observable. `SDCRZ`'s own bounds check and its
+null-memory fault had no test at all, because the one `SDCRZ` test used a good
+address with memory attached, which is the only case where either check does
+nothing.
 
 Not yet started: audio and networking (the latter because RPCS3 gives nothing to
 check it against). The dispatch side of input is done end to end — the registry,
@@ -760,6 +789,39 @@ silently rather than loudly.
   even though stripping those bits would have named a GET. The only byte values that
   reach the transfer are ones the dispatch already lists -- which is exactly why
   those variants have one of the bits set in the first place.
+
+  Auditing the lifecycle blockers turned up four constraints that are not obvious
+  from the register code and that shape the fix. They are recorded here because
+  three of them are traps:
+
+  - **`SpuState`'s layout is pinned by the JIT.** `src/spu/jit/jit.h:15-25`
+    hardcodes byte offsets and `SpuJit.StateOffsetsAreExact` asserts each one
+    against the real struct, so every field from `srr0` (0x40814) onward shifts if
+    anything is inserted before it. New lifecycle fields have to be appended at the
+    end, or `jit_off::*` and that test move together.
+  - **`spu_run` has no cancellation check at all.** It exits on `halted`, on the
+    step budget, and on nothing else -- so a stop request has nowhere to land. The
+    identical loop in `spu_run_jit` (`jit.cpp:843`) has to gain the same condition,
+    because its own comments promise the two are observably identical.
+  - **There is no host threading anywhere in `src/`.** No `<thread>`, no mutex, no
+    condition variable, no event loop; `kernel.h:1025` states the policy outright.
+    Every 40-plus kernel test depends on deterministic single-threaded ordering. A
+    per-SPU `std::thread` would be the first thing in the tree to break that
+    determinism, and it would make every MMIO read a data race against the
+    interpreter. The reference runs its SPU on a real thread; matching that
+    observationally means making the scheduler own the SPU instead.
+  - **`src/kernel/` does not link `cellforge_spu` and never includes `../spu/*`.**
+    `PpuKernel` schedules `PpuVirtualThread`, whose payload is a `ppu::PpuState`,
+    and `KernelSpu` (`kernel.h:838-845`) is a slot table with no state in it. So
+    the two halves of the machine are presently disjoint, and whichever side gets
+    the lifecycle needs the dependency added.
+
+  Two smaller facts, both worth knowing before the next slice starts. The MMIO
+  device is **never instantiated in production** -- `SpuControlRegisters` is
+  constructed only by the test fixture, and `emulator.cpp:131-157` builds a
+  throwaway `SpuState` on the stack per boot with no device attached. And
+  `run_ctrl` is currently a write-only register file: it stores, validates, and
+  nothing reads it.
 - **RawSPU local store mapping** — the window's LS half classifies as
   `unmapped_local_store` rather than being served, because it sits above our
   256 MiB of RAM. See the MMIO note above.
