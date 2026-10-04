@@ -3,6 +3,7 @@ add_library(cellforge_spu
     jit/jit.cpp
     loader.cpp
     mfc.cpp
+    mmio.cpp
 )
 
 target_include_directories(cellforge_spu PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

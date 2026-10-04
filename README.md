@@ -12,7 +12,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 1149 tests)
+- Unit testing (GoogleTest, 1191 tests)
 - Basic CLI executable
 
 Implemented so far:
@@ -100,6 +100,33 @@ The second one survived a full green run and was caught only because a mutation
 campaign ran afterwards. That is the argument for mutating new code rather than
 trusting a passing suite: a `<=` in place of a `<` changes exactly one address in
 the whole 512 MiB window, and no test happened to look at it until one did.
+
+The SPU register slice added two more of the same kind, and one of them is the most
+expensive single mistake in the repo's history so far — all 37 tests failed at once
+for one reason:
+
+- The test fixture built register addresses as `BASE + offset`. It should have been
+  `BASE + RAW_SPU_PROB_OFFSET + offset`, because the `reg::` constants are offsets
+  from the *register block*, which begins 0x40000 into the slot. Every access
+  therefore landed in the local store, and since that is *reported* rather than
+  served, all 37 tests failed together with `unmapped_local_store`. Useful only
+  because it was loud: 37 identical failures pointing at one arithmetic slip is a
+  much better failure than 37 scattered ones.
+- Having fixed that, a comment claiming `SPU_RdSigNotify1` (0x1400C) and
+  `SPU_RdSigNotify2` (0x1C00C) "sit past the slot's register block" turned out to be
+  wrong, and it was wrong in the direction that *removed* a bounds check. Those
+  offsets are measured from `RAW_SPU_PROB_OFFSET`, not from the slot base, so they
+  land at 0x5400C and 0x5C00C and are comfortably inside slot 0. A test asserting
+  the wrong arithmetic caught it, which then let the cross-slot bound in `offset_of`
+  be *added* — a check the first draft had talked itself out of. Writing down why a
+  bound is unnecessary is how you end up shipping without it; the arithmetic has to
+  be pinned by a test, not by a comment.
+- Two mutations of the 19-mutation SPU campaign survived, and both were test gaps
+  rather than code gaps. `SPU_MBox_Status` byte 0 and byte 2 were asserted with both
+  counts equal to 1, so swapping the two fields was invisible; and `SPU_RunCntl` had
+  its stop request (0) never written, so dropping `|| value == kRunCntlStopRequest`
+  changed nothing observable. Neither is the kind of thing that shows up in a code
+  review, and both are the kind of thing a mutation pass finds in a minute.
 
 Not yet started: audio and networking (the latter because RPCS3 gives nothing to
 check it against). The dispatch side of input is done end to end — the registry,
@@ -212,10 +239,9 @@ silently rather than loudly.
   those are load-bearing, not incidental: the mutation pass turns either one into
   a crash.
 
-  Still missing is the device side — no `MmioDevice` is implemented, so nothing
-  is attached to a slot in production yet, and this is a dispatch layer with
-  nothing behind it until the SPU register file grows a `read_reg`/`write_reg`.
-  That is the next piece of this slice, not a separate one.
+  The device side now exists as `SpuControlRegisters` (`src/spu/mmio.{h,cpp}`), so
+  a slot has something behind it; see the SPU register slice below for what it does
+  and, more importantly, what it deliberately does not do yet.
 - **PPU store path and JIT integration — deferred, but less urgent than it
   looked.** The x64 JIT emits guest stores directly (`src/ppu/jit/emitter.h`),
   so a control-register store has to be intercepted in the interpreter *and* the
@@ -694,12 +720,31 @@ silently rather than loudly.
   worse than leaving the gap visible.
 - **SPU thread-group and DMA lifecycle** — MFC/DMA and the local store exist;
   the scheduling/lifecycle half is largely unverified.
-- **SPU `read_reg`/`write_reg` — the device side of the MMIO slice.** The
-  dispatch layer in `MemorySpace` is done and tested, but no `MmioDevice` is
-  implemented and nothing is attached to a slot in production, so the window
-  currently answers `no_device` for every register access. The reference decode
-  is `RawSPUThread::read_reg`/`write_reg`, which switches on the offset within the
-  slot; the register set itself is the work.
+- **SPU `read_reg`/`write_reg` — register decode done; the transfer and lifecycle
+  half is not.** `SpuControlRegisters` (`src/spu/mmio.{h,cpp}`) is now a real
+  `MmioDevice` attached to a slot, and it reproduces the decode and the read/write
+  rules of `RawSPUThread::read_reg`/`write_reg` (`RawSPUThread.cpp:39-444`): the
+  17 register offsets, the MFC five-field commit with its sequence-error path,
+  `MFC_QStatus` as the reference's constant, `Prxy_TagStatus` aliasing
+  `Prxy_QueryMask` (an upstream quirk, kept), the mailbox counts, the `0x3FFFD` NPC
+  mask, and the `SPU_NPC` reads-zero-while-running rule.
+
+  Three things are knowingly absent, all of them because the infrastructure does
+  not exist yet rather than because the decode is unknown:
+
+  - **Proxy transfers do not transfer.** `PUT`/`GET`/`SDCRZ` commit and report
+    `ENQUEUE_SUCCESSFUL` without doing the DMA the reference does, because the
+    proxy path shares no code with the channel MFC in `src/spu/mfc.cpp`. Reporting
+    success is a claim the code cannot back yet; it is called out here rather than
+    left to look finished.
+  - **`SPU_RunCntl` does not start or stop anything**, and `MFC_START_MASK` does not
+    `try_start`. `spu_run` (`src/spu/interpreter.h`) is a batch stepper with no
+    scheduled thread and no running flag, so there is nothing to start.
+  - **Nothing publishes `SPU_Status`/`SPU_NPC`.** For the same reason. The read
+    rules are implemented anyway, so they become correct the moment a publisher
+    appears. An earlier draft carried a `status_npc_published` flag to make "RUNNING"
+    mean something; with no producer anywhere in the tree it was removed rather than
+    shipped as a field implying a mechanism that does not exist.
 - **RawSPU local store mapping** — the window's LS half classifies as
   `unmapped_local_store` rather than being served, because it sits above our
   256 MiB of RAM. See the MMIO note above.

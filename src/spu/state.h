@@ -166,6 +166,58 @@ struct SpuState
 	std::array<u32, 4> out_intr_mbox{};
 	u32 out_intr_mbox_count = 0;
 
+	// ---- RawSPU control registers (PPU-visible MMIO) ----------------------
+	//
+	// These are the registers a PPU reaches through the RawSPU window rather than
+	// through SPU channels. They are kept apart from the channel state above
+	// because the reference keeps them apart too: `status`/`npc` live in one atomic
+	// pair that the *SPU thread* publishes (SPUThread.h:759-765), while the mailboxes
+	// are channels the SPU pushes and pops. Nothing in `src/` publishes into
+	// `status`/`npc` yet, so `SPU_NPC` and `SPU_Status` are a register file that
+	// only the PPU side can currently move. That coupling is the open half of this
+	// slice, and it is why `status` is not simply derived from `halted` here.
+
+	// `SPU_Status_offs`. Bit 0 is `SPU_STATUS_RUNNING` (SPUThread.h:129); the read
+	// side of `SPU_NPC_offs` masks on it, so it has to be a real stored bit and not
+	// a derived one.
+	u32 status = 0;
+
+	// `SPU_NPC_offs`. Reads back as 0 while `status` says RUNNING, so a guest that
+	// polls NPC to wait for the SPU to stop sees zero rather than a stale address.
+	u32 npc = 0;
+
+	// `SPU_RunCntl_offs`. The reference stores the written value and acts on it
+	// (SPUThread.h:756), reading it back verbatim.
+	u32 run_ctrl = 0;
+
+	// `Prxy_QueryMask_offs` and, less obviously, `Prxy_TagStatus_offs`: the
+	// reference returns this same field from both (RawSPUThread.cpp:192 and :244).
+	// Reproduced rather than corrected -- it is observable, and "fixing" it would
+	// be a divergence.
+	u32 mfc_prxy_mask = 0;
+
+	// `mfc_prxy_cmd`: the command the PPU assembles field-by-field through the
+	// window and then commits by reading `MFC_CMDStatus_offs`. Distinct from
+	// `mfc_param`, which is the channel-16..21 path.
+	MfcCommand mfc_prxy_cmd{};
+
+	// Which of the five command fields have been written since the last commit.
+	// Bit order is the reference's bitfield layout (SPUThread.h:700-709): a read of
+	// `MFC_CMDStatus_offs` only commits the command when all five are set, and
+	// reports a sequence error otherwise. This is the whole reason the PPU has to
+	// write all five registers before it can ask what happened.
+	//
+	//   bit 0 lsa   bit 1 eal   bit 2 eah   bit 3 tag_size   bit 4 cmd
+	u8 mfc_prxy_write_state = 0;
+
+	// Note on `status`/`npc`: the reference publishes these from the SPU thread, and
+	// reads `SPU_NPC_offs` as zero while `SPU_STATUS_RUNNING` is set. CellForge has no
+	// such publisher yet -- `spu_run` is a batch stepper with no scheduled thread and
+	// no running flag -- so nothing writes these two fields except the MMIO read/write
+	// side itself. That makes "RUNNING" a value the guest can observe but never a
+	// fact about execution. `SpuControlRegisters` deliberately reproduces the read
+	// rule anyway, so the behaviour is correct once a publisher appears.
+
 	void attach_memory(memory::MemorySpace* mem)
 	{
 		memory = mem;
@@ -180,6 +232,33 @@ struct SpuState
 			return false;
 		}
 		in_mbox[in_mbox_count++] = value;
+		return true;
+	}
+
+	// Outbound mailboxes hold *one* value, not four. The SPU pushes through
+	// channels 27/28 and the PPU pops through `SPU_Out_MBox_offs`, and a second
+	// push while a value is unread is dropped rather than queued -- so the count is
+	// always 0 or 1. Both return false when the value was dropped, which is the
+	// condition the channel write uses to decide whether to raise an event.
+	bool push_out_mailbox(u32 value)
+	{
+		if (out_mbox_count != 0)
+		{
+			return false;
+		}
+		out_mbox[0] = value;
+		out_mbox_count = 1;
+		return true;
+	}
+
+	bool push_out_intr_mailbox(u32 value)
+	{
+		if (out_intr_mbox_count != 0)
+		{
+			return false;
+		}
+		out_intr_mbox[0] = value;
+		out_intr_mbox_count = 1;
 		return true;
 	}
 
@@ -268,6 +347,12 @@ struct SpuState
 		out_mbox_count = 0;
 		out_intr_mbox.fill(0);
 		out_intr_mbox_count = 0;
+		status = 0;
+		npc = 0;
+		run_ctrl = 0;
+		mfc_prxy_mask = 0;
+		mfc_prxy_cmd = {};
+		mfc_prxy_write_state = 0;
 	}
 };
 

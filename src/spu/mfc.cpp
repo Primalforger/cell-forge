@@ -473,20 +473,16 @@ void spu_write_channel(SpuState& s, u32 ch, u32 value)
 	}
 	case spuch::OUT_MAILBOX:
 	{
-		if (s.out_mbox_count == 0)
+		if (s.push_out_mailbox(value))
 		{
-			s.out_mbox[0] = value;
-			s.out_mbox_count = 1;
 			set_event(s, spevent::SPU_MAILBOX_WRITTEN);
 		}
 		break;
 	}
 	case spuch::OUT_INTR_MAILBOX:
 	{
-		if (s.out_intr_mbox_count == 0)
+		if (s.push_out_intr_mailbox(value))
 		{
-			s.out_intr_mbox[0] = value;
-			s.out_intr_mbox_count = 1;
 			set_event(s, spevent::PU_INT_MAILBOX_AVAIL);
 		}
 		break;
