@@ -1,4 +1,4 @@
-# CellForge
+﻿# CellForge
 
 Research-grade PlayStation 3 emulator with hardware-adaptive CPU/GPU execution.
 
@@ -17,16 +17,16 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 
 Implemented so far:
 
-- **PPU** — instruction decoder, interpreter, x64 JIT, ELF loader
-- **SPU** — decoder, interpreter, JIT, MFC/DMA, 256 KiB local store, the RawSPU
+- **PPU** â€” instruction decoder, interpreter, x64 JIT, ELF loader
+- **SPU** â€” decoder, interpreter, JIT, MFC/DMA, 256 KiB local store, the RawSPU
   control registers with their real proxy transfers, and a run-control lifecycle
   that starts, stops, and publishes `SPU_Status`/`SPU_NPC`
-- **Memory** — 256 MiB main RAM, heap allocator, memory containers, shared
+- **Memory** â€” 256 MiB main RAM, heap allocator, memory containers, shared
   memory mapper
-- **Kernel** — 223 syscalls across threads, processes, synchronization,
+- **Kernel** â€” 223 syscalls across threads, processes, synchronization,
   events, timers, filesystem, PRX, and `sys_game`; a deterministic
   cooperative thread scheduler
-- **RSX** — NV40 command FIFO and decoder, a 64 KiB register file with
+- **RSX** â€” NV40 command FIFO and decoder, a 64 KiB register file with
   dirty-range snapshots, the draw-call state machine that turns
   `BEGIN`/`END`-bracketed register writes into coalesced draw calls, the
   guest-visible DMA control block, vertex attribute layout and fetch, and
@@ -47,7 +47,7 @@ Implemented so far:
   Draws are therefore resolved per range, not as a whole.
 
   A rebind with no vertices left after it cannot change the draw it was written
-  in, but it still lands in the register file — the reference does this in
+  in, but it still lands in the register file â€” the reference does this in
   `draw_clause::execute_pipeline_dependencies`, which calls `REGS(ctx)->decode`
   and so mutates the real registers rather than a per-draw scratch copy. The
   next draw therefore inherits it. `DrawPipeline::take_draws` writes the
@@ -85,7 +85,7 @@ The MMIO slice produced two more instances of the same shape, both worth keeping
 because both produced *plausible* results rather than obvious nonsense:
 
 - Every `MmioInterp` test in the first draft addressed EA 0. In `lwz rD, d(rA)`,
-  `rA == 0` does not mean "address by r0", it means no base register at all — and
+  `rA == 0` does not mean "address by r0", it means no base register at all â€” and
   `run_inst` stages the instruction word at EA 0, so the tests read their own
   instruction back as data and compared it against the expected register value.
   Four of them failed on a value that *looked* like a plausible load result. They
@@ -104,7 +104,7 @@ trusting a passing suite: a `<=` in place of a `<` changes exactly one address i
 the whole 512 MiB window, and no test happened to look at it until one did.
 
 The SPU register slice added two more of the same kind, and one of them is the most
-expensive single mistake in the repo's history so far — all 37 tests failed at once
+expensive single mistake in the repo's history so far â€” all 37 tests failed at once
 for one reason:
 
 - The test fixture built register addresses as `BASE + offset`. It should have been
@@ -120,7 +120,7 @@ for one reason:
   offsets are measured from `RAW_SPU_PROB_OFFSET`, not from the slot base, so they
   land at 0x5400C and 0x5C00C and are comfortably inside slot 0. A test asserting
   the wrong arithmetic caught it, which then let the cross-slot bound in `offset_of`
-  be *added* — a check the first draft had talked itself out of. Writing down why a
+  be *added* â€” a check the first draft had talked itself out of. Writing down why a
   bound is unnecessary is how you end up shipping without it; the arithmetic has to
   be pinned by a test, not by a comment.
 - Two mutations of the 19-mutation SPU campaign survived, and both were test gaps
@@ -131,7 +131,7 @@ for one reason:
   review, and both are the kind of thing a mutation pass finds in a minute.
 
 The proxy-transfer slice added three, and the first is the subtlest mistake in
-the SPU so far — it passed as a *direction bug* wearing a plausible costume:
+the SPU so far â€” it passed as a *direction bug* wearing a plausible costume:
 
 - The direction test asserted that `GET|BARRIER|FENCE|START` (`0x4B`) transfers.
   It is not a command. The proxy *dispatch* switch matches the raw byte while only
@@ -147,13 +147,13 @@ the SPU so far — it passed as a *direction bug* wearing a plausible costume:
   Off-by-one reasoning about an inclusive end, in the direction that made the
   implementation look stricter than it is.
 - Both bulk tests asserted bytes just outside the transfer window were
-  untouched, having poisoned only the window itself — so the spill checks were
+  untouched, having poisoned only the window itself â€” so the spill checks were
   comparing against memory the test had never written.
 
 And again three mutations survived, all test gaps rather than code gaps. A
 zero-sized transfer was exercised only at a *valid* address, so making the size
-gate `!= 1` — which makes zero-size transfers bounds-checked, the opposite of the
-reference — changed nothing observable. `SDCRZ`'s own bounds check and its
+gate `!= 1` â€” which makes zero-size transfers bounds-checked, the opposite of the
+reference â€” changed nothing observable. `SDCRZ`'s own bounds check and its
 null-memory fault had no test at all, because the one `SDCRZ` test used a good
 address with memory attached, which is the only case where either check does
 nothing.
@@ -179,9 +179,9 @@ same way -- by mutating rather than by reading:
   anything.
 
 Not yet started: audio and networking (the latter because RPCS3 gives nothing to
-check it against). The dispatch side of input is done end to end — the registry,
+check it against). The dispatch side of input is done end to end â€” the registry,
 the `cellPad` registration, and the PPU far jump that carries a guest `bl` into
-them — and a controller's state now reaches a handler through a real guest call.
+them â€” and a controller's state now reaches a handler through a real guest call.
 What is still missing is the frame loop that calls `InputSystem::poll()`. Track B
 (execution adapters, workload profiler, CUDA) is also outstanding.
 
@@ -190,18 +190,18 @@ What is still missing is the frame loop that calls `InputSystem::poll()`. Track 
 Deliberately parked, with the reason and the blocker noted so it can be picked
 up cold. Items marked **unverified** need a fact confirmed against the
 reference (the local RPCS3 checkout at `..\resources\rpcs3`) before any code
-is written — do not guess these constants, because getting them wrong fails
+is written â€” do not guess these constants, because getting them wrong fails
 silently rather than loudly.
 
 ### RSX
 
-- **RESOLVED — RSX local memory base is `0xC0000000`.** Confirmed as
+- **RESOLVED â€” RSX local memory base is `0xC0000000`.** Confirmed as
   `rsx::constants::local_mem_base` in `Emu/RSX/Utils/rsx_utils.h`, commented
   "known as constant", and now used by `src/rsx/rsx_address.cpp`. The earlier
   note that `cellGcmSys.cpp`'s `0x0E000000` was a candidate base was wrong:
   that one really is `gcmGetLocalMemorySize`, a *size*. Note this is the local
   memory (VRAM) window base, **not** the register page below.
-- **RESOLVED — guest commands reach the RSX through the FIFO in main memory,
+- **RESOLVED â€” guest commands reach the RSX through the FIFO in main memory,
   not through MMIO.** The two remaining "unverified" items about a register page
   base and a DMA window offset were chasing a page that does not exist the way
   the note assumed. Three findings settle it:
@@ -222,18 +222,18 @@ silently rather than loudly.
   packet count field, the auto-incrementing command register, the non-increment
   form, and the jump/call/return flow-control words. The register file those
   writes land in is a register-file *offset* space, resolved per location bit
-  through the iomap — which is what `src/rsx/rsx_address.cpp` does. There is no
+  through the iomap â€” which is what `src/rsx/rsx_address.cpp` does. There is no
   page base to find.
 - **The remaining real gap is handing the RSX its memory, not decoding it.**
   `AddressContext` carries a `read_bytes` callback so the library can fetch
   guest data without depending on emulator internals; address resolution itself
   never needs it, so a resolve-only context still works. What is still missing
-  is the *supplier* — wiring the callback to `MemorySpace` is the same
+  is the *supplier* â€” wiring the callback to `MemorySpace` is the same
   `src/memory/memory_space.h` work described below, and it is the prerequisite
   for the renderer rather than a blocker on register semantics.
-- **Renderer / `DrawCall` consumer — not started.** `DrawCall` is produced
+- **Renderer / `DrawCall` consumer â€” not started.** `DrawCall` is produced
   and tested but nothing consumes it yet.
-- **Index buffer base addressing — corrected.** RPCS3's `get_raw_index_array`
+- **Index buffer base addressing â€” corrected.** RPCS3's `get_raw_index_array`
   returns `ptr + min_index * type_size`, so the address of the first index
   element is moved by the *draw's* first index. The index base offset register
   (`kRegVertexDataBaseIndex`) takes no part in it: `get_index_from_base`
@@ -241,7 +241,7 @@ silently rather than loudly.
   read (RPCS3 `VKVertexBuffers.cpp`), so it belongs to whoever consumes the
   array, not to where the array lives. `ResolvedRange::first_index_ea` now
   applies the draw's first index and the element width.
-- **Index buffer consumer — done.** `src/rsx/index_span.cpp` is the other half
+- **Index buffer consumer â€” done.** `src/rsx/index_span.cpp` is the other half
   of the index path. `resolve_draw_addresses` yields the address of the first
   element and deliberately says nothing about the array's *contents*; this side
   takes the elements as a big-endian byte span, the way RPCS3's
@@ -254,19 +254,19 @@ silently rather than loudly.
   The scan reads either a span the caller already holds or guest memory through
   `AddressContext::read_bytes`, so a draw can be walked end to end without a
   renderer.
-- **Vertex data base offset register — done.** Address resolution
+- **Vertex data base offset register â€” done.** Address resolution
   (`src/rsx/rsx_address.cpp`) covers the 28-bit vertex-offset mask, the
   separate 20-bit index mask, local-memory and page-table dispatch, and the
   1 MiB continuity check. The registers themselves and the end-to-end
   resolution now live in `src/rsx/vertex_data_state.cpp`, which also carries
   the change-flag taxonomy (`vertex_base_changed`, `vertex_arrays_changed`,
   `index_base_changed`) used to invalidate a cached draw.
-- **Index array memory location and type — done.** `SET_INDEX_ARRAY_ADDRESS`
+- **Index array memory location and type â€” done.** `SET_INDEX_ARRAY_ADDRESS`
   exposes only bits [0,29), as expected. The location and element type both come
   from `SET_INDEX_ARRAY_DMA` (0x1820): location in bits [0,4), type in [4,8).
   Index buffers are no longer forced through main memory, and the element width
   is decoded rather than assumed.
-- **Vertex attribute unpacking — reframed after a second search.** Layout and
+- **Vertex attribute unpacking â€” reframed after a second search.** Layout and
   raw fetch are done (`src/rsx/vertex_fetch.cpp`), as is the constant-value
   register path (`src/rsx/vertex_data_registers.cpp`). The remaining part is
   converting raw   values to normalized floats: snorm16, unorm8, half float, and
@@ -275,7 +275,7 @@ silently rather than loudly.
 
   I had assumed RPCS3 CPU-unpacks these, and that assumption was wrong.
   Searching for `snorm`/`unorm` across all of `Emu` turns up only texture and
-  fragment-shader code — `VKFormats.cpp`, `VKDraw.cpp`, `GLDraw.cpp` and
+  fragment-shader code â€” `VKFormats.cpp`, `VKDraw.cpp`, `GLDraw.cpp` and
   friends. Every vertex-side match is *texture* format selection. RPCS3 does
   not unpack vertex attributes on the CPU at all: it maps `vertex_base_type` to
   a host `VkFormat`/`GLenum` and lets the GPU unpack. `VKFormats.cpp` is the
@@ -286,7 +286,7 @@ silently rather than loudly.
   So this is a design decision, not a lookup. Either model the host format
   mapping as RPCS3 does and stay unpack-free, or unpack on the CPU and diverge
   deliberately. Nothing above this layer depends on the choice.
-- **Vertex pipeline integration inputs — done.** The three values the draw
+- **Vertex pipeline integration inputs â€” done.** The three values the draw
   pipeline used to take from its caller are real register writes now, all found
   in `gcm_enums.h` and cross-checked against the NV4097 method table:
 
@@ -307,9 +307,9 @@ silently rather than loudly.
   Only `SET_VERTEX_DATA_BASE_OFFSET`, `SET_VERTEX_DATA_ARRAY_OFFSET` and
   `SET_VERTEX_DATA_BASE_INDEX` report change flags. `ARRAY_FORMAT` changes the
   resulting layout but has no flag in the reference, so none is claimed.
-- **Transform rate / modulo — done.** `src/rsx/transform_rate.cpp` decides how
-  many vertices share an attribute value — per-vertex, division (`i /
-  frequency`) or modulo (`i % frequency`) — and exposes which element a given
+- **Transform rate / modulo â€” done.** `src/rsx/transform_rate.cpp` decides how
+  many vertices share an attribute value â€” per-vertex, division (`i /
+  frequency`) or modulo (`i % frequency`) â€” and exposes which element a given
   vertex reads. The non-obvious part is the condition on the modulo case, which
   the reference spells out: the flag is set only when the range actually wraps,
   so a range that never reaches the frequency period is treated as per-vertex.
@@ -319,13 +319,13 @@ silently rather than loudly.
 
 ### Memory, MMIO and the PPU
 
-- **MMIO dispatch in `MemorySpace` — done, dispatch layer and device.**
+- **MMIO dispatch in `MemorySpace` â€” done, dispatch layer and device.**
   `MemorySpace` now decodes the RawSPU window and dispatches 32-bit accesses to a
   per-slot device. The decode rules turned out to be small and fully referenceable:
   - the window is `RAW_SPU_BASE_ADDR = 0xE0000000` with `RAW_SPU_OFFSET =
     0x100000` per thread slot (`SPUThread.h:174-175`), and
     `ppu_read_mmio_aware_u32` (`PPUThread.cpp:568-594`) special-cases nothing
-    else — an address below the base is an ordinary read, full stop;
+    else â€” an address below the base is an ordinary read, full stop;
   - inside a slot, `(ea - base) % RAW_SPU_OFFSET + 3 < SPU_LS_SIZE (0x40000)`
     selects the local store, and that branch is **deliberately empty** upstream:
     RawSPU's LS really is guest memory, so it falls through to the plain access.
@@ -374,7 +374,7 @@ silently rather than loudly.
     (`unmapped_local_store`) rather than sharing a code with a bad register
     offset, because "missing mapping" and "decode bug" are different problems.
     When the LS mapping lands, `MmioInterp.AStoreToTheUnmappedLocalStoreHaltsTheThread`
-    is the test that has to change — to a passing store, not to a deletion.
+    is the test that has to change â€” to a passing store, not to a deletion.
   - **Failure is an enum, not a bool.** `AccessResult` separates `no_device` from
     `unknown_register` from `unmapped_local_store`, because the failure mode this
     layer exists to prevent is a control register that silently reads as zero, and
@@ -389,7 +389,7 @@ silently rather than loudly.
   Two things it deliberately does *not* do. `vm::check_addr(..., page_executable)`
   is not reproduced, because `MemorySpace` has no protection model at all (see the
   far-jump note below for the one place that matters). And `kMmioSlots` is 8 while
-  the address space decodes 512 slots — an address in an unsupported slot is
+  the address space decodes 512 slots â€” an address in an unsupported slot is
   `no_device`, because indexing the array with a slot number that came straight
   out of a 32-bit address is an out-of-bounds read waiting to happen. Both of
   those are load-bearing, not incidental: the mutation pass turns either one into
@@ -398,7 +398,7 @@ silently rather than loudly.
   The device side now exists as `SpuControlRegisters` (`src/spu/mmio.{h,cpp}`), so
   a slot has something behind it; see the SPU register slice below for what it does
   and, more importantly, what it deliberately does not do yet.
-- **PPU store path and JIT integration — deferred, but less urgent than it
+- **PPU store path and JIT integration â€” deferred, but less urgent than it
   looked.** The x64 JIT emits guest stores directly (`src/ppu/jit/emitter.h`),
   so a control-register store has to be intercepted in the interpreter *and* the
   JIT. The new fact is that **the JIT is not on the live execution path**:
@@ -408,7 +408,7 @@ silently rather than loudly.
   "least test-covered code in the repo" risk applies only to that second step.
   The register semantics are already pinned with tests, which is what makes the
   split safe.
-- **Emulator device registry — done, see "Other subsystems".** `boot_elf` takes an
+- **Emulator device registry â€” done, see "Other subsystems".** `boot_elf` takes an
   optional `EmulatedDevices`, so the registry has somewhere to live and
   `cellPad` is registered against it, and a PPU far jump now carries a guest
   `bl` into it. What remains for control registers is the MMIO dispatch above,
@@ -416,7 +416,7 @@ silently rather than loudly.
 
 ### Other subsystems
 
-- **Networking syscalls — blocked on a reference, not on effort.** `sys_net_*` is
+- **Networking syscalls â€” blocked on a reference, not on effort.** `sys_net_*` is
   the obvious next category and the kernel can host it easily, but RPCS3 gives
   nothing to check it against: all 53 `sys_net_*` functions in
   `Emu/Cell/Modules/sys_net_.cpp` are stubs whose entire body is
@@ -425,7 +425,7 @@ silently rather than loudly.
   one games actually call, is absent entirely.
 
   This matters beyond tidiness. Copying the reference here would mean
-  `sys_net_socket` returning descriptor 0 for every socket — a plausible-looking
+  `sys_net_socket` returning descriptor 0 for every socket â€” a plausible-looking
   value that lets a game run on until it misbehaves much later, instead of
   failing cleanly. A correct implementation needs the sockaddr struct layouts,
   the errno mapping, the non-blocking rules and the `sys_net_socketpoll`
@@ -440,22 +440,22 @@ silently rather than loudly.
 
   So the work is not "add rows to `kSyscallTable`" the way the other 223 were.
   It needs (a) a host-library layer that intercepts guest calls to a library
-  export, which does not exist here — `sys_prx_*` is bookkeeping that hands back
-  module ids and does not execute or stand in for a module — and (b) a
+  export, which does not exist here â€” `sys_prx_*` is bookkeeping that hands back
+  module ids and does not execute or stand in for a module â€” and (b) a
   controller backend, since there is no hardware behind it.
 
   The *semantics* are well documented by the reference: `cellPad.cpp` is largely
   real (23 registered functions against 12 `todo` markers), so port limits,
   uninitialized/no-device error ordering, the `CellPadData` layout and the
   press/sensor mode state can all be derived as the RSX work was. That is the
-  easy part, and it is worth doing on its own — as a self-contained pad state
-  model, testable without any dispatch layer — before deciding how a guest call
+  easy part, and it is worth doing on its own â€” as a self-contained pad state
+  model, testable without any dispatch layer â€” before deciding how a guest call
   would reach it.
 
   **Done, in two layers.** The state model is `src/pad` (73 tests, derived from
   the reference rather than from the shape of the code). Below it, `src/input` is
-  the Input API the roadmap asks for at section 30 — PS3 Input → Input API →
-  Host Controller — which is what a real controller would feed. Neither is wired
+  the Input API the roadmap asks for at section 30 â€” PS3 Input â†’ Input API â†’
+  Host Controller â€” which is what a real controller would feed. Neither is wired
   to a dispatch layer, which was the point of doing them separately.
 
   What the state-model tests pin down:
@@ -465,7 +465,7 @@ silently rather than loudly.
     nonsense count is still ALREADY_INITIALIZED and not INVALID_PARAMETER;
   - the shared port prologue and its *order*, which is observable: an
     uninitialized system answers UNINITIALIZED even for port 999, and a
-    disconnected pad inside the range answers NO_DEVICE. Verified by mutation —
+    disconnected pad inside the range answers NO_DEVICE. Verified by mutation â€”
     swapping those two checks fails `UninitializedBeatsAnOutOfRangePort` and
     nothing else;
   - `CellPadInfo` and `CellPadInfo2` disagreeing in two ways a game can see.
@@ -473,8 +473,8 @@ silently rather than loudly.
     it to 7; and GetInfo clears the sticky ASSIGN_CHANGES bit *before* copying
     so it never appears, while GetInfo2 copies first so it appears exactly once
     and is gone from the next call. Also verified by mutation;
-  - `set_port_setting` taking the whole mask rather than a delta — asking for
-    sensor-off also turns press off — while `set_press_mode`/`set_sensor_mode`
+  - `set_port_setting` taking the whole mask rather than a delta â€” asking for
+    sensor-off also turns press off â€” while `set_press_mode`/`set_sensor_mode`
     touch one bit each and reject a pad lacking the capability, which
     `set_port_setting` never checks. All three return success for a port past
     the setting range, before any capability is consulted;
@@ -484,13 +484,13 @@ silently rather than loudly.
   - the ~10ms sensor resend window, which re-reports on a cadence even when
     nothing moved, and is absent entirely with sensors off;
   - that a cleared buffer is *not* all zeros (sticks rest at 128, the
-    accelerometer with 1G off Y) — but that a fresh controller reaches those
+    accelerometer with 1G off Y) â€” but that a fresh controller reaches those
     resting values through its seeded input list rather than through
     `clear_pad_buffer`, because `CellPadData data{}` is zero-initialized and
     `cellPadInit` never plants them;
   - the LDD path, including that `cellPadLddGetPortNo` answers **FATAL** where
     `cellPadLddUnregisterController` answers **NO_DEVICE** for the identical
-    situation (an in-range port that is not an LDD controller) — an
+    situation (an in-range port that is not an LDD controller) â€” an
     inconsistency upstream flagged itself as "might be incorrect"
     (cellPad.cpp:1258-1259 against :1282-1283), reproduced deliberately rather
     than smoothed over. This model had it wrong: unregister answered FATAL,
@@ -506,8 +506,8 @@ silently rather than loudly.
     the buffer an LDD caller is in a position to get right and the model is not.
     Mutation-checked: putting the regeneration back fails
     `TheInsertedBufferOwnsSlotsZeroAndOne` and nothing else, so no other test had
-    come to depend on it. A companion test pins the other half — an ordinary
-    port's slot 1 *is* the model's own metadata — so the exemption cannot be
+    come to depend on it. A companion test pins the other half â€” an ordinary
+    port's slot 1 *is* the model's own metadata â€” so the exemption cannot be
     mistaken for "the header is never written".
 
   The same audit found `get_info2` already correct: `device_capability` and
@@ -515,8 +515,8 @@ silently rather than loudly.
   (cellPad.cpp:989-990), and the sticky ASSIGN_CHANGES bit is cleared *after* the
   copy, so it shows up in exactly one query. Both were left alone.
 
-  The two digital words reuse bit values across them — START is 0x08 in word 1
-  and L1 is also 0x08 in word 2 — so the button type is split into
+  The two digital words reuse bit values across them â€” START is 0x08 in word 1
+  and L1 is also 0x08 in word 2 â€” so the button type is split into
   `Digital1Button` and `Digital2Button`. The reference gets away with one enum
   because it has two separate switches; a caller of the model cannot, and a
   single flat enum would have routed every press to the wrong word.
@@ -550,7 +550,7 @@ silently rather than loudly.
   rather than SDL2 for one API**: SDL2 has no gamepad sensor interface, so the
   accelerometer and gyro a PS3 pad reports would simply be unavailable. The
   reference made the same choice. It is split so that only
-  `sdl_device_source.cpp` includes SDL — the mapping, the translation and the
+  `sdl_device_source.cpp` includes SDL â€” the mapping, the translation and the
   controller all sit behind a `DeviceSource` interface, so the whole backend is
   exercised with no controller attached.
 
@@ -567,16 +567,16 @@ silently rather than loudly.
   - **A stick's raw counts have to be rescaled before the deadzone sees them.**
     `NormalizeStickDeadzone` divides by 255 to get a magnitude, but `ConvertAxis`
     does *not* clamp what comes out, so an SDL count handed straight through
-    reports 2127 instead of 255 — a stick thrown several times past its stops.
+    reports 2127 instead of 255 â€” a stick thrown several times past its stops.
     The reference avoids this by normalizing each direction through
     `NormalizeStickInput` first and only then differencing the two directions
     (PadHandler.cpp:458 and :773). The deadzone is a *fraction* of travel either
     way, so it survives the rescale unchanged.
   - **The accelerometer's sign flip belongs to the mapping, not the translation.**
     SDL reports the device's own frame and the reference negates all three axes
-    getting to a DS3's (sdl_pad_handler.cpp:665-667) — but not the gyro, which it
+    getting to a DS3's (sdl_pad_handler.cpp:665-667) â€” but not the gyro, which it
     scales as it stands (:684), because a DS3 already reads rotation that way
-    round. So it is `MotionBinding::inverted`, while the m/s² and rad/s to
+    round. So it is `MotionBinding::inverted`, while the m/sÂ² and rad/s to
     milli-unit conversions are `translate`'s, since those are properties of SDL's
     API rather than of a DS3.
 
@@ -587,7 +587,7 @@ silently rather than loudly.
 
   `InputSystem` puts each gamepad on the lowest free pad port and drops the ones
   that go away, enumerating rather than tracking SDL events so a controller
-  already attached at startup is found. Nothing calls its `poll()` yet — the
+  already attached at startup is found. Nothing calls its `poll()` yet â€” the
   emulator is still a headless ELF runner with no frame loop, and inventing one to
   hang this off seemed worse than leaving the layer complete and unwired.
 
@@ -597,7 +597,7 @@ silently rather than loudly.
 - **The module registry and the host-library interception layer are `src/device`.**
   `ppu_module_manager` in RPCS3 is a per-module table keyed by function id, and a
   game reaches `libpad.sprx` by having the PPU call into it. Both halves are now
-  reproduced — the table in `src/device`, and the call itself in
+  reproduced â€” the table in `src/device`, and the call itself in
   `src/ppu/far_jump.cpp`.
 
   **Done: `src/device/fnid`, `device_registry` and `guest_memory` (26 tests), plus
@@ -617,7 +617,7 @@ silently rather than loudly.
     discarded whole, exports included, rather than merging.
   - a duplicate FNID **inside** a module is refused, matching
     `access_static_function` throwing (PPUModule.cpp:118). The reference throws
-    where this returns `false` — registration failure is a link-time condition
+    where this returns `false` â€” registration failure is a link-time condition
     here, so there is no caller to catch it, but the *state* is the same: the
     colliding export is dropped and the original survives.
   - **FNID is SHA-1**, not a checksum: `name` plus a fixed 16-byte suffix, first
@@ -625,7 +625,7 @@ silently rather than loudly.
     be checked against something other than the implementation, and pinned
     against six reference ids plus names either side of the 64-byte SHA-1 block
     boundary. Both endianness of the read and the presence of the suffix are
-    mutation-checked, as is SHA-1's 56-mod-64 padding rule — dropping it breaks
+    mutation-checked, as is SHA-1's 56-mod-64 padding rule â€” dropping it breaks
     37 tests.
   - exports dispatch by FNID but are also reachable **by name**, because the name
     is the only handle a developer has on a symbol; `REG_FNID` exists so a symbol
@@ -640,8 +640,8 @@ silently rather than loudly.
 
   `src/pad/pad_device.cpp` sits on top of that and registers 19 of `cellPad`'s
   entry points, marshalling guest pointers to and from XDR big-endian through
-  `guest_memory.h`. Three are deliberately not registered —
-  `cellPadPeriphGetInfo`, `cellPadPeriphGetData` and `cellPadFilterIIRInit` —
+  `guest_memory.h`. Three are deliberately not registered â€”
+  `cellPadPeriphGetInfo`, `cellPadPeriphGetData` and `cellPadFilterIIRInit` â€”
   because the reference implements the first two as `todo` stubs with no
   behaviour to copy. `cellPadInit`'s `ppu_thread&` argument is dropped: it is
   not guest state, and keeping it would shift `max_connect` into r4 and make
@@ -655,7 +655,7 @@ silently rather than loudly.
   seeds both slots with junk and reads them back.
 
   **Referenceable, and then implemented. An earlier note here said the
-  guest-side call was not referenceable, and that was wrong** — I had assumed
+  guest-side call was not referenceable, and that was wrong** â€” I had assumed
   the marshalling lived in `_sceErmodStart`, whose implementation is in
   `Emu/FS/sys_ermod.h` and `Emu/Cell/Module.cpp`, neither of which is in the
   local checkout. It does not.
@@ -671,7 +671,7 @@ silently rather than loudly.
   - `ppu_get_exported_func_addr(fnid, module_name)` is one line
     (`PPUModule.cpp:699-702`): a lookup of `(module_name, fnid)` in
     `ppu_linkage_info`. That is the bridge to the module registry, and it is a
-    table lookup — which is what `DeviceRegistry` already is.
+    table lookup â€” which is what `DeviceRegistry` already is.
   - `flink.export_addr = target - 4` (`PPUModule.cpp:897`) is why the recorded
     address is four *below* the stub: the guest's `bl` lands on the stub and the
     arithmetic has to come back out one instruction later. On return,
@@ -693,7 +693,7 @@ silently rather than loudly.
   untouched. Two consequences of doing it here rather than there:
 
   - the check runs **before the fetch**, so a stub the loader never wrote is still
-    callable. That is not a convenience — a stub address is not ordinary guest
+    callable. That is not a convenience â€” a stub address is not ordinary guest
     memory, so a valid export call would otherwise fault as a bad fetch.
   - it only covers the interpreter. `ppu_run_jit` reaches the same code through
     its `ppu_step` fallback, but a branch that the JIT traces *into* a stub is not
@@ -710,8 +710,8 @@ silently rather than loudly.
     return trampoline instead, so LR is never written for an export. What is left
     is the part a guest can observe.
   - **LR and R2 are left untouched**, which is the one place this needed a
-    judgement call. The reference genuinely writes both — `gpr[2]` to `opd.rtoc`,
-    `lr` to a trampoline address (`:915-926`) — and then restores them in
+    judgement call. The reference genuinely writes both â€” `gpr[2]` to `opd.rtoc`,
+    `lr` to a trampoline address (`:915-926`) â€” and then restores them in
     `ppu_return_from_far_jump`. With no host stub the `rtoc` read is zero, so the
     round trip is the identity and the faithful *net* effect is that a call is
     transparent to both. This is flagged in the header as the spot to revisit if a
@@ -721,8 +721,8 @@ silently rather than loudly.
     JIT-compiled stub; there is no guest address four below anything here.
     Reproducing it would be trivia with no observable effect, which is worse than
     omitting it.
-  - a far jump with an *empty* module name is a different feature — a jump to
-    patched guest code, not a host export — and is not modelled. It therefore
+  - a far jump with an *empty* module name is a different feature â€” a jump to
+    patched guest code, not a host export â€” and is not modelled. It therefore
     *misses* rather than dispatching somewhere, which
     `FarJump.AnEmptyModuleNameDoesNotResolve` pins.
 
@@ -733,7 +733,7 @@ silently rather than loudly.
   host-side fields live at the *end* of the struct, past `nia`, and nothing is
   inserted ahead of the register block. And `FarJumpTable` holds its
   `DeviceRegistry` by reference fixed at construction rather than taking it per
-  call, which makes a mismatched table/registry pair unrepresentable — at the cost
+  call, which makes a mismatched table/registry pair unrepresentable â€” at the cost
   of `EmulatedDevices` having to be non-copyable and non-movable, since a move
   would leave the table pointing at the old object.
 
@@ -784,12 +784,12 @@ silently rather than loudly.
     `add_value` used. An earlier note in this file claimed it indexed `cia - 4`;
     it does not.
 
-- **Audio** — not started.
-- **PRX import resolution — blocked.** The one thing standing between the far
+- **Audio** â€” not started.
+- **PRX import resolution â€” blocked.** The one thing standing between the far
   jump and a real guest reaching `cellPad`. See the note under the module
   registry for which two struct layouts are missing and why guessing them is
   worse than leaving the gap visible.
-- **SPU `read_reg`/`write_reg` — decode, transfer and lifecycle all done; not
+- **SPU `read_reg`/`write_reg` â€” decode, transfer and lifecycle all done; not
   reachable from a guest.** `SpuControlRegisters` (`src/spu/mmio.{h,cpp}`) is a real
   `MmioDevice` attached to a slot, and it reproduces the decode and the read/write
   rules of `RawSPUThread::read_reg`/`write_reg` (`RawSPUThread.cpp:39-444`): the
@@ -814,8 +814,8 @@ silently rather than loudly.
   - **Nothing schedules the SPU.** `spu_run` is a batch stepper: it starts the SPU on
     entry, publishes `SPU_Status`/`SPU_NPC` on exit, and otherwise only advances when
     something calls it. `SPU_RunCntl` and `MFC_START_MASK` now really do start and
-    stop it — `spu_try_start` is `try_start` (`RawSPUThread.cpp:9-37`) and
-    `spu_try_stop` is the stop arm (`:385-405`) — but a guest cannot observe RUNNING
+    stop it â€” `spu_try_start` is `try_start` (`RawSPUThread.cpp:9-37`) and
+    `spu_try_stop` is the stop arm (`:385-405`) â€” but a guest cannot observe RUNNING
     from between two instructions the way it could against a real SPU thread, and a
     stop request is honoured by the next run rather than by the write that made it.
     That last one is a deliberate divergence: upstream's stop *spins* on `status` until
@@ -849,14 +849,14 @@ silently rather than loudly.
     structural rather than incidental:
 
     - **`cellforge_kernel` would have to link `cellforge_spu`.** This is the
-      dependency the note above has been calling undecided. There is no cycle —
-      `cellforge_spu` needs only `cellforge_memory` — so adding it is safe, but it
+      dependency the note above has been calling undecided. There is no cycle â€”
+      `cellforge_spu` needs only `cellforge_memory` â€” so adding it is safe, but it
       is the point at which the two halves of the machine stop being disjoint.
     - **`KernelSpu` cannot hold an `SpuState` by value.** `SpuState` embeds a
       `LocalStore` of `std::array<u8, 0x40000>` (`local_store.h:15-20`), so it is
       ~257 KiB and `std::vector<KernelSpu>` would grow by that per slot. It needs a
       `std::unique_ptr<spu::SpuState>` plus one for the device, which also puts
-      three lifetimes in play by hand — `MemorySpace` > `SpuState` > device —
+      three lifetimes in play by hand â€” `MemorySpace` > `SpuState` > device â€”
       because `attach_mmio` stores a bare pointer and nothing owns anything.
     - **There is no `detach_mmio`.** `attach_mmio(slot, nullptr)` is the only way to
       clear a slot (`memory_space.h:208-214`), so `handle_raw_spu_destroy`
@@ -869,7 +869,7 @@ silently rather than loudly.
       (`kernel.h:326`), `kMmioSlots = 8` (`memory_space.h:200`) and the address
       decode's 512 (`memory_space.h:257-260`). Nothing asserts that one fits inside
       the next. Reusing `KernelSpu::id` as the MMIO slot is in range *today* only
-      because 5 ≤ 8.
+      because 5 â‰¤ 8.
     - **`EmulatedDevices` is not where this belongs.** The registry is
       `(module, fnid) -> host function` reached by a far jump at a guest address;
       MMIO is `slot -> MmioDevice` reached by effective address. They share no type,
@@ -889,7 +889,7 @@ silently rather than loudly.
     `run_ctrl`, and `kSpuStatus*`/`kRunCntl*` moved out of `mmio.h` into `state.h`
     rather than being duplicated.
   - **`spu_run` has no cancellation check at all.** It exits on `halted`, on the
-    step budget, and on nothing else — so a stop request had nowhere to land. The
+    step budget, and on nothing else â€” so a stop request had nowhere to land. The
     identical loop in `spu_run_jit` (`jit.cpp:852`) has to gain the same condition,
     because its own comments promise the two are observably identical. They are now
     duplicated rather than factored out, so the parity test is what keeps the
@@ -929,13 +929,13 @@ silently rather than loudly.
   clears the pending stop flag (`spu.state -= cpu_flag::stop`), but that clear is
   unreachable here, because `spu_try_stop` refuses to arm a request unless RUNNING
   is set and every run that clears RUNNING also consumes the request. Shipping the
-  clear anyway would be a statement about a mechanism that does not exist — the same
+  clear anyway would be a statement about a mechanism that does not exist â€” the same
   mistake as the `status_npc_published` field removed earlier.
-- **RawSPU local store mapping** — the window's LS half classifies as
+- **RawSPU local store mapping** â€” the window's LS half classifies as
   `unmapped_local_store` rather than being served, because it sits above our
   256 MiB of RAM. See the MMIO note above.
-- **Memory Level 2** — not started.
-- **Track B** — execution adapters, workload profiler, CUDA.
+- **Memory Level 2** â€” not started.
+- **Track B** â€” execution adapters, workload profiler, CUDA.
 
 Run an image:
 
@@ -974,3 +974,9 @@ Run the CLI:
 ```powershell
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
+
+# Next Slice: Minimal SPU Scheduler
+
+- Goal: when an SPU is started via MMIO (SPU_RunCntl), have PpuKernel::run() advance it using spu::spu_run/interpreter so SPU programs can progress deterministically.
+- Scope: single-step/batch stepping running SPUs each kernel quantum (no host threads), tie to existing lifecycle (stop on halt/illegal), detach on destroy/reset.
+- Verification: add tests that run a tiny SPU microprogram started by MMIO and observe its side effects; keep all existing tests passing.
