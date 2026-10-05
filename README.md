@@ -975,8 +975,8 @@ Run the CLI:
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
 
-# Next Slice: Minimal SPU Scheduler
+# Next Slice: SPU MFC List Completion + Scheduler Polish
 
-- Goal: when an SPU is started via MMIO (SPU_RunCntl), have PpuKernel::run() advance it using spu::spu_run/interpreter so SPU programs can progress deterministically.
-- Scope: single-step/batch stepping running SPUs each kernel quantum (no host threads), tie to existing lifecycle (stop on halt/illegal), detach on destroy/reset.
-- Verification: add tests that run a tiny SPU microprogram started by MMIO and observe its side effects; keep all existing tests passing.
+- Goal: finish MFC list DMA semantics (stall-and-notify resume via MFC_WrListStallAck and proper LSA alignment/EA handling) and ensure scheduler correctly advances SPUs that become running via MMIO and halts on STOP/HALT.
+- Scope: harden spu_process_list resume paths, test PUTL/GETL with stall elements, verify SPU programs started by MMIO can complete and write results observable via MMIO/local store reads.
+- Verification: add focused MFC list tests; extend kernel SPU MMIO test with a tiny program that executes and stores a marker; all existing tests passing.
