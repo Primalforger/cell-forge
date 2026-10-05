@@ -59,7 +59,9 @@ struct BootResult
 // the module registry and the pad model after the boot; when null a local
 // instance is created and discarded. Either way the registry is populated, so
 // the guest-call entry point has somewhere to dispatch to (see
-// src/emulator/devices.h for why that entry point is not wired yet).
+// src/emulator/devices.h). Note that this registry is reached by a far jump at a
+// guest address; the MMIO window is a separate mechanism and no device is
+// attached to it here.
 BootResult boot_elf(const std::uint8_t* elf, std::size_t size,
                     std::uint64_t max_steps = 1ull << 22, EmulatedDevices* devices = nullptr);
 

@@ -351,6 +351,24 @@ silently rather than loudly.
     is a plain RAM access upstream and is one here too. Widening this would be an
     easy and wrong improvement: poking a status bit with a byte store is exactly
     the kind of thing firmware does, so the narrow rule is load-bearing.
+
+    It is narrower still than "the PPU's memory access", and one consequence is
+    worth writing down because it looks like a bug in the interpreter. Only
+    `read_u32`/`write_u32` ever touch `mmio_`, so everything that reaches memory by
+    another route bypasses the window completely: all little-endian `lx*`/`stx*`
+    forms, every byte/halfword/doubleword instantiation, instruction fetch, the
+    kernel's own `write_be_u32` out-params (`kernel.cpp:77-89`),
+    `device::guest_read`/`guest_write` (`device/guest_memory.h:32-67`), and SPU DMA,
+    which uses `MemorySpace::raw` directly. So `sys_raw_spu_create` writing the id
+    through an out-param does *not* go through the window, and a guest using
+    `stwex.` against a control register silently misses it.
+
+    `lmx` is the sharpest edge of this: `interpreter.cpp:2029` stores word 0 through
+    `st_be<u32>` (MMIO-aware) and bytes 1-3 through `st_be<u8>` (not), so a store-mixed
+    to a control register address **half-commits and then faults**. That is
+    upstream-faithful rather than accidental, and it is exactly the sort of thing
+    that would be "fixed" by accident while widening the access width for unrelated
+    reasons.
   - **The local store is reported, not served.** The window sits above our RAM, so
     the LS fall-through lands out of range. It gets its own `AccessResult`
     (`unmapped_local_store`) rather than sharing a code with a bad register
@@ -771,10 +789,8 @@ silently rather than loudly.
   jump and a real guest reaching `cellPad`. See the note under the module
   registry for which two struct layouts are missing and why guessing them is
   worse than leaving the gap visible.
-- **SPU thread-group and DMA lifecycle** — MFC/DMA and the local store exist;
-  the scheduling/lifecycle half is largely unverified.
-- **SPU `read_reg`/`write_reg` — register decode done; the transfer and lifecycle
-  half is not.** `SpuControlRegisters` (`src/spu/mmio.{h,cpp}`) is now a real
+- **SPU `read_reg`/`write_reg` — decode, transfer and lifecycle all done; not
+  reachable from a guest.** `SpuControlRegisters` (`src/spu/mmio.{h,cpp}`) is a real
   `MmioDevice` attached to a slot, and it reproduces the decode and the read/write
   rules of `RawSPUThread::read_reg`/`write_reg` (`RawSPUThread.cpp:39-444`): the
   17 register offsets, the MFC five-field commit with its sequence-error path,
@@ -806,9 +822,64 @@ silently rather than loudly.
     the SPU clears RUNNING, so the write is a synchronous join. There is no thread
     here to join, and blocking would deadlock a single-threaded emulator.
   - **`SpuControlRegisters` is never instantiated in production.** It is constructed
-    only by the test fixture; `emulator.cpp` builds a throwaway `SpuState` on the
-    stack per boot with no device attached. So the lifecycle above is real but
-    unreachable from a guest until something wires a device to a slot.
+    only by the test fixture, so the lifecycle above is real but unreachable from a
+    guest. Tracing that produced a complete answer, and it is recorded here because
+    the obvious fix is a trap.
+
+    The good news first: everything else is already connected. `ld_be`/`st_be`
+    dispatch through `MemorySpace::read_u32`/`write_u32` to `mmio_device_for`,
+    `MmioDevice` and `attach_mmio` all exist, `cellforge_core` already links
+    `cellforge_spu` (`emulator/CMakeLists.txt:8`), and `emulator.cpp` already
+    includes `<spu/interpreter.h>`. The *entire* minimal fix is one `#include` and
+    four statements:
+
+    ```cpp
+    spu::SpuState raw_spu;
+    raw_spu.attach_memory(&mem);
+    spu::SpuControlRegisters regs{raw_spu, 0};
+    mem.attach_mmio(0, &regs);
+    ```
+
+    That is tempting, and it is **wrong**, for one reason: nothing ties slot 0 to the
+    guest. `handle_raw_spu_create` (`kernel.cpp:4077-4137`) allocates its own
+    `KernelSpu` and hands the guest `slot` as the id; it never looks at
+    `MemorySpace` and attaches nothing. Both numbering schemes happen to start at
+    zero, so a one-SPU title works by coincidence and a two-SPU title receives an id
+    with no device behind it. Separately, a guest that writes `SPU_RunCntl` and then
+    polls `SPU_Status` hangs forever, because nothing calls `spu_run`.
+
+    Doing it properly is a different amount of work, and the awkwardness is
+    structural rather than incidental:
+
+    - **`cellforge_kernel` would have to link `cellforge_spu`.** This is the
+      dependency the note above has been calling undecided. There is no cycle —
+      `cellforge_spu` needs only `cellforge_memory` — so adding it is safe, but it
+      is the point at which the two halves of the machine stop being disjoint.
+    - **`KernelSpu` cannot hold an `SpuState` by value.** `SpuState` embeds a
+      `LocalStore` of `std::array<u8, 0x40000>` (`local_store.h:15-20`), so it is
+      ~257 KiB and `std::vector<KernelSpu>` would grow by that per slot. It needs a
+      `std::unique_ptr<spu::SpuState>` plus one for the device, which also puts
+      three lifetimes in play by hand — `MemorySpace` > `SpuState` > device —
+      because `attach_mmio` stores a bare pointer and nothing owns anything.
+    - **There is no `detach_mmio`.** `attach_mmio(slot, nullptr)` is the only way to
+      clear a slot (`memory_space.h:208-214`), so `handle_raw_spu_destroy`
+      (`kernel.cpp:4139-4183`) has to remember to call it, and `reset_run_state()`'s
+      `spus_.clear()` (`kernel.cpp:613-615`) would otherwise leave `MemorySpace::mmio_`
+      pointing at freed storage. That is the trap in this whole item: it does not
+      crash at the `clear()`, it crashes on the next guest access to the slot, after
+      a `_sys_process_exit2` reboot.
+    - **The slot caps are three unrelated numbers**: `kRawSpuSlotCount = 5`
+      (`kernel.h:326`), `kMmioSlots = 8` (`memory_space.h:200`) and the address
+      decode's 512 (`memory_space.h:257-260`). Nothing asserts that one fits inside
+      the next. Reusing `KernelSpu::id` as the MMIO slot is in range *today* only
+      because 5 ≤ 8.
+    - **`EmulatedDevices` is not where this belongs.** The registry is
+      `(module, fnid) -> host function` reached by a far jump at a guest address;
+      MMIO is `slot -> MmioDevice` reached by effective address. They share no type,
+      no registration and no owner, `EmulatedDevices` has no `MemorySpace` member at
+      all (`devices.h:75-77`), and `MemorySpace` is a stack local inside `boot_elf`
+      (`emulator.cpp:95`) that neither the registry nor `PpuKernel` can see. There is
+      no machine object to hang a second device model off.
 
   Auditing the lifecycle blockers turned up four constraints that are not obvious
   from the register code and that shape the fix. They are recorded here because
