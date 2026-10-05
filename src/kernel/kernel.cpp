@@ -2,6 +2,7 @@
 
 #include "../memory/memory_space.h"
 #include "../ppu/interpreter.h"
+#include "../spu/interpreter.h"
 #include "../ppu/loader.h"
 #include "../ppu/state.h"
 #include "../spu/mmio.h"
@@ -8405,6 +8406,20 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 		ppu::PpuState& tctx = threads_[current_].ctx;
 
 		const u64 budget = std::min(quantum_, max_steps - total.steps);
+
+		// Step all running SPUs for this quantum slice. Do not create threads;
+		// a batch stepper is the correct minimal model for the existing tests.
+		if (!spus_.empty())
+		{
+			for (auto& spu : spus_)
+			{
+				if (spu.alive && spu.state != nullptr && !spu.state->halted)
+				{
+					spu::spu_run(*spu.state, budget);
+				}
+			}
+		}
+
 		const ppu::PpuRunResult part = ppu::ppu_run(tctx, budget);
 		total.steps += part.steps;
 		total.illegal = part.illegal;
