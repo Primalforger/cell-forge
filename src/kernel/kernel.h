@@ -6,12 +6,18 @@
 #include <cstddef>
 #include <cstdint>
 #include <iosfwd>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace cellforge::memory {
 class MemorySpace;
+}
+
+namespace cellforge::spu {
+struct SpuState;
+class SpuControlRegisters;
 }
 
 namespace cellforge::kernel {
@@ -830,11 +836,16 @@ struct KernelIntServ
 	u64 arg2 = 0;
 };
 
-// One raw or isolated SPU (ids 150/151/160/161, 233/234), kernel side. SPU
-// instruction execution is out of scope; the object mirrors rpcs3's LV2
-// control flow (slot allocation, per-class interrupt tag + mask) so every
-// syscall path that does not need SPU code behaves identically. The slot
-// index (0..kRawSpuSlotCount-1) is handed out as the spu id.
+// One raw or isolated SPU (ids 150/151/160/161, 233/234), kernel side. The slot
+// index (0..kRawSpuSlotCount-1) is handed out as the spu id, and it is also the
+// MMIO slot the register device is attached to, so the guest reaches this SPU at
+// RAW_SPU_BASE_ADDR + RAW_SPU_OFFSET * id -- the same numbering rpcs3's
+// RawSPUThread gets from its own construction.
+//
+// SPU instruction execution still has no scheduler; what this owns is the state
+// and the register window, which is what makes the id above mean something. The
+// interrupt tag/mask pair mirrors rpcs3's LV2 control flow so every syscall path
+// that does not need SPU code behaves identically.
 struct KernelSpu
 {
 	u32 id = 0;                       // slot index, used as the LV2 spu id
@@ -842,6 +853,28 @@ struct KernelSpu
 	bool isolated = false;            // would come from sys_isolated_spu_create (never here)
 	u32 tag[2] = {0, 0};              // interrupt tag id per class 0/2 (0 = none)
 	u64 mask[2] = {0, 0};             // interrupt mask per class 0/2
+
+	// The SPU itself, allocated by sys_raw_spu_create and released by
+	// sys_raw_spu_destroy. `state` holds a 256 KiB local store inline, so these
+	// are pointers rather than members -- by value a slot table would grow by
+	// 257 KiB per entry.
+	//
+	// `regs` borrows `state`, and members are destroyed in reverse declaration
+	// order, so `regs` goes first. Relying on that is deliberate but not subtle
+	// enough to be safe on its own: release_spu() resets them explicitly.
+	//
+	// These are the only owning references in the kernel, which is why ~PpuKernel
+	// is defined out of line in kernel.cpp -- the SpuControlRegisters base class is
+	// not complete here.
+	std::unique_ptr<spu::SpuState> state;
+	std::unique_ptr<spu::SpuControlRegisters> regs;
+
+	// Where `regs` is attached. MemorySpace::attach_mmio stores a bare pointer and
+	// offers no detach, so the slot has to be cleared explicitly before these die;
+	// forgetting it leaves a dangling pointer that is read by the next guest access
+	// to that slot, not by the free itself. Recorded per slot rather than once on
+	// the kernel because a handler only ever sees the current thread's MemorySpace.
+	memory::MemorySpace* mmio_mem = nullptr;
 };
 
 // One live user-memory allocation handed out by sys_memory_allocate (or
@@ -1027,6 +1060,13 @@ class PpuKernel
 {
 public:
 	PpuKernel();
+
+	// Out of line because KernelSpu holds a unique_ptr<SpuControlRegisters>, whose
+	// class definition is only visible in kernel.cpp. An inline destructor would
+	// instantiate unique_ptr's deleter in every translation unit that destroys a
+	// PpuKernel -- which is every kernel test and boot_elf -- and each of those
+	// would then need the complete type.
+	~PpuKernel();
 
 	// Registry: one `SyscallEntry` per known LV2 syscall, sorted ascending by
 	// id (binary-searched). Returns nullptr for unknown ids.
@@ -1442,6 +1482,12 @@ private:
 	// The synthetic VFS and the virtual clock are NOT reset here -- `run`
 	// clears those itself for a clean boot, while a reboot keeps the "HDD".
 	void reset_run_state();
+
+	// Detach a slot's register device from the MemorySpace it was attached to and
+	// release the SPU. Order matters: `regs` borrows `state`, and the MemorySpace
+	// holds a bare pointer to `regs`, so all three have to be unwound explicitly
+	// rather than left to member destruction order.
+	void release_spu(KernelSpu& spu);
 
 	// File subsystem helpers (slice N):
 	s32 find_fs_file(std::string_view path) const; // index into `fs_files_`, or -1

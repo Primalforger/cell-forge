@@ -1,15 +1,25 @@
 #include <cstdint>
 #include <cstring>
+#include <iostream>
 
 #include <gtest/gtest.h>
 
 #include "../../src/kernel/kernel.h"
 #include "../../src/memory/memory_space.h"
 #include "../../src/ppu/state.h"
+#include "../../src/spu/mmio.h"
+#include "../../src/spu/state.h"
 
 using namespace cellforge::kernel;
 using cellforge::ppu::PpuState;
+using cellforge::memory::AccessResult;
 using cellforge::memory::MemorySpace;
+
+// Namespace aliases, not using-declarations: `reg` and friends are namespaces.
+namespace reg = cellforge::spu::reg;
+namespace mfc = cellforge::spu::mfc;
+namespace mfcstatus = cellforge::spu::mfcstatus;
+namespace spu = cellforge::spu;
 
 namespace {
 
@@ -43,6 +53,22 @@ std::uint32_t std_inst(std::uint32_t rs, std::uint32_t ra, std::int32_t ds)
 std::uint32_t lwz(std::uint32_t rt, std::uint32_t ra, std::int16_t d)
 {
 	return (32u << 26) | (rt << 21) | (ra << 16) | (static_cast<std::uint32_t>(d) & 0xffffu);
+}
+
+// `stw`, and not `std_inst`: a store-double would commit word 0 through the MMIO
+// window and bytes 4-7 through the RAM path, and those bytes are past the end of
+// main RAM at a control-register address, so the thread would fault on the tail of
+// a store the guest believes succeeded.
+std::uint32_t stw(std::uint32_t rs, std::uint32_t ra, std::int16_t d)
+{
+	return (36u << 26) | (rs << 21) | (ra << 16) | (static_cast<std::uint32_t>(d) & 0xffffu);
+}
+
+// `ori`, to complete a 32-bit constant that `li` cannot hold. The MMIO base does
+// not fit in addi's signed 16-bit immediate, so a full address needs lis+ori.
+std::uint32_t ori(std::uint32_t rt, std::uint32_t ra, std::uint16_t imm)
+{
+	return (24u << 26) | (rt << 21) | (ra << 16) | imm;
 }
 
 std::uint32_t sc_inst()
@@ -89,6 +115,64 @@ void setup_syscall(PpuState& st, std::uint32_t id)
 	st.gpr[11] = id;
 	st.syscall = id;
 	st.halted = true;
+}
+
+// The window a guest uses for `slot`'s registers.
+//
+// The `reg::` constants are offsets from the *register block*, which begins
+// RAW_SPU_PROB_OFFSET into the slot, not at the slot base -- so the two have to be
+// added separately. A first draft of the SPU fixture returned `kBase + offset`
+// alone and put every access in the local store; see the note in
+// tests/spu/spu_mmio_tests.cpp. Restating the constants here with static_asserts
+// makes a drift on either side a compile error rather than a window that quietly
+// answers from somewhere else.
+constexpr std::uint32_t kProb = 0x00040000u;
+
+static_assert(kProb == cellforge::memory::kSpuLsSize);
+
+// The two halves of a RawSPU slot: `offset` from the slot base lands in the local
+// store, `kProb` further in lands in the register window. Keeping them apart
+// matters -- the register window is only `kProb` bytes into a 1 MiB slot, so an
+// offset near the end of a slot wraps into the *next* slot instead of faulting
+// inside this one.
+std::uint32_t slot_ea(std::uint32_t slot, std::uint32_t offset)
+{
+	return cellforge::memory::kRawSpuBase + cellforge::memory::kRawSpuOffset * slot + offset;
+}
+
+std::uint32_t reg_ea(std::uint32_t slot, std::uint32_t offset)
+{
+	return slot_ea(slot, kProb + offset);
+}
+
+void init_raw_limit(PpuKernel& k, MemorySpace& mem, std::int16_t max_raw)
+{
+	PpuState c{mem};
+	c.gpr[3] = 6;
+	c.gpr[4] = static_cast<std::uint32_t>(max_raw);
+	setup_syscall(c, kSysSpuInitialize);
+	EXPECT_TRUE(k.dispatch(c).handled);
+	EXPECT_EQ(c.gpr[3], kCellOk);
+}
+
+// Creates a RawSPU and returns the id the kernel handed the guest.
+std::uint32_t create_raw_spu(PpuKernel& k, MemorySpace& mem, std::uint32_t out)
+{
+	PpuState c{mem};
+	c.gpr[3] = out;
+	setup_syscall(c, kSysRawSpuCreate);
+	EXPECT_TRUE(k.dispatch(c).handled);
+	EXPECT_EQ(c.gpr[3], kCellOk);
+	return rd32(mem.raw() + out);
+}
+
+void destroy_raw_spu(PpuKernel& k, MemorySpace& mem, std::uint32_t id)
+{
+	PpuState c{mem};
+	c.gpr[3] = id;
+	setup_syscall(c, kSysRawSpuDestroy);
+	EXPECT_TRUE(k.dispatch(c).handled);
+	EXPECT_EQ(c.gpr[3], kCellOk);
 }
 
 } // namespace
@@ -537,4 +621,228 @@ TEST(SyncRunSpu, RawSpuLifecycle)
 	ASSERT_EQ(k.int_tag_count(), 2u);          // shared pool: tag ids 1 and 2
 	EXPECT_TRUE(k.int_tag_at(0).alive);
 	EXPECT_TRUE(k.int_tag_at(1).alive);
+}
+// ---------------------------------------------------------------------------
+// The guest's spu id is its MMIO slot
+//
+// Everything above this line tests the syscall bookkeeping. These test the other
+// half: that the id the guest is handed is the slot it can then use, which is
+// what makes RawSPU control registers reachable at all. Before the kernel owned
+// the SPU, a guest lwz from 0xE0044000 got `no_device`, which the interpreter
+// reports as illegal and halts on.
+// ---------------------------------------------------------------------------
+
+TEST(SpuSlotWiring, TheIdIsTheMmioSlot)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	init_raw_limit(k, mem, 5);
+
+	// Nothing is behind the window before a RawSPU exists. Pinned because the fix
+	// for this could equally have been "attach one device to the emulator at boot",
+	// which would leave this test passing and the id still meaningless.
+	std::uint32_t v = 0;
+	EXPECT_EQ(mem.read_u32(reg_ea(0, reg::kSpuStatus), v), AccessResult::no_device);
+
+	ASSERT_EQ(create_raw_spu(k, mem, 0x2000), 0u);
+	EXPECT_EQ(mem.read_u32(reg_ea(0, reg::kSpuStatus), v), AccessResult::ok);
+	EXPECT_EQ(v, 0u); // a fresh SPU is not running
+
+	ASSERT_EQ(create_raw_spu(k, mem, 0x2004), 1u);
+	EXPECT_EQ(mem.read_u32(reg_ea(1, reg::kSpuStatus), v), AccessResult::ok);
+	EXPECT_EQ(v, 0u);
+
+	// Two SPUs, two devices, two windows -- not one device reachable twice. This is
+	// the assertion that a hardcoded slot 0 fails and a per-slot attach passes.
+	EXPECT_EQ(mem.write_u32(reg_ea(1, reg::kSpuRunCntl), 1u), AccessResult::ok);
+	EXPECT_EQ(mem.read_u32(reg_ea(1, reg::kSpuStatus), v), AccessResult::ok);
+	EXPECT_EQ(v, spu::kSpuStatusRunning);
+	EXPECT_EQ(mem.read_u32(reg_ea(0, reg::kSpuStatus), v), AccessResult::ok);
+	EXPECT_EQ(v, 0u);
+
+// Attaching a device must not turn the rest of the slot into a RAM window: an
+	// offset in the register half that the device does not implement is still
+	// `unknown_register`. The offset has to stay inside the slot -- at 0x7FFFFC it
+	// wraps past the 1 MiB slot into the next slot's local store instead.
+	EXPECT_EQ(mem.read_u32(reg_ea(0, 0x10000u), v), AccessResult::unknown_register);
+
+	// And the local store half of each slot is still reported, not served. That
+	// half starts at the slot base, not at `kProb`.
+	EXPECT_EQ(mem.read_u32(slot_ea(0, 0x100u), v), AccessResult::unmapped_local_store);
+}
+
+TEST(SpuSlotWiring, DestroyDetachesTheWindow)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	init_raw_limit(k, mem, 5);
+	ASSERT_EQ(create_raw_spu(k, mem, 0x2000), 0u);
+
+	std::uint32_t v = 0;
+	ASSERT_EQ(mem.read_u32(reg_ea(0, reg::kSpuStatus), v), AccessResult::ok);
+
+	destroy_raw_spu(k, mem, 0);
+
+	// rpcs3 destroys the RawSPUThread, which takes its register window with it. A
+	// guest still holding the dead id must not reach freed storage, and this is the
+	// assertion that does it: `no_device` rather than a plausible register value.
+	EXPECT_EQ(mem.read_u32(reg_ea(0, reg::kSpuStatus), v), AccessResult::no_device);
+
+	// A second destroy is ESRCH, not a double detach.
+	PpuState c{mem};
+	c.gpr[3] = 0;
+	setup_syscall(c, kSysRawSpuDestroy);
+	ASSERT_TRUE(k.dispatch(c).handled);
+	EXPECT_EQ(c.gpr[3], kCellEsrch);
+	EXPECT_EQ(mem.read_u32(reg_ea(0, reg::kSpuStatus), v), AccessResult::no_device);
+}
+
+TEST(SpuSlotWiring, AReusedSlotGetsAFreshSpu)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	init_raw_limit(k, mem, 5);
+	ASSERT_EQ(create_raw_spu(k, mem, 0x2000), 0u);
+
+	std::uint32_t v = 0;
+	ASSERT_EQ(mem.write_u32(reg_ea(0, reg::kSpuRunCntl), 1u), AccessResult::ok);
+	ASSERT_EQ(mem.read_u32(reg_ea(0, reg::kSpuStatus), v), AccessResult::ok);
+	ASSERT_EQ(v, spu::kSpuStatusRunning);
+
+	destroy_raw_spu(k, mem, 0);
+	ASSERT_EQ(create_raw_spu(k, mem, 0x2004), 0u); // the same slot, handed out again
+
+	// The window is live again and behind it is a *new* SPU. The old one had RUNNING
+	// set, so reading that here would mean the device outlived the state it borrows
+	// -- which is the failure mode of overwriting the reused entry in place.
+	EXPECT_EQ(mem.read_u32(reg_ea(0, reg::kSpuStatus), v), AccessResult::ok);
+	EXPECT_EQ(v, 0u);
+}
+
+TEST(SpuSlotWiring, TheTableRebuildDetachesEveryWindow)
+{
+	MemorySpace mem;
+	PpuKernel k;
+
+	program(mem, 0x100, {
+		li(3, 6), li(4, 5), li(11, kSysSpuInitialize), sc_inst(),
+		li(3, 0x2000), li(11, kSysRawSpuCreate), sc_inst(),
+		li(3, 0x2004), li(11, kSysRawSpuCreate), sc_inst(),
+		li(3, 0), li(11, kSysProcessExit), sc_inst(),
+	});
+	PpuState first{mem};
+	first.nia = 0x100;
+	ASSERT_TRUE(k.run(first, 256).exited);
+	ASSERT_EQ(k.spu_count(), 2u);
+
+	std::uint32_t v = 0;
+	ASSERT_EQ(mem.read_u32(reg_ea(0, reg::kSpuStatus), v), AccessResult::ok);
+	ASSERT_EQ(mem.read_u32(reg_ea(1, reg::kSpuStatus), v), AccessResult::ok);
+
+	// Rebuilding the kernel tables must take the windows with it. The guest's
+	// MemorySpace outlives every rebuild -- boot_elf declares the space before the
+	// kernel, and the same `reset_run_state` runs at the top of every `run` and
+	// inside `_sys_process_exit2`'s reboot -- so a plain clear() would leave the
+	// window pointing at freed storage, and the failure would surface on the next
+	// process's access rather than here.
+	program(mem, 0x100, { li(3, 0), li(11, kSysProcessExit), sc_inst() });
+	PpuState second{mem};
+	second.nia = 0x100;
+ASSERT_TRUE(k.run(second, 256).exited);
+
+	EXPECT_EQ(k.spu_count(), 0u);
+	EXPECT_EQ(mem.read_u32(reg_ea(0, reg::kSpuStatus), v), AccessResult::no_device);
+	EXPECT_EQ(mem.read_u32(reg_ea(1, reg::kSpuStatus), v), AccessResult::no_device);
+}
+
+TEST(SpuSlotWiring, TheKernelDetachesWhatItAttachedOnDestruction)
+{
+	MemorySpace mem;
+	{
+		PpuKernel k;
+		init_raw_limit(k, mem, 5);
+		ASSERT_EQ(create_raw_spu(k, mem, 0x2000), 0u);
+		std::uint32_t v = 0;
+		ASSERT_EQ(mem.read_u32(reg_ea(0, reg::kSpuStatus), v), AccessResult::ok);
+	}
+	// Same hazard as the process-exit case, one level out: a kernel destroyed while
+	// a guest SPU is live would leave the window dangling on the way out.
+	std::uint32_t v = 0;
+	EXPECT_EQ(mem.read_u32(reg_ea(0, reg::kSpuStatus), v), AccessResult::no_device);
+}
+
+TEST(SpuSlotWiring, TheSpuSharesThePpusAddressSpace)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	init_raw_limit(k, mem, 5);
+ASSERT_EQ(create_raw_spu(k, mem, 0x2000), 0u);
+
+	std::uint32_t v = 0;
+	put32(mem.raw() + 0x1000, 0xDEADBEEFu);
+	put32(mem.raw() + 0x1004, 0x12345678u);
+
+	// Drive the SPU's own proxy registers through the window, as a guest would.
+	// SDCRZ zero-fills a main-memory EA, so if the SPU had a private address space
+	// this would either fault or write somewhere invisible, and the pattern below
+	// would survive -- which is the whole assertion.
+	ASSERT_EQ(mem.write_u32(reg_ea(0, reg::kMfcLsa), 0u), AccessResult::ok);
+	ASSERT_EQ(mem.write_u32(reg_ea(0, reg::kMfcEah), 0u), AccessResult::ok);
+	ASSERT_EQ(mem.write_u32(reg_ea(0, reg::kMfcEal), 0x1000u), AccessResult::ok);
+	ASSERT_EQ(mem.write_u32(reg_ea(0, reg::kMfcSizeTag), (8u << 16) | 0u), AccessResult::ok);
+	ASSERT_EQ(mem.write_u32(reg_ea(0, reg::kMfcClassCmd), mfc::SDCRZ), AccessResult::ok);
+
+	// Reading the status word is what commits the command -- it is the access an lwz
+	// on SPU_ClassCmd2 makes on hardware -- and it is where the proxy reports back.
+	ASSERT_EQ(mem.read_u32(reg_ea(0, reg::kMfcCmdStatus), v), AccessResult::ok);
+	EXPECT_EQ(v, static_cast<std::uint32_t>(mfcstatus::ENQUEUE_SUCCESSFUL));
+
+	EXPECT_EQ(rd32(mem.raw() + 0x1000), 0u);
+	EXPECT_EQ(rd32(mem.raw() + 0x1004), 0u);
+
+	// The proxy reports success, and the SPU is still running -- so the zeroing was a
+	// completed transfer rather than the null-memory fault path, which leaves the
+	// target untouched. The status word alone cannot tell the two apart: a bounds
+	// failure reports ENQUEUE_SUCCESSFUL too.
+	ASSERT_TRUE(k.spu_at(0).state != nullptr);
+	EXPECT_FALSE(k.spu_at(0).state->halted);
+}
+
+TEST(SpuSlotWiring, AGuestReachesTheWindowThroughLwzAndStw)
+{
+	MemorySpace mem;
+	program(mem, 0x100, {
+		li(3, 6), li(4, 5), li(11, kSysSpuInitialize), sc_inst(),
+		li(3, 0x2000), li(11, kSysRawSpuCreate), sc_inst(),
+		lis(4, 0xE004), ori(4, 4, 0x401C),               // r4 = &SPU_RunCntl[0]
+		li(3, 1), stw(3, 4, 0),                          // start the SPU
+		lis(4, 0xE004), ori(4, 4, 0x4024),               // r4 = &SPU_Status[0]
+		lwz(5, 4, 0),                                    // r5 = status
+		std_inst(5, 0, 0x3000),                           // publish it
+		li(3, 0), li(11, kSysProcessExit), sc_inst(),
+	});
+	PpuState st{mem};
+	st.nia = 0x100;
+	PpuKernel k;
+
+	// End to end through the real interpreter: init and create as syscalls, then a
+	// `stw` into and an `lwz` out of the register window. Anything missing from the
+	// path -- the attach, the 32-bit big-endian routing, the slot arithmetic -- shows
+	// up as an illegal instruction here rather than as a wrong value.
+	const KernelRunResult r = k.run(st, 256);
+	ASSERT_TRUE(r.exited) << "illegal=" << r.illegal << " deadlock=" << r.deadlock;
+	EXPECT_FALSE(r.illegal);
+	EXPECT_EQ(rd32(mem.raw() + 0x2000), 0u); // the id the guest was handed
+
+	// `std` is a doubleword store and `gpr` is 64-bit wide, so the guest parks the
+	// whole register here: `lwz` zero-extended the status into it, and the low word
+	// is what a 32-bit guest would have observed.
+	EXPECT_EQ(rdu64(mem.raw() + 0x3000), static_cast<std::uint64_t>(spu::kSpuStatusRunning));
+
+	// Cross-check the same register outside the interpreter, so a failure says
+	// whether the guest's read was wrong or the window was.
+	ASSERT_EQ(k.spu_count(), 1u);
+	std::uint32_t v = 0;
+	ASSERT_EQ(mem.read_u32(reg_ea(0, reg::kSpuStatus), v), AccessResult::ok);
+	EXPECT_EQ(v, spu::kSpuStatusRunning);
 }

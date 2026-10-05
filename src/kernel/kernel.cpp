@@ -4,6 +4,8 @@
 #include "../ppu/interpreter.h"
 #include "../ppu/loader.h"
 #include "../ppu/state.h"
+#include "../spu/mmio.h"
+#include "../spu/state.h"
 
 #include <algorithm>
 #include <chrono>
@@ -11,6 +13,15 @@
 #include <iostream>
 
 namespace cellforge::kernel {
+
+// A raw SPU's id is its MMIO slot, so the two caps have to agree. They are
+// declared in two files (kRawSpuSlotCount here, MemorySpace::kMmioSlots in
+// memory_space.h) and nothing else relates them, so 5 <= 8 holding today is a
+// coincidence rather than an invariant. attach_mmio drops an out-of-range slot
+// silently, so without this a slot count above the MMIO cap would compile, pass
+// every test, and hand the guest an id with nothing behind it.
+static_assert(kRawSpuSlotCount <= memory::MemorySpace::kMmioSlots,
+              "every raw spu slot must be an MMIO slot the guest can reach");
 
 // Defined with the fs helpers below; forward-declared here so the early
 // exitspawn family (_sys_process_exit2, which sits with process dispatch) can
@@ -571,6 +582,36 @@ PpuKernel::PpuKernel()
 	reset_prx();
 }
 
+PpuKernel::~PpuKernel()
+{
+	// A guest SPU is still attached to its MemorySpace at this point: boot_elf
+	// declares the MemorySpace first, so it outlives this kernel, and a kernel
+	// destroyed mid-run would otherwise leave that window pointing at a device
+	// this destructor is about to free. Clearing it needs the pointer the slots
+	// recorded rather than a member of ours, which is what release_spu uses.
+	for (KernelSpu& spu : spus_)
+	{
+		release_spu(spu);
+	}
+}
+
+void PpuKernel::release_spu(KernelSpu& spu)
+{
+	// Clear the window first: `regs` is what MemorySpace holds, so this has to
+	// happen while `regs` is still alive. There is no detach_mmio --
+	// attach_mmio(slot, nullptr) is the only way -- and getting this wrong does
+	// not fault here, it faults on the next guest access to the slot.
+	if (spu.mmio_mem != nullptr && spu.regs != nullptr)
+	{
+		spu.mmio_mem->attach_mmio(spu.id, nullptr);
+	}
+	spu.mmio_mem = nullptr;
+	// Then the device, which borrows the state, then the state itself. Both are
+	// reset explicitly rather than left to reverse declaration order.
+	spu.regs.reset();
+	spu.state.reset();
+}
+
 void PpuKernel::reset_memory()
 {
 	mem_allocs_.clear();
@@ -610,6 +651,16 @@ void PpuKernel::reset_run_state()
 	timers_.clear();
 	int_tags_.clear();
 	int_servs_.clear();
+	// Release before clear, not after: spus_ owns the SpuState each slot's
+	// register device borrows, and MemorySpace::mmio_ still points at those
+	// devices. `_sys_process_exit2` calls this while the guest's MemorySpace is
+	// very much alive, so a plain clear() would leave that window dangling and
+	// the failure would surface on the next process's access to the slot rather
+	// than here.
+	for (KernelSpu& spu : spus_)
+	{
+		release_spu(spu);
+	}
 	spus_.clear();
 	spu_initialized_ = false;
 	spu_max_raw_ = 0;
@@ -4123,11 +4174,30 @@ DispatchResult PpuKernel::handle_raw_spu_create(ppu::PpuState& s)
 	KernelSpu spu;
 	spu.id = slot;
 	spu.alive = true;
+
+	// Attach the RawSPU to the guest's window under its own id. This is what
+	// makes the id mean something: the guest now reaches this SPU's registers at
+	// RAW_SPU_BASE_ADDR + RAW_SPU_OFFSET * slot, which is the same address
+	// rpcs3 gives the RawSPUThread it creates here.
+	//
+	// The SPU's MFC proxy and DMA share the PPU's address space, so the state is
+	// pointed at the caller's MemorySpace rather than given one of its own; that
+	// is what lets a guest DMA into an SPU with a plain main-memory EA.
+	spu.state = std::make_unique<spu::SpuState>();
+	spu.state->attach_memory(&s.mem);
+	spu.regs = std::make_unique<spu::SpuControlRegisters>(*spu.state, slot);
+	spu.mmio_mem = &s.mem;
+	s.mem.attach_mmio(slot, spu.regs.get());
+
 	write_be_u32(s, out, slot);
 	s.gpr[3] = kCellOk;
 	if (reuse >= 0)
 	{
-		spus_[static_cast<std::size_t>(reuse)] = spu;
+		// The reused entry is already detached (destroy released it, or
+		// reset_run_state did), so overwriting it here drops nothing live.
+		KernelSpu& dst = spus_[static_cast<std::size_t>(reuse)];
+		release_spu(dst);
+		dst = std::move(spu);
 	}
 	else
 	{
@@ -4177,6 +4247,11 @@ DispatchResult PpuKernel::handle_raw_spu_destroy(ppu::PpuState& s)
 		}
 		tag.alive = false;
 	}
+	// rpcs3 destroys the RawSPUThread here, which takes its register window with
+	// it: a guest holding the old id can no longer reach it. Detaching is the
+	// observable half of that, and it is not automatic -- MemorySpace keeps a bare
+	// pointer to the device until told otherwise.
+	release_spu(spu);
 	spu.alive = false;
 	s.gpr[3] = kCellOk;
 	return DispatchResult::Continue;

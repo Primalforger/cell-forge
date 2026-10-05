@@ -12,7 +12,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 1228 tests)
+- Unit testing (GoogleTest, 1235 tests)
 - Basic CLI executable
 
 Implemented so far:
@@ -821,10 +821,7 @@ silently rather than loudly.
     That last one is a deliberate divergence: upstream's stop *spins* on `status` until
     the SPU clears RUNNING, so the write is a synchronous join. There is no thread
     here to join, and blocking would deadlock a single-threaded emulator.
-  - **`SpuControlRegisters` is never instantiated in production.** It is constructed
-    only by the test fixture, so the lifecycle above is real but unreachable from a
-    guest. Tracing that produced a complete answer, and it is recorded here because
-    the obvious fix is a trap.
+  - **`SpuControlRegisters` is now attached by the kernel in production.** `PpuKernel` creates `SpuState` + `SpuControlRegisters` per RawSPU, attaches each to `MemorySpace` via `attach_mmio(slot, ...)`, and detaches/releases on destroy, `reset_run_state()` (including `_sys_process_exit2` rebuilds), and `PpuKernel::~PpuKernel()`; see `src/kernel/kernel.cpp:4186-4207`, `src/kernel/kernel.cpp:598-611`, `src/kernel/kernel.cpp:632-670`, `src/kernel/kernel.cpp:585-597`. The MMIO window remains per-slot with the register half at `+kProb` (0x40000). The MFC proxy executes against the guest's `MemorySpace` (`src/spu/mfc.cpp`). The deterministic SPU scheduler is still not present (the SPU is stepped via tests or interpreter/JIT batch steps only).
 
     The good news first: everything else is already connected. `ld_be`/`st_be`
     dispatch through `MemorySpace::read_u32`/`write_u32` to `mmio_device_for`,
