@@ -975,8 +975,8 @@ Run the CLI:
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
 
-# Next Slice: SPU MFC Atomic Completion + Events (PUTQLLUC, Tag Updates)
+# Next Slice: SPU Channels + Events (RdAtomicStat Consistency, LLR_LOST, Tag Updates)
 
-- Goal: add PUTQLLUC test coverage and verify atomic commands complete with correct mfc_atomic_stat and tag updates; ensure LLR_LOST semantics remain correct.
-- Scope: add PUTQLLUC test; verify MFC_RdAtomicStat channel behavior and that atomic commands trigger tag completion as appropriate.
-- Verification: new MFC atomic tests; all existing tests passing (1243+).
+- Goal: verify MFC_RdAtomicStat channel semantics (read clears valid flag appropriately), ensure atomic commands trigger tag completion when applicable, and validate event signaling (SIGNAL1/SIGNAL2, DMA_TAG_STATUS_UPDATE) paths.
+- Scope: add targeted tests for channel reads and tag updates tied to atomics/list completions; harden existing behavior.
+- Verification: new tests; all existing tests passing (1244+).
