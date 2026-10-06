@@ -723,3 +723,20 @@ TEST(SpuMfc, AtomicPutQllucWritesUnconditionally)
 	read_ram(mem, 0x5000, got, 16);
 	EXPECT_EQ(memcmp(got,newd,16),0);
 }
+
+TEST(SpuMfc, AtomicStatReadClearsValidFlag)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	u8 buf[16]; for(int i=0;i<16;i++) buf[i]=0x11+i;
+	write_ram(mem, 0x5000, buf, 16);
+	spu_write_channel(st, spuch::MFC_LSA, 0x200);
+	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::GETLLAR);
+
+	EXPECT_TRUE(st.mfc_atomic_stat_valid);
+	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_ATOMIC_STAT), mfcatomic::GETLLAR_SUCCESS);
+	EXPECT_FALSE(st.mfc_atomic_stat_valid);
+}
