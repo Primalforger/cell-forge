@@ -740,3 +740,14 @@ TEST(SpuMfc, AtomicStatReadClearsValidFlag)
 	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_ATOMIC_STAT), mfcatomic::GETLLAR_SUCCESS);
 	EXPECT_FALSE(st.mfc_atomic_stat_valid);
 }
+
+TEST(SpuMfc, MailboxInReadDecrementsCount)
+{
+	SpuState st;
+	st.in_mbox[0]=0x12345678; st.in_mbox[1]=0xabcdef01; st.in_mbox_count=2;
+	EXPECT_EQ(spu_read_channel(st, spuch::IN_MAILBOX), 0x12345678u);
+	EXPECT_EQ(st.in_mbox_count, 1u);
+	EXPECT_EQ(spu_read_channel(st, spuch::IN_MAILBOX), 0xabcdef01u);
+	EXPECT_EQ(st.in_mbox_count, 0u);
+	EXPECT_EQ(spu_read_channel(st, spuch::IN_MAILBOX), 0u);
+}
