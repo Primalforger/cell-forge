@@ -975,8 +975,8 @@ Run the CLI:
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
 
-# Next Slice: SPU Channels + Events (Tag Updates, SRR0)
+# Next Slice: SPU Channels + Events (Tag Updates, DMA_TAG_STATUS_UPDATE)
 
-- Goal: verify DMA_TAG_STATUS_UPDATE on UPDATE_ANY/UPDATE_ALL thresholds and SRR0 read/write behavior (with alignment constraints).
-- Scope: add tests for MFC tag status update paths and SRR0 channel access.
-- Verification: new tests; all existing tests passing (1250+).
+- Goal: verify DMA_TAG_STATUS_UPDATE event generation under UPDATE_ANY and UPDATE_ALL modes when tag completions occur.
+- Scope: add tests for tag update completion paths and MFC_RdTagStat/MFC_RdListStallStat behaviors.
+- Verification: new tests; all existing tests passing (1251+).
