@@ -794,3 +794,12 @@ TEST(SpuMfc, OutMailboxFullBehavior)
 	EXPECT_EQ(st.out_mbox_count, 4u);
 	EXPECT_EQ(st.out_mbox[0], 1u);
 }
+
+TEST(SpuMfc, Srr0ReadWrite)
+{
+	SpuState st;
+	st.srr0 = 0;
+	spu_write_channel(st, spuch::SRR0_W, 0x12345678);
+	EXPECT_EQ(st.srr0, 0x12345678u & 0x3FFFCu);
+	EXPECT_EQ(spu_read_channel(st, spuch::SRR0_R), st.srr0);
+}
