@@ -975,8 +975,8 @@ Run the CLI:
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
 
-# Next Slice: SPU Channels + Events (RdAtomicStat Consistency, LLR_LOST, Tag Updates)
+# Next Slice: SPU Channels + Events (Tag Updates, SIGNALs, Mailboxes)
 
-- Goal: verify MFC_RdAtomicStat channel semantics (read clears valid flag appropriately), ensure atomic commands trigger tag completion when applicable, and validate event signaling (SIGNAL1/SIGNAL2, DMA_TAG_STATUS_UPDATE) paths.
-- Scope: add targeted tests for channel reads and tag updates tied to atomics/list completions; harden existing behavior.
-- Verification: new tests; all existing tests passing (1244+).
+- Goal: verify tag completion and DMA_TAG_STATUS_UPDATE event generation for normal/list/atomic commands, test SIGNAL1/SIGNAL2 reads/clears, and mailbox semantics (IN_MBOX count/read, OUT_MBOX write/events).
+- Scope: add tests for tag update paths, signal notify, mailbox operations; ensure events respect mask.
+- Verification: new tests; all existing tests passing (1245+).
