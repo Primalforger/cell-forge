@@ -975,8 +975,8 @@ Run the CLI:
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
 
-# Next Slice: SPU MFC Atomic Hardening + Reservation Edge Cases (PUTLLUC/PUTQLLUC)
+# Next Slice: SPU MFC Atomic Completion + Events (PUTQLLUC, Tag Updates)
 
-- Goal: add tests for PUTLLUC/PUTQLLUC behavior (unconditional store, reservation handling), ensure mfc_atomic_stat completion and event semantics match reference.
-- Scope: add targeted MFC atomic tests; confirm tag completion fires on atomic commands.
-- Verification: new MFC atomic tests; all existing tests passing (1242+).
+- Goal: add PUTQLLUC test coverage and verify atomic commands complete with correct mfc_atomic_stat and tag updates; ensure LLR_LOST semantics remain correct.
+- Scope: add PUTQLLUC test; verify MFC_RdAtomicStat channel behavior and that atomic commands trigger tag completion as appropriate.
+- Verification: new MFC atomic tests; all existing tests passing (1243+).
