@@ -803,3 +803,14 @@ TEST(SpuMfc, Srr0ReadWrite)
 	EXPECT_EQ(st.srr0, 0x12345678u & 0x3FFFCu);
 	EXPECT_EQ(spu_read_channel(st, spuch::SRR0_R), st.srr0);
 }
+
+TEST(SpuMfc, TagStatusUpdateOnAny)
+{
+	SpuState st;
+	st.event_mask = 0xFFFFFFFFu;
+	st.mfc_tag_update = cellforge::spu::mfctag::UPDATE_ANY;
+	st.mfc_tag_completed = 0x3;
+	spu_write_channel(st, spuch::MFC_WR_TAG_UPDATE, cellforge::spu::mfctag::UPDATE_ANY);
+	EXPECT_NE(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+}
+
