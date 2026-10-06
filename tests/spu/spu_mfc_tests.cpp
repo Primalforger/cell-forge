@@ -570,3 +570,28 @@ TEST(SpuMfc, GetListStallAndNotify)
 	EXPECT_FALSE(st.mfc_list_stalled);
 	EXPECT_TRUE(ls_bytes_equal(st.ls, 0x210, data1, 8));
 }
+
+TEST(SpuMfc, PutListHandlesUnalignedEal)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	u8 src[8];
+	for (u32 i=0;i<8;i++) src[i]=0x5a+i;
+	st.ls.copy_in(0x4000, src, 8);
+
+	// List elements at 0x5001 (misaligned EA of list head) - but list pointer should be aligned by 8?
+	// stage_list_element writes at ea; process_list does ea = list_ea & ~7
+	stage_list_element(mem, 0x5000, 0, 8, 0x1000);
+	spu_write_channel(st, spuch::MFC_LSA, 0x4000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x5001); // unaligned list EA
+	spu_write_channel(st, spuch::MFC_SIZE, 8);
+	spu_write_channel(st, spuch::MFC_TAGID, 0);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTL);
+
+	EXPECT_FALSE(st.illegal);
+	u8 got[8]{};
+	read_ram(mem, 0x1000, got, 8);
+	EXPECT_EQ(memcmp(got,src,8),0);
+}
