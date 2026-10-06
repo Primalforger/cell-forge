@@ -975,8 +975,8 @@ Run the CLI:
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
 
-# Next Slice: SPU Channels + Events (Tag Updates, SIGNALs, Mailboxes)
+# Next Slice: SPU Channels + Events (Tag Updates, SIGNALs, Mailboxes/Events Mask)
 
-- Goal: verify tag completion and DMA_TAG_STATUS_UPDATE event generation for normal/list/atomic commands, test SIGNAL1/SIGNAL2 reads/clears, and mailbox semantics (IN_MBOX count/read, OUT_MBOX write/events).
-- Scope: add tests for tag update paths, signal notify, mailbox operations; ensure events respect mask.
-- Verification: new tests; all existing tests passing (1245+).
+- Goal: verify tag completion and DMA_TAG_STATUS_UPDATE event generation (UPDATE_ANY/UPDATE_ALL), SIGNAL1/SIGNAL2 read/clear behavior, OUT_MBOX write and SPU_MAILBOX_WRITTEN event, and EVENT_STAT masking via EVENT_MASK.
+- Scope: add tests for tag update conditions, signal notify readiness, mailbox out events, event mask filtering.
+- Verification: new tests; all existing tests passing (1246+).
