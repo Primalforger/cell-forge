@@ -784,3 +784,13 @@ TEST(SpuMfc, EventMaskFiltersEventStat)
 	st.event_mask = 0xFFFFFFFFu;
 	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), spevent::SPU_MAILBOX_WRITTEN | spevent::DMA_TAG_STATUS_UPDATE);
 }
+
+TEST(SpuMfc, OutMailboxFullBehavior)
+{
+	SpuState st;
+	// fill mailbox
+	for(int i=0;i<4;i++) { st.out_mbox[i]=u32(i+1); st.out_mbox_count=std::size_t(i+1); }
+	EXPECT_FALSE(st.push_out_mailbox(0x12345678));
+	EXPECT_EQ(st.out_mbox_count, 4u);
+	EXPECT_EQ(st.out_mbox[0], 1u);
+}
