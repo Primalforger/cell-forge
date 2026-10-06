@@ -540,3 +540,33 @@ TEST(SpuMfc, DmaWithoutMemoryFaults)
 	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUT);
 	EXPECT_TRUE(st.illegal);
 }
+TEST(SpuMfc, GetListStallAndNotify)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	// Data in RAM
+	const u8 data0[16] = {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
+	const u8 data1[8]  = {17,18,19,20,21,22,23,24};
+	write_ram(mem, 0x1000, data0, 16);
+	write_ram(mem, 0x1020, data1, 8);
+
+	stage_list_element(mem, 0x9000, 0x80, 16, 0x1000);
+	stage_list_element(mem, 0x9008, 0, 8, 0x1020);
+
+	spu_write_channel(st, spuch::MFC_LSA, 0x200);
+	spu_write_channel(st, spuch::MFC_EAL, 0x9000);
+	spu_write_channel(st, spuch::MFC_SIZE, 16);
+	spu_write_channel(st, spuch::MFC_TAGID, 3);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::GETL);
+
+	EXPECT_TRUE(st.mfc_list_stalled);
+	EXPECT_EQ(st.mfc_stall_ea, 0x9008u);
+	EXPECT_TRUE(ls_bytes_equal(st.ls, 0x200, data0, 16));
+	EXPECT_FALSE(ls_bytes_equal(st.ls, 0x210, data1, 8));
+
+	spu_write_channel(st, spuch::MFC_WR_LIST_STALL_ACK, 3);
+	EXPECT_FALSE(st.mfc_list_stalled);
+	EXPECT_TRUE(ls_bytes_equal(st.ls, 0x210, data1, 8));
+}
