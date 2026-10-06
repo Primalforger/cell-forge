@@ -595,3 +595,77 @@ TEST(SpuMfc, PutListHandlesUnalignedEal)
 	read_ram(mem, 0x1000, got, 8);
 	EXPECT_EQ(memcmp(got,src,8),0);
 }
+
+TEST(SpuMfc, AtomicGetLlarEstablishesReservation)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	u8 buf[16];
+	for(int i=0;i<16;i++) buf[i]=0x11+i;
+	write_ram(mem, 0x4000, buf, 16);
+
+	spu_write_channel(st, spuch::MFC_LSA, 0x100);
+	spu_write_channel(st, spuch::MFC_EAL, 0x4000);
+	spu_write_channel(st, spuch::MFC_SIZE, 16);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::GETLLAR);
+
+	EXPECT_FALSE(st.illegal);
+	EXPECT_TRUE(st.mfc_atomic_stat_valid);
+	EXPECT_EQ(st.mfc_atomic_stat, mfcatomic::GETLLAR_SUCCESS);
+	EXPECT_TRUE(ls_bytes_equal(st.ls, 0x100, buf, 16));
+	EXPECT_TRUE(mem.reservation_valid());
+}
+
+TEST(SpuMfc, AtomicPutLlcSucceedsWithMatchingReservation)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	// establish reservation
+	u8 buf[16]; for(int i=0;i<16;i++) buf[i]=0x11+i;
+	write_ram(mem, 0x5000, buf, 16);
+	spu_write_channel(st, spuch::MFC_LSA, 0x200);
+	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::GETLLAR);
+
+	// put new data
+	u8 newd[16]; for(int i=0;i<16;i++) newd[i]=0x22+i;
+	st.ls.copy_in(0x300, reinterpret_cast<const u8*>(newd), 16);
+	spu_write_channel(st, spuch::MFC_LSA, 0x300);
+	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTLLC);
+
+	EXPECT_FALSE(st.illegal);
+	EXPECT_EQ(st.mfc_atomic_stat, mfcatomic::PUTLLC_SUCCESS);
+	u8 got[16]{};
+	read_ram(mem, 0x5000, got, 16);
+	EXPECT_EQ(memcmp(got,newd,16),0);
+}
+
+TEST(SpuMfc, AtomicPutLlcFailsWhenReservationLost)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	u8 buf[16]; for(int i=0;i<16;i++) buf[i]=0x11+i;
+	write_ram(mem, 0x5000, buf, 16);
+	spu_write_channel(st, spuch::MFC_LSA, 0x200);
+	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::GETLLAR);
+
+	// break reservation
+	write_be32(mem, 0x5004, 0xdeadbeef);
+
+	u8 newd[16]; for(int i=0;i<16;i++) newd[i]=0x22+i;
+	st.ls.copy_in(0x300, reinterpret_cast<const u8*>(newd), 16);
+	spu_write_channel(st, spuch::MFC_LSA, 0x300);
+	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTLLC);
+
+	EXPECT_EQ(st.mfc_atomic_stat, mfcatomic::PUTLLC_FAILURE);
+	EXPECT_NE(st.event_status & spevent::LLR_LOST, 0u);
+}
