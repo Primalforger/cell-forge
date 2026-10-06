@@ -975,8 +975,8 @@ Run the CLI:
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
 
-# Next Slice: SPU MFC List Completion + Scheduler Polish
+# Next Slice: SPU MFC List DMA Completion + SPU Program Execution via MMIO
 
-- Goal: finish MFC list DMA semantics (stall-and-notify resume via MFC_WrListStallAck and proper LSA alignment/EA handling) and ensure scheduler correctly advances SPUs that become running via MMIO and halts on STOP/HALT.
-- Scope: harden spu_process_list resume paths, test PUTL/GETL with stall elements, verify SPU programs started by MMIO can complete and write results observable via MMIO/local store reads.
-- Verification: add focused MFC list tests; extend kernel SPU MMIO test with a tiny program that executes and stores a marker; all existing tests passing.
+- Goal: harden MFC list DMA (PUTL/GETL) with stall-and-notify resume (MFC_WrListStallAck), verify LSA/EA alignment behavior matches reference, and enable running a tiny SPU program started via MMIO that writes a marker to local store/main memory observable from PPU.
+- Scope: validate spu_process_list resume after stall, add MFC list unit tests, add kernel SPU test that executes a minimal SPU program (NOP/STOP or stores) via MMIO start and observes results.
+- Verification: new MFC list tests + kernel MMIO execution test; all existing tests passing (1236+).
