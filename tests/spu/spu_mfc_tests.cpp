@@ -814,3 +814,14 @@ TEST(SpuMfc, TagStatusUpdateOnAny)
 	EXPECT_NE(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
 }
 
+
+TEST(SpuMfc, TagStatusUpdateOnAll)
+{
+	SpuState st;
+	st.event_mask = 0xFFFFFFFFu;
+	st.mfc_tag_update = cellforge::spu::mfctag::UPDATE_ALL;
+	st.mfc_tag_completed = 0x1 | 0x2;
+	st.mfc_tag_mask = 0x3;
+	spu_write_channel(st, spuch::MFC_WR_TAG_UPDATE, cellforge::spu::mfctag::UPDATE_ALL);
+	EXPECT_NE(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+}
