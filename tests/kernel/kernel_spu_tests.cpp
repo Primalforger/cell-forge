@@ -866,3 +866,23 @@ TEST(SpuSlotWiring, AGuestReachesTheWindowThroughLwzAndStw)
 }
 
 
+
+TEST(SpuSlotWiring, SpuProgramExecutesAfterMmioStart)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	init_raw_limit(k, mem, 5);
+	ASSERT_EQ(create_raw_spu(k, mem, 0x2000), 0u);
+
+	const u32 prog[] = {
+		0x00000000u // STOP
+	};
+	ASSERT_TRUE(k.spu_count() > 0);
+	ASSERT_TRUE(k.spu_count() > 0 && k.spu_at(0).state != nullptr);
+	k.spu_at(0).state->ls.copy_in(0x0, reinterpret_cast<const u8*>(prog), sizeof(prog));
+	k.spu_at(0).state->pc = 0;
+
+	ASSERT_EQ(mem.write_u32(reg_ea(0, reg::kSpuRunCntl), 1u), AccessResult::ok);
+	spu::spu_run(*k.spu_at(0).state, 16);
+	ASSERT_TRUE(k.spu_at(0).state->halted);
+}
