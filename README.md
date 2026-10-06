@@ -975,8 +975,8 @@ Run the CLI:
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
 
-# Next Slice: SPU MFC List DMA Completion + SPU Program Execution via MMIO
+# Next Slice: SPU MFC List DMA Hardening (Alignment, Size Masks, Stall Resume Edge Cases)
 
-- Goal: harden MFC list DMA (PUTL/GETL) with stall-and-notify resume (MFC_WrListStallAck), verify LSA/EA alignment behavior matches reference, and enable running a tiny SPU program started via MMIO that writes a marker to local store/main memory observable from PPU.
-- Scope: validate spu_process_list resume after stall, add MFC list unit tests, add kernel SPU test that executes a minimal SPU program (NOP/STOP or stores) via MMIO start and observes results.
-- Verification: new MFC list tests + kernel MMIO execution test; all existing tests passing (1236+).
+- Goal: verify LSA/EA alignment behavior for list elements (LSA alignment rules for list transfers), correct size masking (0x7fff), and edge cases around stall-and-notify (resuming with correct cursor/bytes_left, multiple stalls, tag mismatch).
+- Scope: review spu_process_list against RPCS3 reference for list element parsing (sb, pad, ts, ea), ensure stall resume restores cmd/tag correctly; add targeted tests for alignment and size clamping.
+- Verification: new MFC list tests covering alignment and size masks; all existing tests passing (1238+).
