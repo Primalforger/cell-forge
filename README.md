@@ -975,8 +975,8 @@ Run the CLI:
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
 
-# Next Slice: SPU MFC Atomic Operations (LLAR/LLC/LLUC/PUTQLLUC)
+# Next Slice: SPU MFC Atomic Hardening + Reservation Edge Cases (PUTLLUC/PUTQLLUC)
 
-- Goal: verify and harden MFC atomic operations: GETLLAR loads 128-bit/16-byte reservation, PUTLLC succeeds only if reservation valid and matches, PUTLLUC unconditionally clears/reserves, PUTQLLUC also updates; set LLR_LOST event on failure.
-- Scope: check current implementation against reference (mfc.cpp), add tests for atomic cases; ensure mfc_atomic_stat and tag completion/events are correct.
-- Verification: new MFC atomic tests; all existing tests passing (1239+).
+- Goal: add tests for PUTLLUC/PUTQLLUC behavior (unconditional store, reservation handling), ensure mfc_atomic_stat completion and event semantics match reference.
+- Scope: add targeted MFC atomic tests; confirm tag completion fires on atomic commands.
+- Verification: new MFC atomic tests; all existing tests passing (1242+).
