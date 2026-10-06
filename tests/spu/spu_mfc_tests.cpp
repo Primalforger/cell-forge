@@ -772,3 +772,15 @@ TEST(SpuMfc, OutMailboxWriteSetsEventAndPushes)
 	EXPECT_EQ(st.out_mbox_count, 1u);
 	EXPECT_EQ(st.out_mbox[0], 0xDEADBEEF);
 }
+
+TEST(SpuMfc, EventMaskFiltersEventStat)
+{
+	SpuState st;
+	st.event_status = spevent::SPU_MAILBOX_WRITTEN | spevent::DMA_TAG_STATUS_UPDATE;
+	st.event_mask = spevent::SPU_MAILBOX_WRITTEN;
+	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), spevent::SPU_MAILBOX_WRITTEN);
+	st.event_mask = 0;
+	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), 0u);
+	st.event_mask = 0xFFFFFFFFu;
+	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), spevent::SPU_MAILBOX_WRITTEN | spevent::DMA_TAG_STATUS_UPDATE);
+}
