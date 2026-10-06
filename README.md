@@ -975,8 +975,8 @@ Run the CLI:
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
 
-# Next Slice: SPU MFC List DMA Hardening (Alignment, Size Masks, Stall Resume Edge Cases)
+# Next Slice: SPU MFC Atomic + Reservation Support (LLAR/LLC/LLUC)
 
-- Goal: verify LSA/EA alignment behavior for list elements (LSA alignment rules for list transfers), correct size masking (0x7fff), and edge cases around stall-and-notify (resuming with correct cursor/bytes_left, multiple stalls, tag mismatch).
-- Scope: review spu_process_list against RPCS3 reference for list element parsing (sb, pad, ts, ea), ensure stall resume restores cmd/tag correctly; add targeted tests for alignment and size clamping.
-- Verification: new MFC list tests covering alignment and size masks; all existing tests passing (1238+).
+- Goal: implement/verify MFC atomic operations (GETLLAR, PUTLLC, PUTLLUC, PUTQLLUC) including reservation tracking and events (LLR_LOST).
+- Scope: extend MemorySpace reservation model (if needed), wire spu_execute_mfc paths for atomics, add tests for success/failure cases; ensure tag updates/events behave per reference.
+- Verification: new MFC atomic tests; all existing tests passing (1239+).
