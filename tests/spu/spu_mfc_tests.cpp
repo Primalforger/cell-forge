@@ -751,3 +751,15 @@ TEST(SpuMfc, MailboxInReadDecrementsCount)
 	EXPECT_EQ(st.in_mbox_count, 0u);
 	EXPECT_EQ(spu_read_channel(st, spuch::IN_MAILBOX), 0u);
 }
+
+TEST(SpuMfc, SignalNotifyReadClearsReady)
+{
+	SpuState st;
+	st.sig_notify_1 = 0xCAFEBABE; st.sig_notify_1_ready = true;
+	st.sig_notify_2 = 0x12345678; st.sig_notify_2_ready = true;
+	EXPECT_EQ(spu_read_channel(st, spuch::SIG_NOTIFY_1), 0xCAFEBABE);
+	EXPECT_FALSE(st.sig_notify_1_ready);
+	EXPECT_EQ(spu_read_channel(st, spuch::SIG_NOTIFY_1), 0u);
+	EXPECT_EQ(spu_read_channel(st, spuch::SIG_NOTIFY_2), 0x12345678);
+	EXPECT_FALSE(st.sig_notify_2_ready);
+}
