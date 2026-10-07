@@ -975,8 +975,8 @@ Run the CLI:
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
 
-# Next Slice: SPU MFC Robustness + Execution Hardening
+# Next Slice: SPU IR Design (Experimental)
 
-- Goal: extend coverage for list stall/resume, tag update modes, atomic event flows, and proxy command commit semantics; keep behavior aligned with reference.
-- Scope: add tests for remaining edge cases; no production changes unless a test exposes a real mismatch.
-- Verification: all tests pass (1257+).
+- Goal: design minimal SPU IR to decouple decoder from backends (interpreter/JIT/CUDA) with reference semantics.
+- Scope: define IR opcode set covering core vector ops, branches, channels/MFC interactions; plan translation from current decoder.
+- Verification: document design; no behavioral changes to existing tests (1267+).
