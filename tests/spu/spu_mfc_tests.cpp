@@ -939,3 +939,4 @@ TEST(SpuMfc, AtomicPutQllucTagUpdate)
 	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTQLLUC);
 	EXPECT_NE(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
 }
+
