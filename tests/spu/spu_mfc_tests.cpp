@@ -1015,3 +1015,12 @@ TEST(SpuMfc, ListStallAckResumes)
 	spu_write_channel(st, spuch::MFC_WR_LIST_STALL_ACK, 3);
 	EXPECT_FALSE(st.mfc_list_stalled);
 }
+
+TEST(SpuMfc, ListStallAckWithWrongTagIgnored)
+{
+	SpuState st;
+	st.mfc_list_stalled = true;
+	st.mfc_stall_cmd.tag = 5;
+	spu_write_channel(st, spuch::MFC_WR_LIST_STALL_ACK, 1);
+	EXPECT_TRUE(st.mfc_list_stalled);
+}
