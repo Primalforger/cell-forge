@@ -975,8 +975,8 @@ Run the CLI:
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
 
-# Next Slice: SPU Channels + Events (RdTagStat, RdListStallStat, Event ACK)
+# Next Slice: SPU Channels + Events (RdListStallStat, Tag Status Update Triggers on Completion)
 
-- Goal: verify MFC_RdTagStat returns valid status when set, RdListStallStat behavior, and EVENT_ACK clears events (including tag/list/event bits).
-- Scope: add tests for tag stat read semantics, list stall stat, and event acknowledge paths.
-- Verification: new tests; all existing tests passing (1253+).
+- Goal: verify MFC_RdListStallStat semantics and that tag status updates are triggered on command completion paths (PUT/GET/atomic/list) as appropriate.
+- Scope: add tests for list stall stat and tag update events on completion.
+- Verification: new tests; all existing tests passing (1255+).
