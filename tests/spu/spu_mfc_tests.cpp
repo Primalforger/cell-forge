@@ -834,3 +834,14 @@ TEST(SpuMfc, RdTagStatReturnsValidValue)
 	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_TAG_STAT), 0x5u);
 	EXPECT_FALSE(st.mfc_tag_stat_valid);
 }
+
+TEST(SpuMfc, EventAckClearsEvents)
+{
+	SpuState st;
+	st.event_mask = 0xFFFFFFFFu;
+	st.event_status = spevent::SPU_MAILBOX_WRITTEN | spevent::DMA_TAG_STATUS_UPDATE;
+	spu_write_channel(st, spuch::EVENT_ACK, spevent::DMA_TAG_STATUS_UPDATE);
+	EXPECT_EQ(st.event_status, spevent::SPU_MAILBOX_WRITTEN);
+	spu_write_channel(st, spuch::EVENT_ACK, spevent::SPU_MAILBOX_WRITTEN);
+	EXPECT_EQ(st.event_status, 0u);
+}
