@@ -825,3 +825,12 @@ TEST(SpuMfc, TagStatusUpdateOnAll)
 	spu_write_channel(st, spuch::MFC_WR_TAG_UPDATE, cellforge::spu::mfctag::UPDATE_ALL);
 	EXPECT_NE(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
 }
+
+TEST(SpuMfc, RdTagStatReturnsValidValue)
+{
+	SpuState st;
+	st.mfc_tag_stat = 0x5;
+	st.mfc_tag_stat_valid = true;
+	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_TAG_STAT), 0x5u);
+	EXPECT_FALSE(st.mfc_tag_stat_valid);
+}
