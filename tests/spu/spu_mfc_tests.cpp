@@ -845,3 +845,13 @@ TEST(SpuMfc, EventAckClearsEvents)
 	spu_write_channel(st, spuch::EVENT_ACK, spevent::SPU_MAILBOX_WRITTEN);
 	EXPECT_EQ(st.event_status, 0u);
 }
+
+TEST(SpuMfc, RdListStallStatReturnsStalledEa)
+{
+	SpuState st;
+	st.mfc_list_stalled = true;
+	st.mfc_stall_ea = 0x5000;
+	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_LIST_STALL), 0x5000u);
+	st.mfc_list_stalled = false;
+	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_LIST_STALL), 0u);
+}
