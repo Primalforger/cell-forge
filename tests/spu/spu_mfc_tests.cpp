@@ -926,3 +926,16 @@ TEST(SpuMfc, AtomicPutLlucTagUpdate)
 	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTLLUC);
 	EXPECT_NE(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
 }
+
+TEST(SpuMfc, AtomicPutQllucTagUpdate)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+	st.event_status = 0;
+	st.mfc_tag_update = cellforge::spu::mfctag::UPDATE_ANY;
+	spu_write_channel(st, spuch::MFC_LSA, 0x300);
+	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTQLLUC);
+	EXPECT_NE(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+}
