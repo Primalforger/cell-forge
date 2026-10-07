@@ -975,7 +975,7 @@ Run the CLI:
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
 
-# Next Slice: SPU MFC Robustness (List Stalls, Tag Updates, Atomics, Proxy)
+# Next Slice: SPU MFC Robustness (Proxy, List, Atomics)
 
 - Goal: extend coverage for list stall/resume, tag update modes, atomic event flows, and proxy command commit semantics; keep behavior aligned with reference.
 - Scope: add tests for remaining edge cases; no production changes unless a test exposes a real mismatch.
