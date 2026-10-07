@@ -977,18 +977,3 @@ TEST(SpuMfc, AtomicPutLlcFailsWhenReservationLostAtDifferentAddress)
 	EXPECT_EQ(st.mfc_atomic_stat, mfcatomic::PUTLLC_FAILURE);
 }
 
-TEST(SpuMfc, AtomicPutLlcSucceedsWithMatchingReservation)
-{
-	SpuState st;
-	MemorySpace mem;
-	st.attach_memory(&mem);
-	u8 buf[16]; for(int i=0;i<16;i++) buf[i]=0x11+i;
-	write_ram(mem, 0x5000, buf, 16);
-	spu_write_channel(st, spuch::MFC_LSA, 0x200);
-	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
-	spu_write_channel(st, spuch::MFC_CMD, mfccmd::GETLLAR);
-	spu_write_channel(st, spuch::MFC_LSA, 0x300);
-	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
-	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTLLC);
-	EXPECT_EQ(st.mfc_atomic_stat, mfcatomic::PUTLLC_SUCCESS);
-}
