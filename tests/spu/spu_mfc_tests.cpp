@@ -998,3 +998,20 @@ TEST(SpuMfc, AtomicPutLlucUnconditionalAfterReservationLost)
 	u8 got[16]{}; read_ram(mem, 0x5000, got, 16);
 	EXPECT_EQ(memcmp(got,newd,16),0);
 }
+
+TEST(SpuMfc, ListStallAckResumes)
+{
+	SpuState st;
+	st.attach_memory(new MemorySpace());
+	st.mfc_list_stalled = true;
+	st.mfc_stall_ea = 0x8000;
+	st.mfc_stall_lsa = 0x100;
+	st.mfc_stall_bytes_left = 8;
+	st.mfc_stall_cmd.cmd = mfccmd::PUT;
+	st.mfc_stall_cmd.tag = 3;
+	st.mfc_stall_cmd.size = 8;
+	st.mfc_stall_cmd.lsa = 0x100;
+	st.mfc_stall_cmd.eal = 0x8000;
+	spu_write_channel(st, spuch::MFC_WR_LIST_STALL_ACK, 3);
+	EXPECT_FALSE(st.mfc_list_stalled);
+}
