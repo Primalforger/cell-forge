@@ -869,3 +869,29 @@ TEST(SpuMfc, TagUpdateTriggeredOnPutComplete)
 	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUT);
 	EXPECT_NE(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
 }
+
+TEST(SpuMfc, TagUpdateTriggeredOnGetComplete)
+{
+	SpuState st;
+	st.attach_memory(new MemorySpace());
+	st.event_status = 0;
+	st.mfc_tag_update = cellforge::spu::mfctag::UPDATE_ANY;
+	spu_write_channel(st, spuch::MFC_LSA, 0x100);
+	spu_write_channel(st, spuch::MFC_EAL, 0x3000);
+	spu_write_channel(st, spuch::MFC_SIZE, 4);
+	spu_write_channel(st, spuch::MFC_TAGID, 2);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::GET);
+	EXPECT_NE(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+}
+
+TEST(SpuMfc, AtomicGetLlarSetsEventOnTagUpdate)
+{
+	SpuState st;
+	st.attach_memory(new MemorySpace());
+	st.event_status = 0;
+	st.mfc_tag_update = cellforge::spu::mfctag::UPDATE_ANY;
+	spu_write_channel(st, spuch::MFC_LSA, 0x100);
+	spu_write_channel(st, spuch::MFC_EAL, 0x2000);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::GETLLAR);
+	EXPECT_NE(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+}
