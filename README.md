@@ -975,8 +975,8 @@ Run the CLI:
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
 
-# Next Slice: SPU Channels + Events (RdListStallStat, Tag Status Update Triggers on Completion)
+# Next Slice: SPU MFC Robustness (List Stalls, Tag Updates, Atomics, Proxy)
 
-- Goal: verify MFC_RdListStallStat semantics and that tag status updates are triggered on command completion paths (PUT/GET/atomic/list) as appropriate.
-- Scope: add tests for list stall stat and tag update events on completion.
-- Verification: new tests; all existing tests passing (1255+).
+- Goal: extend coverage for list stall/resume, tag update modes, atomic event flows, and proxy command commit semantics; keep behavior aligned with reference.
+- Scope: add tests for remaining edge cases; no production changes unless a test exposes a real mismatch.
+- Verification: all tests pass (1257+).
