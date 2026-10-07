@@ -855,3 +855,17 @@ TEST(SpuMfc, RdListStallStatReturnsStalledEa)
 	st.mfc_list_stalled = false;
 	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_LIST_STALL), 0u);
 }
+
+TEST(SpuMfc, TagUpdateTriggeredOnPutComplete)
+{
+	SpuState st;
+	st.attach_memory(new MemorySpace());
+	st.event_status = 0;
+	st.mfc_tag_update = cellforge::spu::mfctag::UPDATE_ANY;
+	spu_write_channel(st, spuch::MFC_LSA, 0x200);
+	spu_write_channel(st, spuch::MFC_EAL, 0x4000);
+	spu_write_channel(st, spuch::MFC_SIZE, 16);
+	spu_write_channel(st, spuch::MFC_TAGID, 1);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUT);
+	EXPECT_NE(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+}
