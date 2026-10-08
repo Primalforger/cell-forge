@@ -975,8 +975,8 @@ Run the CLI:
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
 
-# Next Slice: SPU IR Prototype
+# Next Slice: SPU IR Expansion (Load/Store/ALU)
 
-- Goal: implement minimal SPU IR types (opcode, operands, basic blocks) and a skeleton translator from decoder to IR.
-- Scope: create ir module (ir.h/cpp), define instruction forms, add translation stubs for a small subset.
-- Verification: compiles; no test regressions (1267+).
+- Goal: extend translator to cover common SPU ops (load/store immediate/indexed, basic ALU/vector moves) with correct operand forms.
+- Scope: add translate rules for LQA/LQR/STQA/STQR, LQD/STQD/LQX/STQX, A/AND/OR/XOR, SHLH/SHRH, select ops as needed.
+- Verification: compiles; tests still pass (1267+).
