@@ -1024,3 +1024,17 @@ TEST(SpuMfc, ListStallAckWithWrongTagIgnored)
 	spu_write_channel(st, spuch::MFC_WR_LIST_STALL_ACK, 1);
 	EXPECT_TRUE(st.mfc_list_stalled);
 }
+
+TEST(SpuMfc, PutListWithSingleElementCompletes)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+	spu_write_channel(st, spuch::MFC_LSA, 0x100);
+	spu_write_channel(st, spuch::MFC_EAH, 0);
+	spu_write_channel(st, spuch::MFC_EAL, 0x2000);
+	spu_write_channel(st, spuch::MFC_SIZE, 8);
+	spu_write_channel(st, spuch::MFC_TAGID, 5);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTL);
+}
+
