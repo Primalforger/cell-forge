@@ -975,7 +975,7 @@ Run the CLI:
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
 
-# Next Slice: SPU IR Expansion (Load/Store/ALU)
+# Next Slice: SPU MFC Robustness + Execution Hardening
 
 - Goal: extend translator to cover common SPU ops (load/store immediate/indexed, basic ALU/vector moves) with correct operand forms.
 - Scope: add translate rules for LQA/LQR/STQA/STQR, LQD/STQD/LQX/STQX, A/AND/OR/XOR, SHLH/SHRH, select ops as needed.
