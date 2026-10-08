@@ -977,6 +977,6 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
 
 # Next Slice: SPU MFC Robustness + Execution Hardening
 
-- Goal: extend translator to cover common SPU ops (load/store immediate/indexed, basic ALU/vector moves) with correct operand forms.
-- Scope: add translate rules for LQA/LQR/STQA/STQR, LQD/STQD/LQX/STQX, A/AND/OR/XOR, SHLH/SHRH, select ops as needed.
+- Goal: extend coverage for list stall/resume, tag update modes, atomic event flows, and proxy command commit semantics (load/store immediate/indexed, basic ALU/vector moves) with correct operand forms.
+- Scope: add targeted tests for remaining edge cases; no production changes unless a test exposes a real mismatch.
 - Verification: compiles; tests still pass (1267+).
