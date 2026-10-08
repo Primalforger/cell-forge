@@ -975,8 +975,8 @@ Run the CLI:
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
 
-# Next Slice: SPU IR Design (Experimental)
+# Next Slice: SPU IR Prototype
 
-- Goal: design minimal SPU IR to decouple decoder from backends (interpreter/JIT/CUDA) with reference semantics.
-- Scope: define IR opcode set covering core vector ops, branches, channels/MFC interactions; plan translation from current decoder.
-- Verification: document design; no behavioral changes to existing tests (1267+).
+- Goal: implement minimal SPU IR types (opcode, operands, basic blocks) and a skeleton translator from decoder to IR.
+- Scope: create ir module (ir.h/cpp), define instruction forms, add translation stubs for a small subset.
+- Verification: compiles; no test regressions (1267+).
