@@ -77,6 +77,25 @@ void set_event(SpuState& s, u32 bit)
 	s.set_event(bit);
 }
 
+// A lost lock-line reservation is derived from the reservation state, not only
+// latched on a PUTLLC failure. The reference re-checks its reservation snapshot
+// on every event collection and collects `SPU_EVENT_LR` if the line moved
+// (`get_events`, SPUThread.cpp:5261-5269); it then drops the reservation
+// (`raddr = 0`, `:5267`). The collection is gated on the `mask_hint` the caller
+// passes -- the event mask for a read, the union of the written value and the
+// mask for a mask write or an acknowledge (`:5553`, `:6381`, `:6409`) -- so an
+// external write to a reserved line becomes visible at the next event access
+// even without a failing PUTLLC.
+void collect_reservation_event(SpuState& s, u32 mask_hint)
+{
+	if ((mask_hint & spevent::LLR_LOST) && s.memory && s.memory->reservation_valid() &&
+	    !s.memory->reservation_matches())
+	{
+		set_event(s, spevent::LLR_LOST);
+		s.memory->reservation_clear();
+	}
+}
+
 void fault(SpuState& s)
 {
 	s.illegal = true;
@@ -348,6 +367,9 @@ u32 spu_read_channel(SpuState& s, u32 ch)
 	{
 	case spuch::EVENT_STAT:
 	{
+		// Collect a lost reservation before masking, so a line an external writer
+		// moved since the GETLLAR shows up in this read (`get_events(mask1)`).
+		collect_reservation_event(s, s.event_mask);
 		// Reading the event status clears the *pending* flag while leaving the
 		// latched bits in place (`get_events(..., reading=true)`, SPUThread.cpp:5294).
 		// A following `rchcnt` therefore reports zero until a new masked event
@@ -416,10 +438,15 @@ void spu_write_channel(SpuState& s, u32 ch, u32 value)
 	switch (ch)
 	{
 	case spuch::EVENT_MASK_W:
+		// Collect against the union of the new value and the current mask, before
+		// the mask changes (`SPU_WrEventMask`, SPUThread.cpp:6381).
+		collect_reservation_event(s, value | s.event_mask);
 		s.event_mask = value;
 		s.refresh_event_count();
 		break;
 	case spuch::EVENT_ACK:
+		// "Collect" before final acknowledgment (`SPU_WrEventAck`, SPUThread.cpp:6409).
+		collect_reservation_event(s, value | s.event_mask);
 		s.event_status &= ~value;
 		s.refresh_event_count();
 		break;

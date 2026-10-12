@@ -470,6 +470,83 @@ TEST(SpuMfc, PutLlcFailsWhenMemoryTouched)
 	EXPECT_EQ(got[0], 0); // write suppressed
 }
 
+TEST(SpuMfc, ALostReservationIsReportedOnTheNextEventStatRead)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	const u8 orig[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+	write_ram(mem, 0x00008000, orig, 16);
+
+	spu_write_channel(st, spuch::EVENT_MASK_W, spevent::LLR_LOST);
+	spu_write_channel(st, spuch::MFC_LSA, 0x3000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00008000);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::GETLLAR);
+	ASSERT_TRUE(mem.reservation_valid());
+
+	// An external writer moves the reserved line. No PUTLLC happens, so nothing
+	// latches the event on the write path -- the reference derives it from the
+	// reservation snapshot when the SPU next collects events (`get_events`,
+	// SPUThread.cpp:5261-5269), and so must this.
+	const u8 changed[16] = {9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9};
+	write_ram(mem, 0x00008000, changed, 16);
+
+	const u32 v = spu_read_channel(st, spuch::EVENT_STAT);
+	EXPECT_NE(v & spevent::LLR_LOST, 0u);
+	// Collecting it drops the reservation (`raddr = 0`, SPUThread.cpp:5267).
+	EXPECT_FALSE(mem.reservation_valid());
+}
+
+TEST(SpuMfc, AnIntactReservationIsNotReportedOnTheEventStatRead)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	const u8 orig[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+	write_ram(mem, 0x00008000, orig, 16);
+
+	spu_write_channel(st, spuch::EVENT_MASK_W, spevent::LLR_LOST);
+	spu_write_channel(st, spuch::MFC_LSA, 0x3000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00008000);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::GETLLAR);
+
+	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT) & spevent::LLR_LOST, 0u);
+	// An intact reservation is kept, not consumed.
+	EXPECT_TRUE(mem.reservation_valid());
+}
+
+TEST(SpuMfc, ALostReservationIsNotCollectedWhileTheMaskHidesIt)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	const u8 orig[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+	write_ram(mem, 0x00008000, orig, 16);
+
+	// Mask away every event, including LR.
+	spu_write_channel(st, spuch::EVENT_MASK_W, 0);
+	spu_write_channel(st, spuch::MFC_LSA, 0x3000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00008000);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::GETLLAR);
+
+	const u8 changed[16] = {9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9};
+	write_ram(mem, 0x00008000, changed, 16);
+
+	// The collection is gated on the hint; with LR unmasked nothing is collected
+	// and the reservation is left alone (SPUThread.cpp:5262).
+	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), 0u);
+	EXPECT_TRUE(mem.reservation_valid());
+
+	// Enabling the mask collects against the union of the new value and the old
+	// mask (`SPU_WrEventMask`, SPUThread.cpp:6381), so the lost line surfaces now.
+	spu_write_channel(st, spuch::EVENT_MASK_W, spevent::LLR_LOST);
+	EXPECT_NE(spu_read_channel(st, spuch::EVENT_STAT) & spevent::LLR_LOST, 0u);
+	EXPECT_FALSE(mem.reservation_valid());
+}
+
 // ---------------------------------------------------------------------------
 // Interpreter integration: real instructions issue DMA
 // ---------------------------------------------------------------------------
