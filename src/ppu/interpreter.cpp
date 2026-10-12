@@ -162,14 +162,23 @@ bool ld_be(PpuState& s, u32 ea, T& out)
 	}
 	else
 	{
-		if (!s.mem.valid(ea, sizeof(T)))
+		// The local-store half of the RawSPU window is ordinary guest memory
+		// upstream, so a byte/halfword/doubleword access inside it reads the
+		// attached store; only the register half is 32-bit-only. Anything else
+		// (RAM, the register half, an unbacked slot) falls through to the plain
+		// path below.
+		const u8* p = s.mem.window_cptr(ea, sizeof(T));
+		if (p == nullptr)
 		{
-			s.illegal = true;
-			s.illegal_pc = static_cast<u32>(s.nia);
-			s.halted = true;
-			return false;
+			if (!s.mem.valid(ea, sizeof(T)))
+			{
+				s.illegal = true;
+				s.illegal_pc = static_cast<u32>(s.nia);
+				s.halted = true;
+				return false;
+			}
+			p = s.mem.cptr(ea);
 		}
-		const u8* p = s.mem.cptr(ea);
 		u64 v = 0;
 		for (u32 i = 0; i < sizeof(T); i++)
 		{
@@ -186,14 +195,18 @@ bool ld_be(PpuState& s, u32 ea, T& out)
 template <typename T>
 bool ld_le(PpuState& s, u32 ea, T& out)
 {
-	if (!s.mem.valid(ea, sizeof(T)))
+	const u8* p = s.mem.window_cptr(ea, sizeof(T));
+	if (p == nullptr)
 	{
-		s.illegal = true;
-		s.illegal_pc = static_cast<u32>(s.nia);
-		s.halted = true;
-		return false;
+		if (!s.mem.valid(ea, sizeof(T)))
+		{
+			s.illegal = true;
+			s.illegal_pc = static_cast<u32>(s.nia);
+			s.halted = true;
+			return false;
+		}
+		p = s.mem.cptr(ea);
 	}
-	const u8* p = s.mem.cptr(ea);
 	u64 v = 0;
 	for (u32 i = sizeof(T); i-- > 0;)
 	{
@@ -223,14 +236,21 @@ bool st_be(PpuState& s, u32 ea, u64 v)
 	}
 	else
 	{
-		if (!s.mem.valid(ea, sizeof(T)))
+		// Same window rule as the load: the local-store half is memory, the
+		// register half is not, so a non-32-bit store lands in the attached store
+		// when one is mapped and faults otherwise.
+		u8* p = s.mem.window_ptr(ea, sizeof(T));
+		if (p == nullptr)
 		{
-			s.illegal = true;
-			s.illegal_pc = static_cast<u32>(s.nia);
-			s.halted = true;
-			return false;
+			if (!s.mem.valid(ea, sizeof(T)))
+			{
+				s.illegal = true;
+				s.illegal_pc = static_cast<u32>(s.nia);
+				s.halted = true;
+				return false;
+			}
+			p = s.mem.ptr(ea);
 		}
-		u8* p = s.mem.ptr(ea);
 		for (u32 i = 0; i < sizeof(T); i++)
 		{
 			p[i] = static_cast<u8>(v >> (8 * (sizeof(T) - 1 - i)));
@@ -242,14 +262,18 @@ bool st_be(PpuState& s, u32 ea, u64 v)
 template <typename T>
 bool st_le(PpuState& s, u32 ea, u64 v)
 {
-	if (!s.mem.valid(ea, sizeof(T)))
+	u8* p = s.mem.window_ptr(ea, sizeof(T));
+	if (p == nullptr)
 	{
-		s.illegal = true;
-		s.illegal_pc = static_cast<u32>(s.nia);
-		s.halted = true;
-		return false;
+		if (!s.mem.valid(ea, sizeof(T)))
+		{
+			s.illegal = true;
+			s.illegal_pc = static_cast<u32>(s.nia);
+			s.halted = true;
+			return false;
+		}
+		p = s.mem.ptr(ea);
 	}
-	u8* p = s.mem.ptr(ea);
 	for (u32 i = 0; i < sizeof(T); i++)
 	{
 		p[i] = static_cast<u8>(v >> (8 * i));

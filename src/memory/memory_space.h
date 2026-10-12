@@ -246,6 +246,25 @@ public:
 		return slot < kMmioSlots ? ls_[slot] : nullptr;
 	}
 
+	// A backing pointer for an access of `size` bytes at `ea` when the whole
+	// access lies in the local-store half of a slot that has a store attached;
+	// null otherwise -- for RAM, for the register half, and for an unbacked slot.
+	//
+	// This is the window's *memory mapping*, not its register dispatch: upstream
+	// the whole half is ordinary guest memory at every width, so a `lbz`/`ldq`
+	// inside it reads the store just like the 32-bit accessors do. Only the
+	// register half is 32-bit-only (there is no `maybe_mmio` accessor at any other
+	// width), which is why these are separate from `read_u32`/`write_u32`.
+	const u8* window_cptr(u32 ea, u32 size = sizeof(u32)) const noexcept
+	{
+		return ls_at(ea, size);
+	}
+
+	u8* window_ptr(u32 ea, u32 size = sizeof(u32)) noexcept
+	{
+		return ls_at(ea, size);
+	}
+
 	// Resolves an address to the device that owns it. Returns null for RAM, for
 	// an unmapped local store, and for a slot with nothing attached -- use
 	// `classify` when the difference matters.
@@ -308,7 +327,7 @@ public:
 			}
 			return AccessResult::ok;
 		}
-		if (const u8* const ls = ls_word(ea))
+		if (const u8* const ls = ls_at(ea, sizeof(u32)))
 		{
 			out = (u32{ls[0]} << 24) | (u32{ls[1]} << 16) | (u32{ls[2]} << 8) | u32{ls[3]};
 			return AccessResult::ok;
@@ -331,7 +350,7 @@ public:
 			return device->write_reg(ea, value) ? AccessResult::ok
 			                                    : AccessResult::unknown_register;
 		}
-		if (u8* const ls = ls_word(ea))
+		if (u8* const ls = ls_at(ea, sizeof(u32)))
 		{
 			ls[0] = static_cast<u8>(value >> 24);
 			ls[1] = static_cast<u8>(value >> 16);
@@ -353,12 +372,12 @@ public:
 	}
 
 private:
-	// The backing pointer for a 4-byte access whose whole extent lies in the
-	// slot's local-store half, or null for RAM, the register half, or a slot with
-	// no attached store. Same extent test as `classify`/`mmio_device_for`, so a
-	// 4-byte access that straddles into the register half is a register access
-	// here too and never reads the store.
-	u8* ls_word(u32 ea) const noexcept
+	// The backing pointer for an access of `size` bytes whose whole extent lies in
+	// the slot's local-store half, or null for RAM, the register half, or a slot
+	// with no attached store. Same extent test as `classify`/`mmio_device_for`, so
+	// an access that straddles the `+kSpuLsSize` boundary into the register half is
+	// a register access here too and never touches the store.
+	u8* ls_at(u32 ea, u32 size) const noexcept
 	{
 		if (ea < kRawSpuBase)
 		{
@@ -366,7 +385,7 @@ private:
 		}
 		const u32 rel = ea - kRawSpuBase;
 		const u32 slot_offset = rel % kRawSpuOffset;
-		if (slot_offset + sizeof(u32) - 1 >= kSpuLsSize)
+		if (size == 0 || slot_offset + size - 1 >= kSpuLsSize)
 		{
 			return nullptr;
 		}

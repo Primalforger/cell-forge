@@ -269,6 +269,30 @@ TEST(Mmio, AStraddlingAccessIsNeverServedFromTheStore)
 	EXPECT_EQ(spu.reads, (std::vector<u32>{reg_ea(0, kLs - 3)}));
 }
 
+TEST(Mmio, TheWindowBackingIsServedAtEveryWidth)
+{
+	MemorySpace mem;
+	std::array<u8, kLs> ls{};
+	mem.attach_local_store(0, ls.data());
+
+	// Every width that fits inside the half finds the backing...
+	EXPECT_NE(mem.window_cptr(reg_ea(0, 0), 1), nullptr);
+	EXPECT_NE(mem.window_cptr(reg_ea(0, kLs - 8), 8), nullptr);
+	// ... at the in-slot offset, not the slot base.
+	EXPECT_EQ(mem.window_cptr(reg_ea(0, 0x100), 4), ls.data() + 0x100);
+
+	// The register half does not, at any width, so a byte access there is still
+	// not a window access and still faults.
+	EXPECT_EQ(mem.window_cptr(reg_ea(0, kLs), 1), nullptr);
+	EXPECT_EQ(mem.window_cptr(reg_ea(0, kLs + 4), 4), nullptr);
+	// An access that straddles the boundary is not inside the half.
+	EXPECT_EQ(mem.window_cptr(reg_ea(0, kLs - 3), 4), nullptr);
+
+	// An unbacked slot has no window at any width.
+	MemorySpace bare;
+	EXPECT_EQ(bare.window_cptr(reg_ea(0, 0x100), 4), nullptr);
+}
+
 // ---- slot decoding ---------------------------------------------------------
 
 TEST(Mmio, EachSlotHasItsOwnDevice)
@@ -690,6 +714,54 @@ TEST(MmioInterp, AStoreToAnAttachedLocalStoreSucceeds)
 	EXPECT_EQ(ls[0x103], 0x44u);
 
 	// And the register device was not touched by the store.
+	EXPECT_TRUE(spu.writes.empty());
+}
+
+TEST(MmioInterp, EveryAccessWidthReachesAnAttachedLocalStore)
+{
+	MemorySpace mem;
+	FakeSpu spu(reg_ea(0, kLs));
+	std::array<u8, kLs> ls{};
+	mem.attach_mmio(0, &spu);
+	mem.attach_local_store(0, ls.data());
+	PpuState s{mem};
+
+	// The half is guest memory, so it is served at every width -- unlike the
+	// register half, where only the 32-bit accessors are MMIO-aware. Seed it with
+	// the 32-bit accessor so the expected bytes are known independently.
+	ASSERT_EQ(mem.write_u32(kBase + 0x100, 0x11223344u), AccessResult::ok);
+
+	// Narrow loads read the same bytes the word wrote: lbz/lhz.
+	s.gpr[kBaseReg] = kBase + 0x100;
+	s.gpr[3] = 0;
+	ASSERT_TRUE(executed_ok(run_inst(s, d_form(/* lbz */ 34, 3, kBaseReg, 1))));
+	EXPECT_EQ(s.gpr[3], 0x22u);
+	s.gpr[3] = 0;
+	ASSERT_TRUE(executed_ok(run_inst(s, d_form(/* lhz */ 40, 3, kBaseReg, 2))));
+	EXPECT_EQ(s.gpr[3], 0x3344u);
+
+	// Wide load: ld pulls a doubleword straight out of the store.
+	ASSERT_EQ(mem.write_u32(kBase + 0x104, 0x55667788u), AccessResult::ok);
+	s.gpr[3] = 0;
+	ASSERT_TRUE(executed_ok(run_inst(s, ds_form(/* ld */ 58, 3, kBaseReg, 0, 0))));
+	EXPECT_EQ(s.gpr[3], 0x1122334455667788ull);
+
+	// Narrow and wide stores land in the store, big-endian.
+	s.gpr[kBaseReg] = kBase + 0x200;
+	s.gpr[3] = 0xABu;
+	ASSERT_TRUE(executed_ok(run_inst(s, d_form(/* stb */ 38, 3, kBaseReg, 0))));
+	EXPECT_EQ(ls[0x200], 0xABu);
+	s.gpr[3] = 0xCDEFu;
+	ASSERT_TRUE(executed_ok(run_inst(s, d_form(/* sth */ 44, 3, kBaseReg, 4))));
+	EXPECT_EQ(ls[0x204], 0xCDu);
+	EXPECT_EQ(ls[0x205], 0xEFu);
+	s.gpr[3] = 0x0123456789ABCDEFull;
+	ASSERT_TRUE(executed_ok(run_inst(s, ds_form(/* std */ 62, 3, kBaseReg, 8, 0))));
+	EXPECT_EQ(ls[0x208], 0x01u);
+	EXPECT_EQ(ls[0x20f], 0xEFu);
+
+	// None of these reached the register device.
+	EXPECT_TRUE(spu.reads.empty());
 	EXPECT_TRUE(spu.writes.empty());
 }
 
