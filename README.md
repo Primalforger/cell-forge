@@ -925,12 +925,15 @@ silently rather than loudly.
     is on the write path only; applying it on publication would be a plausible
     "consistency" fix that loses a real bit.
 
-  And one piece of upstream behaviour deliberately *not* reproduced: `try_start`
-  clears the pending stop flag (`spu.state -= cpu_flag::stop`), but that clear is
-  unreachable here, because `spu_try_stop` refuses to arm a request unless RUNNING
-  is set and every run that clears RUNNING also consumes the request. Shipping the
-  clear anyway would be a statement about a mechanism that does not exist â€” the same
-  mistake as the `status_npc_published` field removed earlier.
+  And one upstream behaviour this slice had to start reproducing: `try_start`
+  clears the stop flag (`spu.state -= cpu_flag::stop`, `RawSPUThread.cpp:28`).
+  Under the earlier deferred model that clear was provably unreachable -- `spu_try_stop`
+  refused to arm a request unless RUNNING was set, and every run that cleared RUNNING
+  also consumed the request -- so shipping it would have described a mechanism that
+  did not exist. Making the RunCtrl stop **synchronous** removed that argument: the
+  write now clears RUNNING itself and *leaves* the stop flag set, and that flag is the
+  only thing keeping the next scheduler slice from auto-starting the SPU. The clear in
+  `try_start` is therefore load-bearing, and is what a RunCtrl RUN depends on.
 - **RawSPU local store mapping** â€” the window's LS half classifies as
   `unmapped_local_store` rather than being served, because it sits above our
   256 MiB of RAM. See the MMIO note above.
@@ -975,17 +978,26 @@ Run the CLI:
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
 
-# Next Slice: SPU MFC Robustness + Execution Hardening
+# Next Slice: deterministic scheduler observation
 
-- Status: the described edge-case coverage has landed. Added list stall/resume
-  tests (multi-element resume, consecutive stalls, stall-on-final-element is
-  dropped, a stalled list does not complete its tag until acknowledged) and tag
-  update conditions (`UPDATE_ALL` with an incomplete mask arms without firing, a
-  mode written with nothing completed is remembered, a failed `PUTLLC` still
-  completes its tag). Suite is at 1280 tests, green in Debug and Release.
-- Goal: continue hardening the SPU MFC and execution paths, then move to the
-  deterministic scheduler's observation semantics (RUNNING/stop visible at
-  instruction granularity rather than only at quantum boundaries).
+- Status: the RunCtrl stop observation gap has landed. `spu_try_stop` is now
+  synchronous: the write applies the reference's `cpu_return` itself (clear RUNNING,
+  publish `pc | interrupts_enabled`, set no `STOPPED_BY_*` bit) and leaves the stop
+  flag set, `spu_try_start` clears that flag (`state -= cpu_flag::stop`), and
+  `spu_run`/`spu_run_jit` refuse to auto-start a stopped SPU. The scheduler steps only
+  SPUs whose status has RUNNING set, so a stopped SPU is not restarted on the next
+  slice and an un-started slot is not run at all -- the old `!halted` predicate ran
+  every idle slot's zeroed local store and left a created-but-unstarted SPU looking
+  halted. The two reversed pins
+  (`SpuLifecycle.TryStopWhileRunningStopsTheSpuImmediately`,
+  `SpuMmio.AStopRequestWhileRunningStopsTheSpuImmediately`) and the two new kernel
+  tests (`SpuSlotWiring.AnUnstartedSpuIsNotScheduled`,
+  `SpuSlotWiring.AWindowStopStopsTheSpuBeforeTheWriteReturns`) pin it. Suite is at
+  1282 tests, green in Debug and Release.
+- Goal: continue the same observation theme on the *channel* events a running SPU
+  reads -- mailbox, signal notification, MFC completion and the decrementer -- so
+  `rdch`/`rchcnt`/`readch` see them at instruction granularity rather than only at a
+  quantum boundary.
 - Scope: add targeted tests first; production changes only when a test exposes a
   real mismatch.
-- Verification: compiles; tests still pass (1280).
+- Verification: compiles; tests still pass (1282).
