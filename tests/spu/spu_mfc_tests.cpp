@@ -1076,3 +1076,13 @@ TEST(SpuMfc, AtomicStatValidReadClearedByPutLlc)
 	(void)spu_read_channel(st, spuch::MFC_RD_ATOMIC_STAT);
 	EXPECT_FALSE(st.mfc_atomic_stat_valid);
 }
+
+TEST(SpuMfc, MfcRdAtomicStatReturnsValueWhenValid)
+{
+	SpuState st;
+	st.mfc_atomic_stat = mfcatomic::PUTLLC_SUCCESS;
+	st.mfc_atomic_stat_valid = true;
+	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_ATOMIC_STAT), mfcatomic::PUTLLC_SUCCESS);
+	EXPECT_FALSE(st.mfc_atomic_stat_valid);
+	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_ATOMIC_STAT), 0u);
+}
