@@ -978,26 +978,28 @@ Run the CLI:
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
 
-# Next Slice: deterministic scheduler observation
+# Next Slice: channel-event observation
 
-- Status: the RunCtrl stop observation gap has landed. `spu_try_stop` is now
-  synchronous: the write applies the reference's `cpu_return` itself (clear RUNNING,
-  publish `pc | interrupts_enabled`, set no `STOPPED_BY_*` bit) and leaves the stop
-  flag set, `spu_try_start` clears that flag (`state -= cpu_flag::stop`), and
-  `spu_run`/`spu_run_jit` refuse to auto-start a stopped SPU. The scheduler steps only
-  SPUs whose status has RUNNING set, so a stopped SPU is not restarted on the next
-  slice and an un-started slot is not run at all -- the old `!halted` predicate ran
-  every idle slot's zeroed local store and left a created-but-unstarted SPU looking
-  halted. The two reversed pins
-  (`SpuLifecycle.TryStopWhileRunningStopsTheSpuImmediately`,
-  `SpuMmio.AStopRequestWhileRunningStopsTheSpuImmediately`) and the two new kernel
-  tests (`SpuSlotWiring.AnUnstartedSpuIsNotScheduled`,
-  `SpuSlotWiring.AWindowStopStopsTheSpuBeforeTheWriteReturns`) pin it. Suite is at
-  1282 tests, green in Debug and Release.
-- Goal: continue the same observation theme on the *channel* events a running SPU
-  reads -- mailbox, signal notification, MFC completion and the decrementer -- so
-  `rdch`/`rchcnt`/`readch` see them at instruction granularity rather than only at a
-  quantum boundary.
-- Scope: add targeted tests first; production changes only when a test exposes a
-  real mismatch.
-- Verification: compiles; tests still pass (1282).
+- Status: the first channel-event gap has landed. A PPU write to
+  `SPU_RdSigNotify1/2` now raises the SPU's signal event (`SPU_EVENT_S1`/`S2`). The
+  reference has a single `push_snr` shared by the SPU's `SNDSIG` command and the PPU
+  register write, and it raises the event only when the push *increases* the channel
+  count (`SPUThread.cpp:2002-2022`); CellForge's SPU-side path latched the event but
+  the MMIO path called `set_signal_notify` directly and did not, so a PPU signal was
+  invisible to a running SPU. Both paths now go through `set_signal_notify`, which
+  latches the event on the empty-to-ready transition and raises nothing when a word is
+  already pending (the count does not grow). The `SNDSIG` handling in `mfc.cpp` was
+  reduced to one call for exactly that reason.
+  `SpuMmio.ASignalNotifyWriteRaisesTheSpuSignalEvent` and
+  `SpuMmio.ASignalNotifyRewriteWhilePendingRaisesNoSecondEvent` pin it; the first
+  fails against the old code because the write left `event_status` untouched. Suite is
+  at 1284 tests, green in Debug and Release.
+- Goal: continue the same observation theme on the remaining channel events a running
+  SPU reads -- the decrementer underflow event (`SPU_EVENT_TM`), MFC tag-status and
+  list-stall events, and the event mask/ack interaction -- so `rdch`/`rchcnt` see them
+  at instruction granularity.
+- Scope: add targeted tests first; production changes only when a test exposes a real
+  mismatch, and only for events the reference actually raises (`SPU_EVENT_IMPLEMENTED`
+  is `LR | TM | SN | S1 | S2`; the mailbox/tag-group events are not implemented
+  upstream and must not be invented here).
+- Verification: compiles; tests still pass (1284).
