@@ -69,19 +69,24 @@ TEST(SpuLifecycle, TryStartOnAnAlreadyRunningSpuChangesNothing)
 	EXPECT_FALSE(spu_try_start(f.state));
 }
 
-TEST(SpuLifecycle, TryStartOnARunningSpuLeavesAPendingStopRequestAlone)
+TEST(SpuLifecycle, TryStartAfterACompletedStopRestartsTheSpu)
 {
 	Fixture f;
 	ASSERT_TRUE(spu_try_start(f.state));
 	ASSERT_TRUE(spu_try_stop(f.state));
 	ASSERT_TRUE(f.state.stop_requested);
+	EXPECT_EQ(f.state.status & kSpuStatusRunning, 0u);
 
-	// `try_start` reads only `status` (`RawSPUThread.cpp:9-37`), and RUNNING is still
-	// set here, so it returns before touching anything -- including the pending stop.
-	// The reference has the same early-out (`~status & SPU_STATUS_RUNNING` at line 13),
-	// so a start does *not* cancel a stop that arrived while running.
-	EXPECT_FALSE(spu_try_start(f.state));
-	EXPECT_TRUE(f.state.stop_requested);
+	// The stop was synchronous, so RUNNING is clear when this `try_start` runs and
+	// there is nothing to early-out on. The successful start clears the stop flag the
+	// write left behind (`state -= cpu_flag::stop`, `RawSPUThread.cpp:28`) -- the
+	// mechanism that makes a stopped SPU restartable at all, and the only thing that
+	// clears the flag. The old model's disarmament concern (a start cancelling a
+	// *pending* stop) cannot arise here: RUNNING and the stop flag can only coexist in
+	// a reference race, which is why the early-out at line 13 does not touch it.
+	EXPECT_TRUE(spu_try_start(f.state));
+	EXPECT_EQ(f.state.status & kSpuStatusRunning, kSpuStatusRunning);
+	EXPECT_FALSE(f.state.stop_requested);
 }
 
 TEST(SpuLifecycle, TryStartWhileRunningReplacesStatusEvenThoughItReturnsFalse)
@@ -133,17 +138,22 @@ TEST(SpuLifecycle, TryStartDoesNotConsultHaltedOrIllegal)
 // try_stop
 // ---------------------------------------------------------------------------
 
-TEST(SpuLifecycle, TryStopRecordsARequestWhileRunning)
+TEST(SpuLifecycle, TryStopWhileRunningStopsTheSpuImmediately)
 {
 	Fixture f;
 	ASSERT_TRUE(spu_try_start(f.state));
 
 	EXPECT_TRUE(spu_try_stop(f.state));
+	// `cpu_return` (`SPUThread.cpp:1375-1391`) applied in the write, not deferred to
+	// a run loop: upstream the write spins until this transition has happened
+	// (`RawSPUThread.cpp:394-404`), so clearing RUNNING here is not "telling a guest
+	// the thread stopped before it did" -- it is the transition the write returned on.
+	EXPECT_EQ(f.state.status & kSpuStatusRunning, 0u);
+	EXPECT_EQ(f.state.status & (kSpuStatusStoppedByStop | kSpuStatusStoppedByHalt), 0u);
+	EXPECT_EQ(f.state.npc, f.state.pc);   // `pc | interrupts_enabled`, interrupts clear
+	// `cpu_flag::stop` stays set until a start clears it, so the next `spu_run`
+	// cannot auto-start the SPU.
 	EXPECT_TRUE(f.state.stop_requested);
-	// The request alone does not clear RUNNING -- upstream spins until the *SPU*
-	// clears it (`RawSPUThread.cpp:396-404`), so clearing it here would tell a guest
-	// the thread stopped before it did.
-	EXPECT_EQ(f.state.status & kSpuStatusRunning, kSpuStatusRunning);
 }
 
 TEST(SpuLifecycle, TryStopOnAStoppedSpuIsDropped)
@@ -212,7 +222,7 @@ TEST(SpuLifecycle, AnIllegalInstructionPublishesAStopRatherThanNothing)
 	EXPECT_EQ(f.state.illegal_pc, kProg);
 }
 
-TEST(SpuLifecycle, APendingStopRequestEndsTheRunWithoutAStoppedByBit)
+TEST(SpuLifecycle, AStoppedSpuStaysStoppedAcrossARun)
 {
 	Fixture f;
 	f.program(kProg, {kNop, kNop, kNop, kNop});
@@ -222,23 +232,30 @@ TEST(SpuLifecycle, APendingStopRequestEndsTheRunWithoutAStoppedByBit)
 
 	const SpuRunResult r = spu_run(f.state, 1000);
 
-	// `cpu_return` (`SPUThread.cpp:1379-1391`), whose comment says it is "used only
-	// by RunCtrl stop requests": clear RUNNING, publish the NPC, set *no*
-	// STOPPED_BY_* bit. STOPPED_BY_STOP belongs to `stop_and_signal`
-	// (`SPUThread.cpp:6502`), which is the SPU-syscall path.
+	// The stop write already applied `cpu_return` -- RUNNING, the NPC and the stop
+	// flag were all set for a guest's read the moment the write returned. This run
+	// therefore executes nothing and republishes nothing, because the reference's
+	// thread body does not run while `cpu_flag::stop` is set.
 	EXPECT_TRUE(r.stop_requested);
 	EXPECT_FALSE(r.halted);
+	EXPECT_EQ(r.steps, 0u);
 	EXPECT_EQ(f.state.status & kSpuStatusRunning, 0u);
 	EXPECT_EQ(f.state.status & (kSpuStatusStoppedByStop | kSpuStatusStoppedByHalt), 0u);
 	EXPECT_EQ(f.state.npc, kProg);
-	EXPECT_FALSE(f.state.stop_requested);   // consumed, not left to poison a later run
+	// The flag is *not* consumed by a run: only a start clears it, so this SPU stays
+	// stopped however many slices the scheduler gives it until a RunCntl RUN write
+	// arrives.
+	EXPECT_TRUE(f.state.stop_requested);
 }
 
-TEST(SpuLifecycle, AStopRequestBeatsAHaltInTheSameRun)
+TEST(SpuLifecycle, ACompletedStopBeatsAHaltItWouldHaveRun)
 {
-	// Both conditions can be true at the top of the loop. The stop is checked first
-	// because leaving the request set would make the *next* `spu_run` exit before
-	// executing anything.
+	// A RunCntl stop and a STOP instruction are both waiting for the SPU, in the same
+	// sense that a stop write followed by a first run can both apply. The stop was
+	// applied synchronously by the write and the flag it left is only cleared by a
+	// start, so the SPU never reaches the STOP instruction -- and this run does not
+	// restart it to find out. Leaving the stop un-honoured in the write (the old
+	// arming model) is exactly what made the halt run first.
 	Fixture f;
 	f.program(kProg, {kStop});
 	f.at(kProg);
@@ -247,8 +264,9 @@ TEST(SpuLifecycle, AStopRequestBeatsAHaltInTheSameRun)
 
 	const SpuRunResult r = spu_run(f.state);
 	EXPECT_TRUE(r.stop_requested);
-	EXPECT_FALSE(f.state.stop_requested);
+	EXPECT_EQ(r.steps, 0u);
 	EXPECT_EQ(f.state.status & kSpuStatusStoppedByHalt, 0u);
+	EXPECT_TRUE(f.state.stop_requested);   // a stop is only cleared by a start
 }
 
 TEST(SpuLifecycle, ExhaustingTheStepBudgetLeavesTheSpuRunning)
@@ -330,10 +348,10 @@ TEST(SpuLifecycle, TheNpcCarriesTheInterruptEnabledBit)
 
 TEST(SpuLifecycle, TheNpcCarriesTheInterruptEnabledBitOnTheStopPathToo)
 {
-	// The stop-request exit uses the same `pc | interrupts_enabled` expression as
-	// `halt()` (`SPUThread.cpp:1386` versus `:6964`). Separate from the halt-path test
-	// on purpose: the two exits are separate `status_npc` writes in the reference, and
-	// a copy-paste slip in one would not show up in the other.
+	// The stop write publishes the same `pc | interrupts_enabled` expression as
+	// `halt()` (`cpu_return` at `SPUThread.cpp:1386` versus `:6964`). Separate from
+	// the halt-path test on purpose: the two exits are separate `status_npc` writes
+	// in the reference, and a copy-paste slip in one would not show up in the other.
 	Fixture f;
 	for (int i = 0; i < 4; i++)
 	{
@@ -393,7 +411,7 @@ TEST(SpuLifecycle, TheJitRunLoopPublishesTheSameLifecycle)
 		EXPECT_EQ(ra.steps, rb.steps);
 	}
 
-	// stop request
+	// stop flag
 	{
 		SpuState a, b;
 		for (SpuState* s : {&a, &b})
@@ -411,11 +429,11 @@ TEST(SpuLifecycle, TheJitRunLoopPublishesTheSameLifecycle)
 		EXPECT_EQ(ra.stop_requested, rb.stop_requested);
 		EXPECT_EQ(a.status, b.status);
 		EXPECT_EQ(a.npc, b.npc);
-		// The request must be *consumed*. Comparing only the published fields would
-		// miss a loop that exits without clearing it -- which leaves the next run to
-		// stop before executing anything.
-		EXPECT_FALSE(a.stop_requested);
-		EXPECT_FALSE(b.stop_requested);
+		// The stop flag must survive the run: comparing only the published fields
+		// would miss a loop that *consumed* it, which would let the next slice
+		// restart the SPU without a RunCntl RUN. Only a start clears it.
+		EXPECT_TRUE(a.stop_requested);
+		EXPECT_TRUE(b.stop_requested);
 	}
 
 	// step limit leaves RUNNING set

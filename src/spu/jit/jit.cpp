@@ -842,8 +842,13 @@ SpuRunResult spu_run_jit(SpuState& state, u64 max_steps)
 	SpuRunResult result;
 
 	// Mirrors `spu_run` exactly -- see the lifecycle notes there. `jit.cpp`'s whole
-	// contract is that the two run loops agree, so RUNNING, the stop request, and the
+	// contract is that the two run loops agree, so RUNNING, the stop flag, and the
 	// status/NPC publication are duplicated deliberately rather than factored out.
+	if (state.stop_requested)
+	{
+		result.stop_requested = true;
+		return result;
+	}
 	if (!state.halted)
 	{
 		spu_try_start(state);
@@ -851,14 +856,6 @@ SpuRunResult spu_run_jit(SpuState& state, u64 max_steps)
 
 	while (true)
 	{
-		if (state.stop_requested)
-		{
-			state.stop_requested = false;
-			result.stop_requested = true;
-			state.status &= ~kSpuStatusRunning;
-			state.npc = state.pc | (state.interrupt_enabled ? 1u : 0u);
-			break;
-		}
 		if (state.halted)
 		{
 			result.halted = true;

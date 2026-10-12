@@ -206,16 +206,19 @@ struct SpuState
 	// (SPUThread.h:756), reading it back verbatim.
 	u32 run_ctrl = 0;
 
-	// A stop request from `SPU_RunCntl` that has not been acted on yet. The reference
-	// sets `cpu_flag::stop` and then *spins on `status` until the SPU clears RUNNING*
-	// (`RawSPUThread.cpp:385-405`), so the stop is a synchronous join from the PPU's
-	// point of view. CellForge has no host threads to join, so the request is recorded
-	// here and honoured by whichever run loop owns the SPU -- see `spu_try_stop`.
+	// The stop flag a RunCntl stop leaves behind (`cpu_flag::stop`). The reference's
+	// stop write sets it and then spins on `status` until the SPU thread clears
+	// RUNNING via `cpu_return` (`RawSPUThread.cpp:385-405`); CellForge has no thread
+	// to join, so `spu_try_stop` applies that transition synchronously in the write
+	// and records here that the SPU is stopped.
+	//
+	// The flag stays set -- so `spu_run` will not auto-start the SPU on a later
+	// scheduler slice -- until the next successful `spu_try_start` clears it
+	// (`state -= cpu_flag::stop`, `RawSPUThread.cpp:28`), exactly as upstream.
 	//
 	// Held here rather than derived from `run_ctrl` because the reference does not
-	// derive it either: a stop request that arrives while the SPU is already stopped
-	// is dropped, and a start clears any pending request (`try_start` does
-	// `state -= cpu_flag::stop`).
+	// derive it either: a stop that arrives while the SPU is already stopped is
+	// dropped.
 	bool stop_requested = false;
 
 	// `Prxy_QueryMask_offs` and, less obviously, `Prxy_TagStatus_offs`: the

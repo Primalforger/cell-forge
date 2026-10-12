@@ -886,3 +886,79 @@ TEST(SpuSlotWiring, SpuProgramExecutesAfterMmioStart)
 	spu::spu_run(*k.spu_at(0).state, 16);
 	ASSERT_TRUE(k.spu_at(0).state->halted);
 }
+
+TEST(SpuSlotWiring, AnUnstartedSpuIsNotScheduled)
+{
+	// A slot exists the moment `sys_raw_spu_create` returns, but the reference SPU
+	// thread does not execute until `SPU_RunCntl` carries a RUN request (or a proxy
+	// command carries START). The scheduler has to respect that: stepping an idle slot
+	// runs its zeroed local store, whose first word 0 is STOP, and leaves a
+	// guest-created-but-never-started SPU looking halted. The old `!halted` predicate
+	// did exactly that on the first slice after creation.
+	MemorySpace mem;
+	PpuKernel k;
+
+	program(mem, 0x100, {
+		li(3, 6), li(4, 5), li(11, kSysSpuInitialize), sc_inst(),
+		li(3, 0x2000), li(11, kSysRawSpuCreate), sc_inst(),
+		li(3, 0), li(11, kSysProcessExit), sc_inst(),
+	});
+	PpuState st{mem};
+	st.nia = 0x100;
+
+	const KernelRunResult r = k.run(st, 256);
+	ASSERT_TRUE(r.exited);
+	ASSERT_EQ(k.spu_count(), 1u);
+	ASSERT_TRUE(k.spu_at(0).state != nullptr);
+
+	// The local store is all zeroes, so any slice at all would halt it on the STOP at
+	// pc 0. `halted` false is therefore "was never scheduled", not "ran and stopped
+	// cleanly".
+	EXPECT_FALSE(k.spu_at(0).state->halted);
+	EXPECT_EQ(k.spu_at(0).state->status & spu::kSpuStatusRunning, 0u);
+	EXPECT_EQ(k.spu_at(0).state->pc, 0u);
+}
+
+TEST(SpuSlotWiring, AWindowStopStopsTheSpuBeforeTheWriteReturns)
+{
+	// The whole point of the RunCtrl stop being synchronous: a guest that writes STOP
+	// and then reads SPU_Status in the same instruction stream must observe the
+	// stopped state, not "running until the next slice". Upstream the write spins on
+	// `status` until the SPU thread clears RUNNING (`RawSPUThread.cpp:394-404`); here
+	// the write applies `cpu_return` itself. This is the integration test for that:
+	// the status read after the stop is still inside the same PPU quantum.
+	MemorySpace mem;
+	PpuKernel k;
+
+	program(mem, 0x100, {
+		li(3, 6), li(4, 5), li(11, kSysSpuInitialize), sc_inst(),
+		li(3, 0x2000), li(11, kSysRawSpuCreate), sc_inst(),
+		lis(4, 0xE004), ori(4, 4, 0x401C),       // r4 = &SPU_RunCntl[0]
+		li(3, 1), stw(3, 4, 0),                  // RUN
+		lwz(5, 4, 8), std_inst(5, 0, 0x3000),    // status while running
+		li(3, 0), stw(3, 4, 0),                  // STOP
+		lwz(5, 4, 8), std_inst(5, 0, 0x3008),    // status after stop
+		lwz(5, 4, 0x18), std_inst(5, 0, 0x3010), // SPU_NPC after stop
+		li(3, 0), li(11, kSysProcessExit), sc_inst(),
+	});
+	PpuState st{mem};
+	st.nia = 0x100;
+
+	const KernelRunResult r = k.run(st, 256);
+	ASSERT_TRUE(r.exited) << "illegal=" << r.illegal << " deadlock=" << r.deadlock;
+	ASSERT_FALSE(r.illegal);
+
+	// RUN, then not-RUN after the stop -- and the NPC the stop published (`pc |
+	// interrupts_enabled`; the fresh pc is 0) is visible through the window too.
+	EXPECT_EQ(rdu64(mem.raw() + 0x3000), static_cast<std::uint64_t>(spu::kSpuStatusRunning));
+	EXPECT_EQ(rdu64(mem.raw() + 0x3008), 0ull);
+	EXPECT_EQ(rdu64(mem.raw() + 0x3010), 0ull);
+
+	// Cross-check outside the interpreter: stopped, not halted, and carrying the stop
+	// flag so a later slice cannot restart it.
+	ASSERT_EQ(k.spu_count(), 1u);
+	ASSERT_TRUE(k.spu_at(0).state != nullptr);
+	EXPECT_FALSE(k.spu_at(0).state->halted);
+	EXPECT_EQ(k.spu_at(0).state->status & spu::kSpuStatusRunning, 0u);
+	EXPECT_TRUE(k.spu_at(0).state->stop_requested);
+}

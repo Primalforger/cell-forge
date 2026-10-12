@@ -2427,16 +2427,36 @@ bool spu_try_start(SpuState& state)
 	// leave `STOPPED_BY_STOP`/`STOPPED_BY_HALT` set alongside RUNNING, so a guest
 	// would read a status claiming both "running" and "stopped by halt".
 	state.status = kSpuStatusRunning | (state.status & kSpuStatusIsIsolated);
+	// `state -= cpu_flag::stop` (`RawSPUThread.cpp:28`): a successful start clears
+	// the stop flag a RunCntl stop left behind. This is what makes a stopped SPU
+	// restartable at all -- the stop arm does not clear it.
+	state.stop_requested = false;
 	return true;
 }
 
 bool spu_try_stop(SpuState& state)
 {
+	// `if (status_npc.load().status & SPU_STATUS_RUNNING)` guards the whole arm
+	// (`RawSPUThread.cpp:396`), so a stop for a stopped SPU is a no-op and must not
+	// leave a flag that would stop the *next* run.
 	if (!(state.status & kSpuStatusRunning))
 	{
 		return false;
 	}
 
+	// `state += cpu_flag::stop + cpu_flag::ret` and then a spin on RUNNING
+	// (`RawSPUThread.cpp:394-404`). Upstream the stop write does not return until the
+	// SPU thread has executed `cpu_return` (`SPUThread.cpp:1375-1391`); there is no
+	// thread here to join, so the write applies the same transition synchronously:
+	// clear RUNNING, publish `pc | interrupts_enabled`, and set *no* `STOPPED_BY_*`
+	// bit (`STOPPED_BY_STOP` belongs to `stop_and_signal`, the SPU-syscall path).
+	state.status &= ~kSpuStatusRunning;
+	state.npc = state.pc | (state.interrupt_enabled ? 1u : 0u);
+
+	// `cpu_flag::stop` stays set until a later `spu_try_start` clears it. Without it
+	// `spu_run`'s entry auto-start would resurrect the SPU on the next scheduler
+	// slice, which is the "restart without a RunCntl RUN" a guest would observe as
+	// the SPU ignoring its stop.
 	state.stop_requested = true;
 	return true;
 }
@@ -2493,6 +2513,16 @@ SpuRunResult spu_run(SpuState& state, u64 max_steps)
 {
 	SpuRunResult result;
 
+	// The reference's thread body does not run while `cpu_flag::stop` is set, and
+	// only `try_start` clears it. A RunCntl-stopped SPU therefore stays stopped
+	// through any number of scheduler slices, and nothing is republished here -- the
+	// stop write already published RUNNING-clear and the NPC (see `spu_try_stop`).
+	if (state.stop_requested)
+	{
+		result.stop_requested = true;
+		return result;
+	}
+
 	// This batch *is* the thread body, so RUNNING tracks it. Going through
 	// `spu_try_start` rather than assigning the bit by hand means the entry here and
 	// the `SPU_RunCntl` write cannot drift apart.
@@ -2506,23 +2536,6 @@ SpuRunResult spu_run(SpuState& state, u64 max_steps)
 
 	while (true)
 	{
-		// Ahead of `halted`, deliberately. A stop request left set across a halt would
-		// make the *next* `spu_run` exit before executing anything, which is not a
-		// behaviour the reference has -- there the flag is consumed by the thread's
-		// exit path.
-		if (state.stop_requested)
-		{
-			state.stop_requested = false;
-			result.stop_requested = true;
-			// `cpu_return` (`SPUThread.cpp:1379-1391`), whose comment says it is
-			// "used only by RunCtrl stop requests": clear RUNNING, publish the NPC,
-			// and set *no* `STOPPED_BY_*` bit. `STOPPED_BY_STOP` belongs to
-			// `stop_and_signal` (`SPUThread.cpp:6502`), which is the SPU-syscall path,
-			// not this one.
-			state.status &= ~kSpuStatusRunning;
-			state.npc = publish_npc(state);
-			break;
-		}
 		if (state.halted)
 		{
 			result.halted = true;

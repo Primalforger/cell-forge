@@ -8411,9 +8411,17 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 		// a batch stepper is the correct minimal model for the existing tests.
 		if (!spus_.empty())
 		{
+			// Step only SPUs that have actually been told to run (a `SPU_RunCntl` RUN
+			// write or a proxy START), not merely alive ones. `spu_run` would
+			// otherwise auto-start on entry, which quietly makes every idle slot run
+			// its (possibly zeroed) local store on the first slice -- and, once a
+			// RunCntl stop is synchronous, would resurrect an SPU the stop had just
+			// stopped. RUNNING is the reference's own gate: the SPU thread only runs
+			// while the control register holds a RUN request.
 			for (auto& spu : spus_)
 			{
-				if (spu.alive && spu.state != nullptr && !spu.state->halted)
+				if (spu.alive && spu.state != nullptr && !spu.state->halted &&
+				    (spu.state->status & spu::kSpuStatusRunning))
 				{
 					spu::spu_run(*spu.state, budget);
 				}

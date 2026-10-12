@@ -12,8 +12,8 @@ struct SpuRunResult
 	bool halted = false;
 	bool illegal = false;
 	bool step_limit = false;
-	// The run ended because a `SPU_RunCntl` stop request was pending, rather than
-	// because the SPU halted. Kept distinct from `halted` because the two publish
+	// The SPU was already stopped by a `SPU_RunCntl` stop when the run began, so no
+	// instructions executed. Kept distinct from `halted` because the two publish
 	// different `SPU_Status` bits: a RunCntl stop clears RUNNING and sets no
 	// `STOPPED_BY_*` bit, while a halt sets `STOPPED_BY_HALT`
 	// (`SPUThread.cpp:1385` versus `:6962`).
@@ -37,17 +37,9 @@ struct SpuRunResult
 //   - it *replaces* status rather than OR-ing into it, keeping only
 //     `SPU_STATUS_IS_ISOLATED`. So a start clears `STOPPED_BY_STOP` and
 //     `STOPPED_BY_HALT` on its way through.
-//   - it clears the pending stop request, which is `state -= cpu_flag::stop`.
-//
-// That last one is *not* reproduced, and the omission is deliberate rather than an
-// oversight. Upstream can reach it because its stop flag is set by paths CellForge
-// does not have (`stop_and_signal` and the interrupt paths), so a stopped SPU can
-// still carry one. Here `spu_try_stop` refuses to arm a request unless RUNNING is
-// set, and every run that leaves RUNNING clear also consumes the request -- so by the
-// time this function runs, `stop_requested` is provably false and clearing it would be
-// dead code. Adding the clear anyway would be a statement about a mechanism that does
-// not exist, which is the same mistake as the `status_npc_published` field this
-// function's surroundings used to carry.
+//   - on success it clears the stop flag a RunCtrl stop left behind, which is
+//     `state -= cpu_flag::stop` (`RawSPUThread.cpp:28`) and is the only thing that
+//     makes a stopped SPU restartable.
 //
 // Returns false without touching anything if the SPU is already running, which is
 // the outer `~status & SPU_STATUS_RUNNING` test. The early-out sits *outside* the
@@ -55,13 +47,17 @@ struct SpuRunResult
 // `:17-26`.
 bool spu_try_start(SpuState& state);
 
-// Requests a running->stopped transition from `SPU_RunCntl`, the reference's stop
-// arm (`RawSPUThread.cpp:385-405`). Returns true if a request was recorded.
+// Applies the running->stopped transition from `SPU_RunCntl`, the reference's stop
+// arm (`RawSPUThread.cpp:385-405`). Returns true if the transition happened.
 //
-// The reference then spins until the SPU clears RUNNING, so the stop is a
-// synchronous join. There is no thread here to join, so the request is recorded and
-// the owning run loop acts on it -- see `SpuState::stop_requested`. A request that
-// arrives while the SPU is not running is dropped, exactly as upstream.
+// Upstream the write sets `cpu_flag::stop` and then spins on `status` until the SPU
+// thread clears RUNNING via `cpu_return` (`SPUThread.cpp:1375-1391`), so the stop
+// is a synchronous join from the PPU's point of view. There is no thread here to
+// join, so the join is synthesized in the write: RUNNING is cleared, the NPC is
+// published (`pc | interrupts_enabled`), no `STOPPED_BY_*` bit is set, and
+// `SpuState::stop_requested` records `cpu_flag::stop` so the next scheduler slice
+// does not auto-start the SPU. A stop that arrives while the SPU is not running is
+// dropped, exactly as upstream.
 bool spu_try_stop(SpuState& state);
 
 // Executes exactly one instruction starting at `state.pc` (fetch, decode,
@@ -73,8 +69,8 @@ bool spu_step(SpuState& state);
 
 // Executes instructions starting at `state.pc` (instructions are fetched
 // big-endian from the local store). Stops when the SPU halts (STOP/STOPD/H*),
-// hits an unknown or unimplemented instruction, exceeds `max_steps`, or is asked
-// to stop by `SPU_RunCntl`.
+// hits an unknown or unimplemented instruction, exceeds `max_steps`, or is found
+// already stopped by `SPU_RunCntl`.
 //
 // Also the publisher for `SPU_Status`/`SPU_NPC`: RUNNING is set for the duration
 // of the batch, and cleared on exit with the matching `STOPPED_BY_*` bit and a

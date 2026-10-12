@@ -1074,7 +1074,7 @@ TEST(SpuMmio, ARunRequestStartsTheSpu)
 	EXPECT_EQ(v, kSpuStatusRunning);
 }
 
-TEST(SpuMmio, AStopRequestWhileRunningIsRecordedButDoesNotStopImmediately)
+TEST(SpuMmio, AStopRequestWhileRunningStopsTheSpuImmediately)
 {
 	Fixture f;
 
@@ -1082,14 +1082,19 @@ TEST(SpuMmio, AStopRequestWhileRunningIsRecordedButDoesNotStopImmediately)
 	ASSERT_EQ(f.write(reg::kSpuRunCntl, kRunCntlStopRequest), AccessResult::ok);
 
 	// Upstream this write does not return until the SPU has stopped: it sets the stop
-	// flag and then spins on `status` (`RawSPUThread.cpp:394-404`). With no thread to
-	// join the request is recorded instead, so RUNNING is still set here.
-	//
-	// Pinned because the alternative -- clearing RUNNING in the write -- would make a
-	// guest's poll of SPU_Status report "stopped" while the SPU has not stopped, which
-	// is the one observable the register exists to provide.
+	// flag and then spins on `status` until the thread clears RUNNING
+	// (`RawSPUThread.cpp:394-404`). There is no thread for the write to join, so the
+	// join is synthesized and the *same end state* the spin exists to guarantee is
+	// produced here -- that is what a guest depends on when it writes STOP and then
+	// reads SPU_Status in the same slice. The alternative -- leaving RUNNING set until
+	// the next run loop saw the request -- would make the register report "running"
+	// for an SPU whose stop the guest has already been told completed.
+	EXPECT_EQ(f.state.status & kSpuStatusRunning, 0u);
+	// `cpu_return` (`SPUThread.cpp:1375-1391`): NPC published, no `STOPPED_BY_*` bit.
+	EXPECT_EQ(f.state.npc, f.state.pc);   // `pc | interrupts_enabled`, interrupts clear
+	EXPECT_EQ(f.state.status & (kSpuStatusStoppedByStop | kSpuStatusStoppedByHalt), 0u);
+	// `cpu_flag::stop`, which keeps a later `spu_run` from auto-starting the SPU.
 	EXPECT_TRUE(f.state.stop_requested);
-	EXPECT_EQ(f.state.status & kSpuStatusRunning, kSpuStatusRunning);
 }
 
 TEST(SpuMmio, AStopRequestWhileStoppedIsDropped)

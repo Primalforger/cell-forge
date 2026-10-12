@@ -242,11 +242,11 @@ bool SpuControlRegisters::write_reg(std::uint32_t ea, std::uint32_t value)
 		}
 		if (value == kRunCntlStopRequest)
 		{
-			// Upstream this then spins until the SPU clears RUNNING, so the write does
-			// not return until the thread has stopped. There is no thread here to join,
-			// so the request is recorded and the run loop acts on it. The end state a
-			// guest observes -- RUNNING clear, NPC published -- is the same; only the
-			// blocking differs.
+			// Upstream this spins until the SPU clears RUNNING, so the write does not
+			// return until the thread has stopped (`RawSPUThread.cpp:394-404`). There
+			// is no thread to join, so `spu_try_stop` applies the same transition in
+			// the write: clear RUNNING, publish the NPC, and leave the stop flag set
+			// so the next scheduler slice does not restart the SPU.
 			spu_try_stop(*state_);
 			return true;
 		}
