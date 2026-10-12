@@ -1086,3 +1086,218 @@ TEST(SpuMfc, MfcRdAtomicStatReturnsValueWhenValid)
 	EXPECT_FALSE(st.mfc_atomic_stat_valid);
 	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_ATOMIC_STAT), 0u);
 }
+
+TEST(SpuMfc, EventStatMaskedCorrectly)
+{
+	SpuState st;
+	st.event_status = 0xFFFFFFFF;
+	st.event_mask = 0x00000010; // SPU_MAILBOX_WRITTEN
+	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), 0x00000010);
+	st.event_mask = 0x00000001; // DMA_TAG_STATUS_UPDATE
+	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), 0x00000001);
+}
+
+TEST(SpuMfc, PutListStallResumeMultipleElements)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	u8 list[24] = { 0 };
+	// Element 0: no stall
+	list[2] = 0x00; list[3] = 0x08;
+	list[4] = 0x00; list[5] = 0x00; list[6] = 0x40; list[7] = 0x00;
+	// Element 1: stall
+	list[8] = 0x80; list[9] = 0x00; list[10] = 0x00; list[11] = 0x08;
+	list[12] = 0x00; list[13] = 0x00; list[14] = 0x40; list[15] = 0x10;
+	// Element 2: no stall (final)
+	list[16] = 0x00; list[17] = 0x00; list[18] = 0x00; list[19] = 0x08;
+	list[20] = 0x00; list[21] = 0x00; list[22] = 0x40; list[23] = 0x20;
+	write_ram(mem, 0x5000, list, 24);
+	std::fill_n(st.ls.data.data(), 0x40000, 0xAA);
+
+	st.event_mask = 0xFFFFFFFFu;
+	spu_write_channel(st, spuch::MFC_LSA, 0x100);
+	spu_write_channel(st, spuch::MFC_EAH, 0);
+	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
+	spu_write_channel(st, spuch::MFC_SIZE, 24);
+	spu_write_channel(st, spuch::MFC_TAGID, 4);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTL);
+
+	EXPECT_TRUE(st.mfc_list_stalled);
+	EXPECT_EQ(st.mfc_stall_ea, 0x5010);
+	EXPECT_NE(st.event_status & spevent::DMA_CMD_STALL_NOTIFY, 0u);
+
+	st.event_status = 0;
+	spu_write_channel(st, spuch::MFC_WR_LIST_STALL_ACK, 4);
+	EXPECT_FALSE(st.mfc_list_stalled);
+}
+
+
+TEST(SpuMfc, GetListStallResume2)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	u8 data0[8] = {1,2,3,4,5,6,7,8};
+	u8 data1[8] = {9,10,11,12,13,14,15,16};
+	write_ram(mem, 0x4000, data0, 8);
+	write_ram(mem, 0x4010, data1, 8);
+	write_ram(mem, 0x4020, data0, 8);
+
+	u8 list[24] = {0};
+	list[2] = 0x00; list[3] = 0x08;
+	list[4] = 0x00; list[5] = 0x00; list[6] = 0x40; list[7] = 0x00;
+	list[8] = 0x80; list[9] = 0x00; list[10] = 0x00; list[11] = 0x08;
+	list[12] = 0x00; list[13] = 0x00; list[14] = 0x40; list[15] = 0x10;
+	list[16] = 0x00; list[17] = 0x00; list[18] = 0x00; list[19] = 0x08;
+	list[20] = 0x00; list[21] = 0x00; list[22] = 0x40; list[23] = 0x20;
+	write_ram(mem, 0x5000, list, 24);
+
+	st.event_mask = 0xFFFFFFFFu;
+	spu_write_channel(st, spuch::MFC_LSA, 0x100);
+	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
+	spu_write_channel(st, spuch::MFC_SIZE, 24);
+	spu_write_channel(st, spuch::MFC_TAGID, 2);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::GETL);
+
+	EXPECT_TRUE(st.mfc_list_stalled);
+	u8 ls0[8]; st.ls.copy_out(0x100, ls0, 8);
+	EXPECT_EQ(memcmp(ls0, data0, 8), 0);
+
+	st.event_status = 0;
+	spu_write_channel(st, spuch::MFC_WR_LIST_STALL_ACK, 2);
+	EXPECT_FALSE(st.mfc_list_stalled);
+	u8 ls1[8]; st.ls.copy_out(0x110, ls1, 8);
+	EXPECT_EQ(memcmp(ls1, data1, 8), 0);
+}
+
+// A stall on the final element is dropped: the list is exhausted, so there is
+// no following element to pause before.
+TEST(SpuMfc, ListStallOnFinalElementIsIgnored)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	u8 list[8] = {0};
+	list[0] = 0x80; list[1] = 0x00; list[2] = 0x00; list[3] = 0x08;
+	list[4] = 0x00; list[5] = 0x00; list[6] = 0x40; list[7] = 0x00;
+	write_ram(mem, 0x5000, list, 8);
+
+	st.event_mask = 0xFFFFFFFFu;
+	spu_write_channel(st, spuch::MFC_LSA, 0x100);
+	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
+	spu_write_channel(st, spuch::MFC_SIZE, 8);
+	spu_write_channel(st, spuch::MFC_TAGID, 1);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTL);
+
+	EXPECT_FALSE(st.mfc_list_stalled);
+}
+
+// A stalled list has not completed, so its tag is not folded into the
+// completion set until the stall is acknowledged.
+TEST(SpuMfc, StalledListDoesNotCompleteTag)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	u8 list[24] = {0};
+	list[2] = 0x00; list[3] = 0x08; list[4] = 0x00; list[5] = 0x00; list[6] = 0x40; list[7] = 0x00;
+	list[8] = 0x80; list[9] = 0x00; list[10] = 0x00; list[11] = 0x08; list[12] = 0x00; list[13] = 0x00; list[14] = 0x40; list[15] = 0x10;
+	list[16] = 0x00; list[17] = 0x00; list[18] = 0x00; list[19] = 0x08; list[20] = 0x00; list[21] = 0x00; list[22] = 0x40; list[23] = 0x20;
+	write_ram(mem, 0x5000, list, 24);
+
+	st.event_mask = 0xFFFFFFFFu;
+	spu_write_channel(st, spuch::MFC_LSA, 0x100);
+	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
+	spu_write_channel(st, spuch::MFC_SIZE, 24);
+	spu_write_channel(st, spuch::MFC_TAGID, 3);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTL);
+
+	EXPECT_TRUE(st.mfc_list_stalled);
+	EXPECT_EQ(st.mfc_tag_completed & (1u << 3), 0u);
+
+	spu_write_channel(st, spuch::MFC_WR_LIST_STALL_ACK, 3);
+	EXPECT_FALSE(st.mfc_list_stalled);
+	EXPECT_NE(st.mfc_tag_completed & (1u << 3), 0u);
+}
+
+// UPDATE_ALL with an incomplete mask must not fire; it arms the mode instead.
+TEST(SpuMfc, TagUpdateAllIncompleteArmsWithoutFiring)
+{
+	SpuState st;
+	st.event_mask = 0xFFFFFFFFu;
+	st.mfc_tag_completed = 0x1;
+	st.mfc_tag_mask = 0x3;
+	spu_write_channel(st, spuch::MFC_WR_TAG_UPDATE, cellforge::spu::mfctag::UPDATE_ALL);
+	EXPECT_EQ(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+	EXPECT_EQ(st.mfc_tag_update, cellforge::spu::mfctag::UPDATE_ALL);
+	EXPECT_EQ(st.mfc_tag_completed, 0x1u);
+}
+
+// A mode written while nothing has completed is remembered rather than acted on.
+TEST(SpuMfc, TagUpdateWithNothingCompletedArmsMode)
+{
+	SpuState st;
+	st.event_mask = 0xFFFFFFFFu;
+	st.mfc_tag_completed = 0;
+	spu_write_channel(st, spuch::MFC_WR_TAG_UPDATE, cellforge::spu::mfctag::UPDATE_ANY);
+	EXPECT_EQ(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+	EXPECT_EQ(st.mfc_tag_update, cellforge::spu::mfctag::UPDATE_ANY);
+}
+
+// A failing PUTLLC still reports a command completion for tag purposes.
+TEST(SpuMfc, FailedPutLlcCompletesTag)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+	st.mfc_tag_completed = 0;
+	spu_write_channel(st, spuch::MFC_LSA, 0x100);
+	spu_write_channel(st, spuch::MFC_EAL, 0x4000);
+	spu_write_channel(st, spuch::MFC_TAGID, 4);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTLLC);
+	EXPECT_EQ(st.mfc_atomic_stat, mfcatomic::PUTLLC_FAILURE);
+	EXPECT_NE(st.mfc_tag_completed & (1u << 4), 0u);
+}
+
+// Two consecutive stall elements pause the list twice: the first ack resumes
+// into the second stall, and only the second ack finishes the command.
+TEST(SpuMfc, ListStallsTwiceInARow)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	// Element 0 stalls, element 1 stalls, element 2 is final.
+	u8 list[24] = {0};
+	list[0] = 0x80; list[1] = 0x00; list[2] = 0x00; list[3] = 0x08;
+	list[4] = 0x00; list[5] = 0x00; list[6] = 0x40; list[7] = 0x00;
+	list[8] = 0x80; list[9] = 0x00; list[10] = 0x00; list[11] = 0x08;
+	list[12] = 0x00; list[13] = 0x00; list[14] = 0x40; list[15] = 0x10;
+	list[16] = 0x00; list[17] = 0x00; list[18] = 0x00; list[19] = 0x08;
+	list[20] = 0x00; list[21] = 0x00; list[22] = 0x40; list[23] = 0x20;
+	write_ram(mem, 0x5000, list, 24);
+
+	st.event_mask = 0xFFFFFFFFu;
+	spu_write_channel(st, spuch::MFC_LSA, 0x100);
+	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
+	spu_write_channel(st, spuch::MFC_SIZE, 24);
+	spu_write_channel(st, spuch::MFC_TAGID, 5);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTL);
+
+	EXPECT_TRUE(st.mfc_list_stalled);
+	EXPECT_EQ(st.mfc_stall_ea, 0x5008);
+
+	spu_write_channel(st, spuch::MFC_WR_LIST_STALL_ACK, 5);
+	EXPECT_TRUE(st.mfc_list_stalled);
+	EXPECT_EQ(st.mfc_stall_ea, 0x5010);
+	EXPECT_EQ(st.mfc_tag_completed & (1u << 5), 0u);
+
+	spu_write_channel(st, spuch::MFC_WR_LIST_STALL_ACK, 5);
+	EXPECT_FALSE(st.mfc_list_stalled);
+	EXPECT_NE(st.mfc_tag_completed & (1u << 5), 0u);
+}
