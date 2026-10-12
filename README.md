@@ -977,6 +977,6 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
 
 # Next Slice: SPU MFC Robustness + Execution Hardening
 
-- Goal: extend coverage for list stall/resume, tag update modes, atomic event flows, and proxy command commit semantics (load/store immediate/indexed, basic ALU/vector moves) with correct operand forms.
+- Goal: extend coverage for list stall/resume, tag update modes, atomic event flows, and proxy command commit semantics and proxy command commit semantics.
 - Scope: add targeted tests for remaining edge cases; no production changes unless a test exposes a real mismatch.
 - Verification: compiles; tests still pass (1267+).
