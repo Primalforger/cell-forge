@@ -188,6 +188,87 @@ TEST(Mmio, AnAccessStraddlingTheLocalStoreBoundaryIsARegisterAccess)
 	EXPECT_TRUE(spu.reads.empty());
 }
 
+// ---- the attached local store ----------------------------------------------
+//
+// The LS half falls through to a plain access upstream because the RawSPU maps
+// its store into the VM. Here the slot is *given* that mapping, so its presence
+// is what turns the half from `unmapped_local_store` into a served address.
+
+TEST(Mmio, AStoreToAnAttachedLocalStoreIsServed)
+{
+	MemorySpace mem;
+	FakeSpu spu(reg_ea(0, kLs));
+	std::array<u8, kLs> ls{};
+	mem.attach_mmio(0, &spu);
+	mem.attach_local_store(0, ls.data());
+
+	EXPECT_EQ(mem.classify(reg_ea(0, 0x100)), AccessResult::ok);
+	EXPECT_EQ(mem.write_u32(reg_ea(0, 0x100), 0x11223344u), AccessResult::ok);
+
+	// Big-endian into the backing, at the offset within the slot -- not a scratch
+	// value stored next to the address.
+	EXPECT_EQ(ls[0x100], 0x11u);
+	EXPECT_EQ(ls[0x101], 0x22u);
+	EXPECT_EQ(ls[0x102], 0x33u);
+	EXPECT_EQ(ls[0x103], 0x44u);
+
+	u32 v = 0;
+	EXPECT_EQ(mem.read_u32(reg_ea(0, 0x100), v), AccessResult::ok);
+	EXPECT_EQ(v, 0x11223344u);
+
+	// The register device was never consulted for a local-store address.
+	EXPECT_TRUE(spu.reads.empty());
+	EXPECT_TRUE(spu.writes.empty());
+}
+
+TEST(Mmio, TheLocalStoreOfAnUnbackedSlotIsStillUnmapped)
+{
+	MemorySpace mem;
+	FakeSpu spu(reg_ea(1, kLs));
+	mem.attach_mmio(1, &spu);
+
+	// Slot 1 has a register device but no store; slot 0 has neither. Both LS
+	// halves must still report the missing mapping rather than faulting as
+	// registers, which is what makes a RawSPU's own store the only one served.
+	u32 v = 0xDEADBEEFu;
+	EXPECT_EQ(mem.read_u32(reg_ea(1, 0x100), v), AccessResult::unmapped_local_store);
+	EXPECT_EQ(v, 0xDEADBEEFu);
+	EXPECT_EQ(mem.read_u32(reg_ea(0, 0x100), v), AccessResult::unmapped_local_store);
+	EXPECT_TRUE(spu.reads.empty());
+}
+
+TEST(Mmio, DetachingTheLocalStoreRestoresUnmapped)
+{
+	MemorySpace mem;
+	std::array<u8, kLs> ls{};
+	mem.attach_local_store(0, ls.data());
+	EXPECT_EQ(mem.write_u32(reg_ea(0, 0x40), 0xAABBCCDDu), AccessResult::ok);
+
+	mem.attach_local_store(0, nullptr);
+	u32 v = 0;
+	EXPECT_EQ(mem.read_u32(reg_ea(0, 0x40), v), AccessResult::unmapped_local_store);
+	EXPECT_EQ(v, 0u); // untouched on failure
+}
+
+TEST(Mmio, AStraddlingAccessIsNeverServedFromTheStore)
+{
+	MemorySpace mem;
+	FakeSpu spu(reg_ea(0, kLs - 3));
+	std::array<u8, kLs> ls{};
+	mem.attach_mmio(0, &spu);
+	mem.attach_local_store(0, ls.data());
+
+	// `ls + 3` crosses into the register half, so it is a register access even
+	// with a store attached. If the store were served here it would write three
+	// bytes into the LS and one into the device -- the "one corrupt register"
+	// divergence the register-half tests already guard against.
+	spu.reg_value = 0xCAFEF00Du;
+	u32 v = 0;
+	EXPECT_EQ(mem.read_u32(reg_ea(0, kLs - 3), v), AccessResult::ok);
+	EXPECT_EQ(v, 0xCAFEF00Du);
+	EXPECT_EQ(spu.reads, (std::vector<u32>{reg_ea(0, kLs - 3)}));
+}
+
 // ---- slot decoding ---------------------------------------------------------
 
 TEST(Mmio, EachSlotHasItsOwnDevice)
@@ -576,14 +657,40 @@ TEST(MmioInterp, AStoreToTheUnmappedLocalStoreHaltsTheThread)
 	PpuState s{mem};
 
 	// The LS is not register-mapped, so this must not be quietly turned into a
-	// register write -- but we do not map it into EA yet, so it faults. When the
-	// LS mapping lands, this test is the one that has to change, and it should
-	// change to a successful store rather than be deleted.
+	// register write -- and with no store attached to the slot it is still a
+	// missing mapping, which the interpreter reports as illegal. The positive
+	// case is the next test; this one is the no-backing case, which is a real
+	// state (a slot whose register device exists but whose store was never
+	// attached), not a placeholder for the unmapped window.
 	s.gpr[kBaseReg] = kBase + 0x100;
 	s.gpr[3] = 0xFFFFFFFFu;
 	const PpuRunResult r = run_inst(s, d_form(kPrimStw, 3, kBaseReg, 0));
 	EXPECT_TRUE(r.halted);
 	EXPECT_TRUE(r.illegal);
+}
+
+TEST(MmioInterp, AStoreToAnAttachedLocalStoreSucceeds)
+{
+	MemorySpace mem;
+	FakeSpu spu(reg_ea(0, kLs));
+	std::array<u8, kLs> ls{};
+	mem.attach_mmio(0, &spu);
+	mem.attach_local_store(0, ls.data());
+	PpuState s{mem};
+
+	// With the store mapped, the same stw the previous test faults on is an
+	// ordinary guest store: it lands big-endian in the slot's store and the
+	// thread keeps running. This is what a PPU writing into a live RawSPU's LS
+	// looks like.
+	s.gpr[kBaseReg] = kBase + 0x100;
+	s.gpr[3] = 0x11223344u;
+	const PpuRunResult r = run_inst(s, d_form(kPrimStw, 3, kBaseReg, 0));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(ls[0x100], 0x11u);
+	EXPECT_EQ(ls[0x103], 0x44u);
+
+	// And the register device was not touched by the store.
+	EXPECT_TRUE(spu.writes.empty());
 }
 
 TEST(MmioInterp, AnOutOfRangeLoadStillFaultsAsBefore)

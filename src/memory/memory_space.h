@@ -28,7 +28,13 @@ using u64 = std::uint64_t;
 //   ea in [base, base + 0x40000) ->  the local store, and that case is
 //                                    *deliberately* an empty branch upstream: a
 //                                    RawSPU's LS really is guest memory, so it
-//                                    falls through to the plain access.
+//                                    falls through to the plain access. There it
+//                                    works because the RawSPU maps its LS into the
+//                                    VM at this address when the thread is created;
+//                                    here it is served from a backing the slot can
+//                                    be given (see `attach_local_store`), and an
+//                                    address in that half with no backing is
+//                                    `unmapped_local_store`.
 //   otherwise                   ->  the slot's read_reg/write_reg. An offset
 //                                    the thread does not implement throws
 //                                    rather than reading RAM.
@@ -41,11 +47,13 @@ using u64 = std::uint64_t;
 //    divergence, and a plausible one, since a byte access to a real register
 //    usually *is* how firmware pokes a status bit.
 //  - **The window is above our RAM.** Main RAM ends at 0x10000000 and this
-//    starts at 0xE0000000, so the local-store case falls through to an access
-//    that is out of range for us. That is reported as `unmapped_local_store`
-//    rather than as a bad register offset, because the two mean different things
-//    to whoever has to fix it: one is a missing mapping, the other is a decode
-//    bug.
+//    starts at 0xE0000000. The local-store half is served from the backing the
+//    slot was given, so unlike upstream it does not "just work" for narrower and
+//    wider accesses too -- those still go straight to RAM and fault, because only
+//    the 32-bit accessors consult the window. When the backing is absent the half
+//    is reported as `unmapped_local_store` rather than as a bad register offset,
+//    because the two mean different things to whoever has to fix it: one is a
+//    missing mapping, the other is a decode bug.
 
 inline constexpr u32 kRawSpuBase = 0xE0000000u;   // SPUThread.h:174
 inline constexpr u32 kRawSpuOffset = 0x00100000u; // SPUThread.h:175, per thread slot
@@ -60,9 +68,9 @@ inline constexpr u32 kSpuLsSize = 0x00040000u;     // SPUThread.h:139
 // to be debuggable.
 enum class AccessResult
 {
-	ok,                  // served from RAM or from a register
+	ok,                  // served from RAM, a register, or an attached local store
 	out_of_range,        // not RAM, and not MMIO-mapped either
-	unmapped_local_store, // the RawSPU local store, which we do not map into EA
+	unmapped_local_store, // the RawSPU local store, with no backing attached
 	no_device,           // an MMIO slot with nothing attached to it
 	unknown_register,    // attached, but it does not implement this offset
 };
@@ -92,8 +100,9 @@ public:
 //   [0xE0000000, 0x100000000) ->  RawSPU MMIO, one 1 MiB slot per thread
 //
 // Only 32-bit accesses consult the MMIO window; see the note above `kRawSpuBase`.
-// SPU local stores are still NOT aliased into EA (shared-local-storage mappings
-// are out of scope), so DMA targets must lie in main memory.
+// A RawSPU's local store is served when the slot has been given a backing with
+// `attach_local_store`; shared-local-storage mappings and DMA into a local store
+// are still out of scope, so DMA targets must lie in main memory.
 //
 // Bounds are caller-checked via `valid()`/`ptr()`; out-of-range access returns
 // nullptr so the MFC layer can fault deterministically. The 256 MiB image is
@@ -218,6 +227,25 @@ public:
 		return slot < kMmioSlots ? mmio_[slot] : nullptr;
 	}
 
+	// Binds a slot's local store to `data`, which must point at `kSpuLsSize`
+	// bytes. Borrowed, like `attach_mmio`: the store belongs to the SPU the slot
+	// stands for, and tying its lifetime to the address space would be backwards.
+	// Unlike the register half this is a plain memory mapping, so it is a separate
+	// attachment rather than something an `MmioDevice` serves -- upstream maps the
+	// RawSPU's LS into the VM itself, independently of its register window.
+	void attach_local_store(u32 slot, u8* data) noexcept
+	{
+		if (slot < kMmioSlots)
+		{
+			ls_[slot] = data;
+		}
+	}
+
+	u8* local_store(u32 slot) const noexcept
+	{
+		return slot < kMmioSlots ? ls_[slot] : nullptr;
+	}
+
 	// Resolves an address to the device that owns it. Returns null for RAM, for
 	// an unmapped local store, and for a slot with nothing attached -- use
 	// `classify` when the difference matters.
@@ -252,7 +280,8 @@ public:
 		const u32 slot_offset = rel % kRawSpuOffset;
 		if (slot_offset + size - 1 < kSpuLsSize)
 		{
-			return AccessResult::unmapped_local_store;
+			return local_store(rel / kRawSpuOffset) != nullptr ? AccessResult::ok
+			                                                   : AccessResult::unmapped_local_store;
 		}
 		// The window runs to the top of the 32-bit space, which decodes 512 slots.
 		// Indexing `mmio_` with that directly would be out of bounds, so an
@@ -279,6 +308,11 @@ public:
 			}
 			return AccessResult::ok;
 		}
+		if (const u8* const ls = ls_word(ea))
+		{
+			out = (u32{ls[0]} << 24) | (u32{ls[1]} << 16) | (u32{ls[2]} << 8) | u32{ls[3]};
+			return AccessResult::ok;
+		}
 		const AccessResult where = classify(ea);
 		if (where != AccessResult::ok)
 		{
@@ -297,6 +331,14 @@ public:
 			return device->write_reg(ea, value) ? AccessResult::ok
 			                                    : AccessResult::unknown_register;
 		}
+		if (u8* const ls = ls_word(ea))
+		{
+			ls[0] = static_cast<u8>(value >> 24);
+			ls[1] = static_cast<u8>(value >> 16);
+			ls[2] = static_cast<u8>(value >> 8);
+			ls[3] = static_cast<u8>(value);
+			return AccessResult::ok;
+		}
 		const AccessResult where = classify(ea);
 		if (where != AccessResult::ok)
 		{
@@ -311,6 +353,27 @@ public:
 	}
 
 private:
+	// The backing pointer for a 4-byte access whose whole extent lies in the
+	// slot's local-store half, or null for RAM, the register half, or a slot with
+	// no attached store. Same extent test as `classify`/`mmio_device_for`, so a
+	// 4-byte access that straddles into the register half is a register access
+	// here too and never reads the store.
+	u8* ls_word(u32 ea) const noexcept
+	{
+		if (ea < kRawSpuBase)
+		{
+			return nullptr;
+		}
+		const u32 rel = ea - kRawSpuBase;
+		const u32 slot_offset = rel % kRawSpuOffset;
+		if (slot_offset + sizeof(u32) - 1 >= kSpuLsSize)
+		{
+			return nullptr;
+		}
+		u8* const store = local_store(rel / kRawSpuOffset);
+		return store != nullptr ? store + slot_offset : nullptr;
+	}
+
 	std::unique_ptr<u8[]> ram_;
 	bool rsv_valid = false;
 	u32 rsv_ea = 0;
@@ -319,6 +382,10 @@ private:
 	// Indexed by slot; a null entry means the slot is empty, which is what makes
 	// `no_device` distinguishable from `unknown_register`.
 	std::array<MmioDevice*, kMmioSlots> mmio_{};
+
+	// Indexed by slot; a null entry means the local-store half of that slot has no
+	// backing and reads as `unmapped_local_store`.
+	std::array<u8*, kMmioSlots> ls_{};
 };
 
 } // namespace cellforge::memory

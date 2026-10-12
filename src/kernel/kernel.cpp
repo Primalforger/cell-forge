@@ -605,6 +605,9 @@ void PpuKernel::release_spu(KernelSpu& spu)
 	if (spu.mmio_mem != nullptr && spu.regs != nullptr)
 	{
 		spu.mmio_mem->attach_mmio(spu.id, nullptr);
+		// The local-store half borrows `spu.state`, so it has to go at the same
+		// time and for the same reason as the register half.
+		spu.mmio_mem->attach_local_store(spu.id, nullptr);
 	}
 	spu.mmio_mem = nullptr;
 	// Then the device, which borrows the state, then the state itself. Both are
@@ -4189,6 +4192,11 @@ DispatchResult PpuKernel::handle_raw_spu_create(ppu::PpuState& s)
 	spu.regs = std::make_unique<spu::SpuControlRegisters>(*spu.state, slot);
 	spu.mmio_mem = &s.mem;
 	s.mem.attach_mmio(slot, spu.regs.get());
+	// The register window is half the slot; the other half is the local store,
+	// which upstream maps into the guest VM when the RawSPU is created. Give the
+	// slot that mapping too, so a PPU lwz/stw at RAW_SPU_BASE_ADDR + 0x100000 *
+	// slot reaches the SPU's LS instead of faulting.
+	s.mem.attach_local_store(slot, spu.state->ls.data.data());
 
 	write_be_u32(s, out, slot);
 	s.gpr[3] = kCellOk;

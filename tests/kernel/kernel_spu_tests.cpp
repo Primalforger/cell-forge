@@ -666,9 +666,19 @@ TEST(SpuSlotWiring, TheIdIsTheMmioSlot)
 	// wraps past the 1 MiB slot into the next slot's local store instead.
 	EXPECT_EQ(mem.read_u32(reg_ea(0, 0x10000u), v), AccessResult::unknown_register);
 
-	// And the local store half of each slot is still reported, not served. That
-	// half starts at the slot base, not at `kProb`.
-	EXPECT_EQ(mem.read_u32(slot_ea(0, 0x100u), v), AccessResult::unmapped_local_store);
+	// And the local store half of each slot is served, from the SPU's own store.
+	// That half starts at the slot base, not at `kProb`; before the RawSPU existed
+	// the same address read as `unmapped_local_store`, and creating one is what
+	// maps its store into the window.
+	EXPECT_EQ(mem.write_u32(slot_ea(0, 0x100u), 0x12345678u), AccessResult::ok);
+	EXPECT_EQ(mem.read_u32(slot_ea(0, 0x100u), v), AccessResult::ok);
+	EXPECT_EQ(v, 0x12345678u);
+	// The store the window wrote is the SPU's local store, big-endian, at the same
+	// offset -- not a scratch buffer behind the address space.
+	EXPECT_EQ(k.spu_at(0).state->ls.read_word(0x100u), 0x12345678u);
+	// The register half of the same slot was untouched by that store.
+	EXPECT_EQ(mem.read_u32(reg_ea(0, reg::kSpuStatus), v), AccessResult::ok);
+	EXPECT_EQ(v, 0u);
 }
 
 TEST(SpuSlotWiring, DestroyDetachesTheWindow)
@@ -687,6 +697,11 @@ TEST(SpuSlotWiring, DestroyDetachesTheWindow)
 	// guest still holding the dead id must not reach freed storage, and this is the
 	// assertion that does it: `no_device` rather than a plausible register value.
 	EXPECT_EQ(mem.read_u32(reg_ea(0, reg::kSpuStatus), v), AccessResult::no_device);
+
+	// The local-store mapping goes with it: the LS borrowed the freed SpuState, so
+	// a guest still holding the id must not reach it either. Before the destroy this
+	// address was served; after, it is a missing mapping again.
+	EXPECT_EQ(mem.read_u32(slot_ea(0, 0x100u), v), AccessResult::unmapped_local_store);
 
 	// A second destroy is ESRCH, not a double detach.
 	PpuState c{mem};
