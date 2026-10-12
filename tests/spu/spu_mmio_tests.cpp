@@ -1177,6 +1177,50 @@ TEST(SpuMmio, SignalNotificationRegistersAreWriteOnly)
 	EXPECT_EQ(f.read(reg::kSpuRdSigNotify2, v), AccessResult::unknown_register);
 }
 
+TEST(SpuMmio, ASignalNotifyWriteRaisesTheSpuSignalEvent)
+{
+	Fixture f;
+
+	// A PPU write reaches the SPU's event status the same way the SPU's own SNDSIG
+	// command does: the reference shares one `push_snr` between the two paths
+	// (SPUThread.cpp:2002), so a write here has to latch SPU_EVENT_S1/S2 or the SPU
+	// would wait on a signal that has already arrived.
+	EXPECT_EQ(f.state.event_status & spevent::SIGNAL_1, 0u);
+	EXPECT_EQ(f.state.event_status & spevent::SIGNAL_2, 0u);
+
+	EXPECT_EQ(f.write(reg::kSpuRdSigNotify1, 0xAAAA5555u), AccessResult::ok);
+	EXPECT_EQ(f.state.event_status & spevent::SIGNAL_1, spevent::SIGNAL_1);
+	EXPECT_EQ(f.state.event_status & spevent::SIGNAL_2, 0u);
+
+	EXPECT_EQ(f.write(reg::kSpuRdSigNotify2, 0x5555AAAAu), AccessResult::ok);
+	EXPECT_EQ(f.state.event_status & spevent::SIGNAL_2, spevent::SIGNAL_2);
+}
+
+TEST(SpuMmio, ASignalNotifyRewriteWhilePendingRaisesNoSecondEvent)
+{
+	Fixture f;
+
+	ASSERT_EQ(f.write(reg::kSpuRdSigNotify1, 1u), AccessResult::ok);
+
+	// The guest acknowledges the event but has *not* drained the register, so the
+	// count stays at one. A second push overwrites the value without increasing the
+	// count, and the reference raises an event only on a count increase
+	// (SPUThread.cpp:2020-2022) -- so no new event here.
+	spu_write_channel(f.state, spuch::EVENT_ACK, spevent::SIGNAL_1);
+	EXPECT_EQ(f.state.event_status & spevent::SIGNAL_1, 0u);
+
+	ASSERT_EQ(f.write(reg::kSpuRdSigNotify1, 2u), AccessResult::ok);
+	EXPECT_EQ(f.state.sig_notify_1, 2u);
+	EXPECT_EQ(f.state.event_status & spevent::SIGNAL_1, 0u);
+
+	// Draining the register empties it, so the next push is a real new arrival and
+	// raises the event again.
+	EXPECT_EQ(spu_read_channel(f.state, spuch::SIG_NOTIFY_1), 2u);
+	EXPECT_FALSE(f.state.sig_notify_1_ready);
+	ASSERT_EQ(f.write(reg::kSpuRdSigNotify1, 3u), AccessResult::ok);
+	EXPECT_EQ(f.state.event_status & spevent::SIGNAL_1, spevent::SIGNAL_1);
+}
+
 TEST(SpuMmio, SignalNotificationRegistersAreInsideTheirOwnSlot)
 {
 	// 0x1400C and 0x1C00C both exceed the 0xC0000 of register space in a slot, which

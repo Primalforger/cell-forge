@@ -263,12 +263,12 @@ void spu_execute_mfc(SpuState& s, const MfcCommand& cmd)
 	{
 		// Reference model: SNDSIG delivers the EAL value to the signal-notify
 		// register selected by bit 16 of EAL (0 -> register 1, 1 -> register 2).
+		// The reference routes this through the same `push_snr` a PPU write to
+		// `SPU_RdSigNotify1/2` uses, so the value store *and* the event latch live in
+		// `set_signal_notify` -- raising the event here instead would leave that one
+		// path out.
 		const bool second = (cmd.eal >> 16) & 1;
-		u32& reg = second ? s.sig_notify_2 : s.sig_notify_1;
-		bool& ready = second ? s.sig_notify_2_ready : s.sig_notify_1_ready;
-		reg = cmd.eal;
-		ready = true;
-		set_event(s, second ? spevent::SIGNAL_2 : spevent::SIGNAL_1);
+		s.set_signal_notify(second, cmd.eal);
 		break;
 	}
 	case MfcKind::AtomicGetLlar:

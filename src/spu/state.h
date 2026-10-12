@@ -324,15 +324,30 @@ struct SpuState
 		return true;
 	}
 
+	// Delivers a word to a signal-notification register and raises the matching SPU
+	// event when the register *becomes* ready. The reference has a single `push_snr`
+	// shared by the SPU's SNDSIG command and a PPU write to `SPU_RdSigNotify1/2`
+	// (`SPUThread.cpp:2002`), and it raises `SPU_EVENT_S1`/`S2` only when the push
+	// increased the channel count (`:2020-2022`). A rewrite while a word is still
+	// pending overwrites the value but leaves the count at one, so it raises no
+	// second event. Both push sites go through here for that reason.
 	void set_signal_notify(bool second, u32 value)
 	{
 		if (second)
 		{
+			if (!sig_notify_2_ready)
+			{
+				event_status |= spevent::SIGNAL_2;
+			}
 			sig_notify_2 = value;
 			sig_notify_2_ready = true;
 		}
 		else
 		{
+			if (!sig_notify_1_ready)
+			{
+				event_status |= spevent::SIGNAL_1;
+			}
 			sig_notify_1 = value;
 			sig_notify_1_ready = true;
 		}
