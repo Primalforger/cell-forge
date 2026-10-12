@@ -978,43 +978,52 @@ Run the CLI:
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
 
-# Next Slice: channel-event observation
+# Next Slice: the RawSPU local-store window
 
-- Status: two channel-event gaps have landed. A PPU write to
-  `SPU_RdSigNotify1/2` now raises the SPU's signal event (`SPU_EVENT_S1`/`S2`). The
-  reference has a single `push_snr` shared by the SPU's `SNDSIG` command and the PPU
-  register write, and it raises the event only when the push *increases* the channel
-  count (`SPUThread.cpp:2002-2022`); CellForge's SPU-side path latched the event but
-  the MMIO path called `set_signal_notify` directly and did not, so a PPU signal was
-  invisible to a running SPU. Both paths now go through `set_signal_notify`, which
-  latches the event on the empty-to-ready transition and raises nothing when a word is
-  already pending (the count does not grow). The `SNDSIG` handling in `mfc.cpp` was
-  reduced to one call for exactly that reason.
+- Status: three slices have landed, the newest the RawSPU window's local-store half.
+  The reference maps a RawSPU's LS into the guest VM when the thread is created, so a
+  PPU `lwz`/`stw` at `RAW_SPU_BASE_ADDR + 0x100000 * slot` falls through the empty
+  local-store branch to a plain access that happens to be that store
+  (`PPUThread.cpp:568-622`). CellForge has no VM mapping, so the half reported
+  `unmapped_local_store`.
+  `MemorySpace::attach_local_store(slot, data)` now gives a slot that mapping --
+  separate from the register device, because it is a memory mapping and not a device
+  -- and the 32-bit accessors serve it: `classify` returns `ok` for the half when a
+  backing is attached, and `read_u32`/`write_u32` do a big-endian word at the
+  in-slot offset. A slot with a register device but no store still reports
+  `unmapped_local_store`, and a 4-byte access that straddles `+0x40000` is still a
+  register access, so the store is never written by a partial overlap.
+  `PpuKernel` attaches the SPU's own `state->ls` on create and detaches it in
+  `release_spu`. New pins: `Mmio.AStoreToAnAttachedLocalStoreIsServed`,
+  `Mmio.TheLocalStoreOfAnUnbackedSlotIsStillUnmapped`,
+  `Mmio.DetachingTheLocalStoreRestoresUnmapped`,
+  `Mmio.AStraddlingAccessIsNeverServedFromTheStore`,
+  `MmioInterp.AStoreToAnAttachedLocalStoreSucceeds`, plus updates to
+  `SpuSlotWiring.TheIdIsTheMmioSlot` and `SpuSlotWiring.DestroyDetachesTheWindow`.
+  `MmioInterp.AStoreToTheUnmappedLocalStoreHaltsTheThread` stays, because a slot
+  whose store was never attached is a real state, not the old placeholder. Suite is
+  at 1292 tests, green in Debug and Release.
+
+  The earlier two slices, still current: a PPU write to `SPU_RdSigNotify1/2` raises
+  the SPU signal event through the shared `set_signal_notify` (only on the
+  empty-to-ready transition; `SPUThread.cpp:2002-2022`), pinned by
   `SpuMmio.ASignalNotifyWriteRaisesTheSpuSignalEvent` and
-  `SpuMmio.ASignalNotifyRewriteWhilePendingRaisesNoSecondEvent` pin it; the first
-  fails against the old code because the write left `event_status` untouched.
-
-  Second, `rchcnt` on `SPU_RdEventStat` now reports the reference's *pending* flag, not
-  a popcount of the masked status. `count_ch_value` returns `get_events().count`
-  (`SPUThread.cpp:5367`), a single "a masked event is pending" bit that is set by
-  `set_events`, by an event-mask write (`:6389`) and by an acknowledge (`:6421`), and
-  is cleared by *reading* the channel (`:5294`). The old code counted set bits, so two
-  pending events reported a count of two; the reference reports one, and it also
-  reports zero after a read even though the latched bit survives until it is
-  acknowledged. `SpuState::event_count` models the flag, `set_event`/`refresh_event_count`
-  keep it, and `SpuMfc.EventStatCountIsAvailabilityNotAPopcount`,
+  `SpuMmio.ASignalNotifyRewriteWhilePendingRaisesNoSecondEvent`; and `rchcnt` on
+  `SPU_RdEventStat` reports the reference's single pending flag `get_events().count`
+  (`SPUThread.cpp:5367`) rather than a popcount, pinned by
+  `SpuMfc.EventStatCountIsAvailabilityNotAPopcount`,
   `SpuMfc.ReadingEventStatClearsThePendingFlagButKeepsTheLatch` and
-  `SpuMfc.AnAcknowledgeRebuildsThePendingFlagForRemainingEvents` pin it. Suite is at
-  1287 tests, green in Debug and Release.
-- Goal: leave the timing-dependent decrementer event (`SPU_EVENT_TM`) for a slice that
-  can carry a clock, and take the next *memory* item instead -- serving the RawSPU
-  window's local-store half through `MemorySpace` so a PPU access to
-  `[base+slot, base+slot+0x40000)` reaches the SPU's local store instead of returning
-  `unmapped_local_store`. That is the deferred item `MmioInterp` names, and it changes
-  exactly one existing pin
-  (`MmioInterp.AStoreToTheUnmappedLocalStoreHaltsTheThread`).
+  `SpuMfc.AnAcknowledgeRebuildsThePendingFlagForRemainingEvents`.
+- Goal: two follow-ups on this window. First, the store's *narrow and wide* accesses:
+  upstream a `lbz`/`ldq` inside `[base+slot, base+slot+0x40000)` is an ordinary guest
+  access to the mapped store, but here only the 32-bit accessors consult the window,
+  so those still fault. Widening the LS half (and only the LS half -- the register
+  half must stay 32-bit for fidelity) is the next fidelity step. Second, the SPU
+  side of the window: `RawSPUThread.cpp` `write_reg` can start/stop the SPU and set
+  `NP`, and that path should be pinned against the interpreter's `spu_try_start`/
+  `spu_try_stop` the same way the PPU syscall path is.
 - Scope: add targeted tests first; production changes only when a test exposes a real
   mismatch, and only for events the reference actually raises (`SPU_EVENT_IMPLEMENTED`
   is `LR | TM | SN | S1 | S2`; the mailbox/tag-group events are not implemented
   upstream and must not be invented here).
-- Verification: compiles; tests still pass (1287).
+- Verification: compiles; tests still pass (1292).
