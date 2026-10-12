@@ -233,11 +233,12 @@ TEST(SpuLoadStore, ChannelsFollowRealSemantics)
 {
 	SpuState st;
 
-	// Event mask determines the masked view of the latched event status.
+	// Event mask determines the masked view of the latched event status. The
+	// latched status is set *before* the mask so the mask write refreshes the
+	// pending flag `rchcnt` reports (`set_events`/mask path, SPUThread.cpp:6387).
+	st.event_status = 0x00000201; // signal-1 event + tag-status-update event
 	st.r[10] = VRegBuilder().w3(0x000000FF);
 	run_inst(st, enc3(SpuOpcode::WRCH, 10, spuch::EVENT_MASK_W, 0));
-
-	st.event_status = 0x00000201; // signal-1 event + tag-status-update event
 
 	run_inst(st, enc3(SpuOpcode::RCHCNT, 12, spuch::EVENT_STAT, 0));
 	EXPECT_EQ(st.r[12].u32(3), 1u);

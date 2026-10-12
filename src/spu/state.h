@@ -149,6 +149,15 @@ struct SpuState
 	u32 event_status = 0; // latched events (cleared via WRCH EVENT_ACK)
 	u32 event_mask = 0xFFFFFFFFu;
 
+	// Whether a masked event is *pending*, which is what RCHCNT reports for
+	// `SPU_RdEventStat` (`ch_events.count`, SPUThread.cpp:5367). It is set whenever a
+	// masked event is latched -- by `set_event`, by an event-mask write (:6389), or
+	// by an acknowledge (:6421) -- and cleared by *reading* `SPU_RdEventStat`
+	// (:5294). It is deliberately not the popcount of the latched bits: the
+	// reference leaves a latched event in `event_status` after it has been read, so a
+	// read can return a bit while a following `rchcnt` reports zero.
+	bool event_count = false;
+
 	u32 sig_notify_1 = 0;
 	bool sig_notify_1_ready = false;
 	u32 sig_notify_2 = 0;
@@ -337,7 +346,7 @@ struct SpuState
 		{
 			if (!sig_notify_2_ready)
 			{
-				event_status |= spevent::SIGNAL_2;
+				set_event(spevent::SIGNAL_2);
 			}
 			sig_notify_2 = value;
 			sig_notify_2_ready = true;
@@ -346,10 +355,34 @@ struct SpuState
 		{
 			if (!sig_notify_1_ready)
 			{
-				event_status |= spevent::SIGNAL_1;
+				set_event(spevent::SIGNAL_1);
 			}
 			sig_notify_1 = value;
 			sig_notify_1_ready = true;
+		}
+	}
+
+	// Latches `bit` in the event status and, when the mask admits it, flags the event
+	// as pending for `rchcnt` (`set_events`, SPUThread.cpp:5307-5325). Every site that
+	// raises an event goes through here so the pending flag cannot be forgotten.
+	void set_event(u32 bit)
+	{
+		event_status |= bit;
+		if (event_mask & bit)
+		{
+			event_count = true;
+		}
+	}
+
+	// Re-evaluates the pending flag after the mask or the latched status changes. An
+	// event-mask write or an acknowledge raises the flag again if a masked event is
+	// still latched (`SPUThread.cpp:6387-6391`, `:6419-6421`); neither can clear it,
+	// which is why this only ever sets.
+	void refresh_event_count()
+	{
+		if (event_status & event_mask)
+		{
+			event_count = true;
 		}
 	}
 
@@ -369,6 +402,7 @@ struct SpuState
 		srr0 = 0;
 		event_status = 0;
 		event_mask = 0xFFFFFFFFu;
+		event_count = false;
 		sig_notify_1 = 0;
 		sig_notify_1_ready = false;
 		sig_notify_2 = 0;

@@ -70,10 +70,11 @@ MfcKind classify(u8 cmd)
 }
 
 // Raises an event (family of latched bits read via SPU_RdEventStat, cleared
-// via SPU_WrEventAck).
+// via SPU_WrEventAck). Thin wrapper over `SpuState::set_event`, so the pending
+// flag that `rchcnt` reports is updated in exactly one place.
 void set_event(SpuState& s, u32 bit)
 {
-	s.event_status |= bit;
+	s.set_event(bit);
 }
 
 void fault(SpuState& s)
@@ -346,7 +347,15 @@ u32 spu_read_channel(SpuState& s, u32 ch)
 	switch (ch)
 	{
 	case spuch::EVENT_STAT:
-		return s.event_status & s.event_mask;
+	{
+		// Reading the event status clears the *pending* flag while leaving the
+		// latched bits in place (`get_events(..., reading=true)`, SPUThread.cpp:5294).
+		// A following `rchcnt` therefore reports zero until a new masked event
+		// arrives, even though this read may have returned a bit.
+		const u32 v = s.event_status & s.event_mask;
+		s.event_count = false;
+		return v;
+	}
 	case spuch::EVENT_MASK_R:
 		return s.event_mask;
 	case spuch::SIG_NOTIFY_1:
@@ -408,9 +417,11 @@ void spu_write_channel(SpuState& s, u32 ch, u32 value)
 	{
 	case spuch::EVENT_MASK_W:
 		s.event_mask = value;
+		s.refresh_event_count();
 		break;
 	case spuch::EVENT_ACK:
 		s.event_status &= ~value;
+		s.refresh_event_count();
 		break;
 	case spuch::DEC_W:
 		s.decrementer = value;
@@ -521,12 +532,10 @@ u32 spu_channel_count(SpuState& s, u32 ch)
 	{
 	case spuch::EVENT_STAT:
 	{
-		u32 n = 0;
-		for (u32 bits = s.event_status & s.event_mask; bits != 0; bits &= bits - 1)
-		{
-			n++;
-		}
-		return n;
+		// The reference reports the *pending* flag here, not a popcount of the
+		// latched bits (`count_ch_value`: `return u32(get_events().count)`,
+		// SPUThread.cpp:5367), so two masked events still report a count of one.
+		return s.event_count ? 1u : 0u;
 	}
 	case spuch::EVENT_MASK_W:
 	case spuch::EVENT_ACK:

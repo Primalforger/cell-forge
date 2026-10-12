@@ -1097,6 +1097,59 @@ TEST(SpuMfc, EventStatMaskedCorrectly)
 	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), 0x00000001);
 }
 
+TEST(SpuMfc, EventStatCountIsAvailabilityNotAPopcount)
+{
+	SpuState st;
+
+	// Two masked events are pending at once. The reference reports the *pending*
+	// flag (`count_ch_value`: `get_events().count`, SPUThread.cpp:5367), so this is
+	// one, not the number of set bits in the masked status.
+	st.set_event(spevent::SIGNAL_1);
+	st.set_event(spevent::DMA_TAG_STATUS_UPDATE);
+	EXPECT_EQ(st.event_status & st.event_mask,
+	          spevent::SIGNAL_1 | spevent::DMA_TAG_STATUS_UPDATE);
+	EXPECT_EQ(spu_channel_count(st, spuch::EVENT_STAT), 1u);
+
+	// Draining the two bits through the normal path does not change the answer.
+	spu_write_channel(st, spuch::EVENT_ACK, spevent::SIGNAL_1 | spevent::DMA_TAG_STATUS_UPDATE);
+	EXPECT_EQ(spu_channel_count(st, spuch::EVENT_STAT), 1u); // flag is sticky until read
+	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), 0u);
+	EXPECT_EQ(spu_channel_count(st, spuch::EVENT_STAT), 0u);
+}
+
+TEST(SpuMfc, ReadingEventStatClearsThePendingFlagButKeepsTheLatch)
+{
+	SpuState st;
+	st.set_event(spevent::SIGNAL_1);
+
+	// Reading SPU_RdEventStat clears the pending count (`get_events(..., reading=true)`,
+	// SPUThread.cpp:5294), so `rchcnt` reports zero afterwards even though the bit is
+	// still latched and would be returned by another read.
+	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), spevent::SIGNAL_1);
+	EXPECT_EQ(spu_channel_count(st, spuch::EVENT_STAT), 0u);
+	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), spevent::SIGNAL_1);
+
+	spu_write_channel(st, spuch::EVENT_ACK, spevent::SIGNAL_1);
+	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), 0u);
+}
+
+TEST(SpuMfc, AnAcknowledgeRebuildsThePendingFlagForRemainingEvents)
+{
+	SpuState st;
+	st.set_event(spevent::SIGNAL_1);
+	st.set_event(spevent::SIGNAL_2);
+
+	// Drain the pending flag, then acknowledge only one of the two latched events.
+	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), spevent::SIGNAL_1 | spevent::SIGNAL_2);
+	EXPECT_EQ(spu_channel_count(st, spuch::EVENT_STAT), 0u);
+
+	spu_write_channel(st, spuch::EVENT_ACK, spevent::SIGNAL_1);
+	// SIGNAL_2 is still latched and masked, so the acknowledge sets the flag again
+	// (`SPUThread.cpp:6419-6421`).
+	EXPECT_EQ(spu_channel_count(st, spuch::EVENT_STAT), 1u);
+	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), spevent::SIGNAL_2);
+}
+
 TEST(SpuMfc, PutListStallResumeMultipleElements)
 {
 	SpuState st;
