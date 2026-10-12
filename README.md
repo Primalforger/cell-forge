@@ -978,59 +978,35 @@ Run the CLI:
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
 
-# Next Slice: the RawSPU local-store window
+# Next Slice: the lock-line reservation (LLR) event
 
-- Status: four slices have landed, the newest widening the local-store window to every
-  access width. The first three: the local-store half of the RawSPU window is served
-  (below); a PPU write to `SPU_RdSigNotify1/2` raises the SPU signal event through the
-  shared `set_signal_notify`, only on the empty-to-ready transition
-  (`SPUThread.cpp:2002-2022`; `SpuMmio.ASignalNotifyWriteRaisesTheSpuSignalEvent`,
-  `SpuMmio.ASignalNotifyRewriteWhilePendingRaisesNoSecondEvent`); and `rchcnt` on
-  `SPU_RdEventStat` reports the reference's single pending flag `get_events().count`
-  (`SPUThread.cpp:5367`) rather than a popcount
-  (`SpuMfc.EventStatCountIsAvailabilityNotAPopcount`,
-  `SpuMfc.ReadingEventStatClearsThePendingFlagButKeepsTheLatch`,
-  `SpuMfc.AnAcknowledgeRebuildsThePendingFlagForRemainingEvents`).
-
-  On the local store: the reference maps a RawSPU's LS into the guest VM when the
-  thread is created, so a PPU access at `RAW_SPU_BASE_ADDR + 0x100000 * slot` falls
-  through the empty local-store branch to a plain access that happens to be that store
-  (`PPUThread.cpp:568-622`). CellForge has no VM mapping, so the half first reported
-  `unmapped_local_store` and then was served only at 32 bits.
-  `MemorySpace::attach_local_store(slot, data)` gives a slot that mapping -- separate
-  from the register device, because it is a memory mapping and not a device --
-  `classify` returns `ok` for the half when a backing is attached, and
-  `read_u32`/`write_u32` do a big-endian word at the in-slot offset.
-  `window_ptr`/`window_cptr(ea, size)` expose the same backing at any width, and the
-  interpreter's non-32-bit `ld_be`/`st_be`/`ld_le`/`st_le` now try that backing first,
-  so a `lbz`/`lhz`/`ld`/`stb`/`sth`/`std` inside the half reaches the store -- while
-  the register half stays 32-bit-only, because that is where upstream's sole
-  `__read_maybe_mmio32` choke point applies. A slot with a register device but no store
-  still reports `unmapped_local_store`, and a 4-byte access that straddles `+0x40000`
-  is still a register access, so the store is never written by a partial overlap.
-  `PpuKernel` attaches the SPU's own `state->ls` on create and detaches it in
-  `release_spu`. New pins: `Mmio.AStoreToAnAttachedLocalStoreIsServed`,
-  `Mmio.TheLocalStoreOfAnUnbackedSlotIsStillUnmapped`,
-  `Mmio.DetachingTheLocalStoreRestoresUnmapped`,
-  `Mmio.AStraddlingAccessIsNeverServedFromTheStore`,
-  `Mmio.TheWindowBackingIsServedAtEveryWidth`,
-  `MmioInterp.AStoreToAnAttachedLocalStoreSucceeds`,
-  `MmioInterp.EveryAccessWidthReachesAnAttachedLocalStore`, plus updates to
-  `SpuSlotWiring.TheIdIsTheMmioSlot` and `SpuSlotWiring.DestroyDetachesTheWindow`.
-  `MmioInterp.AStoreToTheUnmappedLocalStoreHaltsTheThread` and
-  `MmioInterp.ByteAndHalfwordAccessesDoNotConsultMmio` stay, because an unbacked store
-  and a byte access to a *register* are both real states. Suite is at 1294 tests,
-  green in Debug and Release.
-- Goal: the SPU side of the window. `RawSPUThread.cpp` `write_reg` handles the SPU
-  run-control register the same way the PPU syscall path does, and that path should be
-  pinned against the interpreter's `spu_try_start`/`spu_try_stop` -- in particular the
-  `MFC_START_MASK` interaction and the "stop is synchronous" ordering that
-  `SpuSlotWiring.AWindowStopStopsTheSpuBeforeTheWriteReturns` already half-observes.
-  If that is already covered, take the MFC tag-status / list-stall channel-event
-  observation next (the SPU reads `SPU_RdEventStat` after a DMA tag completes), which
-  is the same theme as the signal-event slice.
+- Status: five slices have landed, the newest making the SPU's lost-reservation
+  event `SPU_EVENT_LR` a *derived* event. The reference does not only latch LR on a
+  PUTLLC failure: `get_events` re-checks its reservation snapshot and collects
+  `SPU_EVENT_LR` if the line moved, then drops the reservation
+  (`SPUThread.cpp:5261-5269`), and it does that on every collection -- an
+  `SPU_RdEventStat` read, an `SPU_WrEventMask` write and an `SPU_WrEventAck` write
+  (`:5553`, `:6381`, `:6409`), gated on the collection hint (the mask for a read, the
+  union of the written value and the mask otherwise). CellForge only latched LR when
+  a PUTLLC failed, so a line an external writer moved after a GETLLAR was invisible
+  until the SPU happened to PUTLLC. `collect_reservation_event` now synthesizes it at
+  all three sites from `MemorySpace::reservation_valid()`/`reservation_matches()`, and
+  clears the reservation when it fires. New pins:
+  `SpuMfc.ALostReservationIsReportedOnTheNextEventStatRead`,
+  `SpuMfc.AnIntactReservationIsNotReportedOnTheEventStatRead`,
+  `SpuMfc.ALostReservationIsNotCollectedWhileTheMaskHidesIt`. The earlier four slices
+  are unchanged (local-store window at every width, PPU signal-notify event, `rchcnt`
+  pending flag). Suite is at 1297 tests, green in Debug and Release.
+- Goal: carry a clock into the event layer so `SPU_EVENT_TM` (decrementer underflow)
+  and the timing half of `read_dec` can be modeled the way `get_events` does
+  (`SPUThread.cpp:5245-5280`). That is the one `SPU_EVENT_IMPLEMENTED` bit still
+  missing, and it needs the kernel's virtual guest clock (`guest_time_ns_`/
+  `step_time_ns_`/`NowFn`) plumbed to the SPU rather than a wall clock. If the clock
+  plumbing turns out to be its own slice, take the MFC list-stall / tag-status channel
+  values that a *running* SPU reads next (they are latched already, but nothing pins
+  the SPU-side read at instruction granularity).
 - Scope: add targeted tests first; production changes only when a test exposes a real
   mismatch, and only for events the reference actually raises (`SPU_EVENT_IMPLEMENTED`
   is `LR | TM | SN | S1 | S2`; the mailbox/tag-group events are not implemented
   upstream and must not be invented here).
-- Verification: compiles; tests still pass (1294).
+- Verification: compiles; tests still pass (1297).
