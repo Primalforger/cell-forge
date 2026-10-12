@@ -821,7 +821,7 @@ silently rather than loudly.
     That last one is a deliberate divergence: upstream's stop *spins* on `status` until
     the SPU clears RUNNING, so the write is a synchronous join. There is no thread
     here to join, and blocking would deadlock a single-threaded emulator.
-  - **`SpuControlRegisters` is now attached by the kernel in production.** `PpuKernel` creates `SpuState` + `SpuControlRegisters` per RawSPU, attaches each to `MemorySpace` via `attach_mmio(slot, ...)`, and detaches/releases on destroy, `reset_run_state()` (including `_sys_process_exit2` rebuilds), and `PpuKernel::~PpuKernel()`; see `src/kernel/kernel.cpp:4186-4207`, `src/kernel/kernel.cpp:598-611`, `src/kernel/kernel.cpp:632-670`, `src/kernel/kernel.cpp:585-597`. The MMIO window remains per-slot with the register half at `+kProb` (0x40000). The MFC proxy executes against the guest's `MemorySpace` (`src/spu/mfc.cpp`). The deterministic SPU scheduler is still not present (the SPU is stepped via tests or interpreter/JIT batch steps only).
+  - **`SpuControlRegisters` is now attached by the kernel in production.** `PpuKernel` creates `SpuState` + `SpuControlRegisters` per RawSPU, attaches each to `MemorySpace` via `attach_mmio(slot, ...)`, and detaches/releases on destroy, `reset_run_state()` (including `_sys_process_exit2` rebuilds), and `PpuKernel::~PpuKernel()`; see `src/kernel/kernel.cpp:4186-4207`, `src/kernel/kernel.cpp:598-611`, `src/kernel/kernel.cpp:632-670`, `src/kernel/kernel.cpp:585-597`. The MMIO window remains per-slot with the register half at `+kProb` (0x40000). The MFC proxy executes against the guest's `MemorySpace` (`src/spu/mfc.cpp`). A minimal deterministic SPU scheduler is present in `PpuKernel::run()` (`src/kernel/kernel.cpp:8412-8421`): each kernel quantum steps every `spu.alive && state != nullptr && !halted` SPU through `spu::spu_run(*spu.state, budget)`, with no host threads. It preserves the interpreter's `spu_run`/`spu_try_start`/`spu_try_stop` lifecycle, so a guest observes RUNNING at quantum boundaries rather than between two instructions.
 
     The good news first: everything else is already connected. `ld_be`/`st_be`
     dispatch through `MemorySpace::read_u32`/`write_u32` to `mmio_device_for`,
@@ -977,6 +977,15 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
 
 # Next Slice: SPU MFC Robustness + Execution Hardening
 
-- Goal: extend coverage for list stall/resume, tag update modes, atomic event flows, and proxy command commit and proxy command commit semantics.
-- Scope: add targeted tests for remaining edge cases; no production changes unless a test exposes a real mismatch.
-- Verification: compiles; tests still pass (1267+).
+- Status: the described edge-case coverage has landed. Added list stall/resume
+  tests (multi-element resume, consecutive stalls, stall-on-final-element is
+  dropped, a stalled list does not complete its tag until acknowledged) and tag
+  update conditions (`UPDATE_ALL` with an incomplete mask arms without firing, a
+  mode written with nothing completed is remembered, a failed `PUTLLC` still
+  completes its tag). Suite is at 1280 tests, green in Debug and Release.
+- Goal: continue hardening the SPU MFC and execution paths, then move to the
+  deterministic scheduler's observation semantics (RUNNING/stop visible at
+  instruction granularity rather than only at quantum boundaries).
+- Scope: add targeted tests first; production changes only when a test exposes a
+  real mismatch.
+- Verification: compiles; tests still pass (1280).
