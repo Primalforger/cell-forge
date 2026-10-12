@@ -980,7 +980,7 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
 
 # Next Slice: channel-event observation
 
-- Status: the first channel-event gap has landed. A PPU write to
+- Status: two channel-event gaps have landed. A PPU write to
   `SPU_RdSigNotify1/2` now raises the SPU's signal event (`SPU_EVENT_S1`/`S2`). The
   reference has a single `push_snr` shared by the SPU's `SNDSIG` command and the PPU
   register write, and it raises the event only when the push *increases* the channel
@@ -992,14 +992,29 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   reduced to one call for exactly that reason.
   `SpuMmio.ASignalNotifyWriteRaisesTheSpuSignalEvent` and
   `SpuMmio.ASignalNotifyRewriteWhilePendingRaisesNoSecondEvent` pin it; the first
-  fails against the old code because the write left `event_status` untouched. Suite is
-  at 1284 tests, green in Debug and Release.
-- Goal: continue the same observation theme on the remaining channel events a running
-  SPU reads -- the decrementer underflow event (`SPU_EVENT_TM`), MFC tag-status and
-  list-stall events, and the event mask/ack interaction -- so `rdch`/`rchcnt` see them
-  at instruction granularity.
+  fails against the old code because the write left `event_status` untouched.
+
+  Second, `rchcnt` on `SPU_RdEventStat` now reports the reference's *pending* flag, not
+  a popcount of the masked status. `count_ch_value` returns `get_events().count`
+  (`SPUThread.cpp:5367`), a single "a masked event is pending" bit that is set by
+  `set_events`, by an event-mask write (`:6389`) and by an acknowledge (`:6421`), and
+  is cleared by *reading* the channel (`:5294`). The old code counted set bits, so two
+  pending events reported a count of two; the reference reports one, and it also
+  reports zero after a read even though the latched bit survives until it is
+  acknowledged. `SpuState::event_count` models the flag, `set_event`/`refresh_event_count`
+  keep it, and `SpuMfc.EventStatCountIsAvailabilityNotAPopcount`,
+  `SpuMfc.ReadingEventStatClearsThePendingFlagButKeepsTheLatch` and
+  `SpuMfc.AnAcknowledgeRebuildsThePendingFlagForRemainingEvents` pin it. Suite is at
+  1287 tests, green in Debug and Release.
+- Goal: leave the timing-dependent decrementer event (`SPU_EVENT_TM`) for a slice that
+  can carry a clock, and take the next *memory* item instead -- serving the RawSPU
+  window's local-store half through `MemorySpace` so a PPU access to
+  `[base+slot, base+slot+0x40000)` reaches the SPU's local store instead of returning
+  `unmapped_local_store`. That is the deferred item `MmioInterp` names, and it changes
+  exactly one existing pin
+  (`MmioInterp.AStoreToTheUnmappedLocalStoreHaltsTheThread`).
 - Scope: add targeted tests first; production changes only when a test exposes a real
   mismatch, and only for events the reference actually raises (`SPU_EVENT_IMPLEMENTED`
   is `LR | TM | SN | S1 | S2`; the mailbox/tag-group events are not implemented
   upstream and must not be invented here).
-- Verification: compiles; tests still pass (1284).
+- Verification: compiles; tests still pass (1287).
