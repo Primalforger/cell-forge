@@ -1059,3 +1059,20 @@ TEST(SpuMfc, AtomicPutQllucUnconditionalAfterLost)
 	u8 got[16]{}; read_ram(mem, 0x5000, got, 16);
 	EXPECT_EQ(memcmp(got,newd,16),0);
 }
+
+TEST(SpuMfc, AtomicStatValidReadClearedByPutLlc)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+	spu_write_channel(st, spuch::MFC_LSA, 0x200);
+	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::GETLLAR);
+	EXPECT_TRUE(st.mfc_atomic_stat_valid);
+	spu_write_channel(st, spuch::MFC_LSA, 0x300);
+	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTLLC);
+	EXPECT_TRUE(st.mfc_atomic_stat_valid);
+	(void)spu_read_channel(st, spuch::MFC_RD_ATOMIC_STAT);
+	EXPECT_FALSE(st.mfc_atomic_stat_valid);
+}
