@@ -73,6 +73,7 @@ add_executable(cellforge_tests
     input/convert_tests.cpp
     input/bridge_tests.cpp
     input/sdl_backend_tests.cpp
+    audio/audio_tests.cpp
     device/fnid_tests.cpp
     device/device_registry_tests.cpp
     device/guest_memory_tests.cpp
@@ -93,6 +94,7 @@ target_link_libraries(cellforge_tests PRIVATE
     cellforge_pad
     cellforge_device
     cellforge_input
+    cellforge_audio
     GTest::gtest_main
 )
 

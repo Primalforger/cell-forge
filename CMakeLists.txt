@@ -29,6 +29,7 @@ add_subdirectory(src/kernel)
 add_subdirectory(src/rsx)
 add_subdirectory(src/pad)
 add_subdirectory(src/input)
+add_subdirectory(src/audio)
 
 if(CELLFORGE_ENABLE_TESTS)
     enable_testing()
