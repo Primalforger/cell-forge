@@ -548,6 +548,85 @@ TEST(SpuMfc, ALostReservationIsNotCollectedWhileTheMaskHidesIt)
 }
 
 // ---------------------------------------------------------------------------
+// The decrementer and its SPU_EVENT_TM underflow
+// ---------------------------------------------------------------------------
+
+TEST(SpuMfc, TheDecrementerCountsDownAgainstTheInjectedClock)
+{
+	SpuState st;
+	spu_write_channel(st, spuch::EVENT_MASK_W, spevent::DECREMENTER);
+	spu_write_channel(st, spuch::DEC_W, 5000);
+
+	// The write stamps the current timebase as the start, so at the same instant
+	// the countdown reads back exactly what was written (`read_dec`, SPUThread.cpp
+	// :5245-5249).
+	EXPECT_EQ(spu_read_channel(st, spuch::DEC_R), 5000u);
+
+	st.dec_now = 2000; // the virtual clock advances 2000 ns
+	EXPECT_EQ(spu_read_channel(st, spuch::DEC_R), 3000u);
+}
+
+TEST(SpuMfc, TheDecrementerReportsTmWhenItRunsPastZero)
+{
+	SpuState st;
+	spu_write_channel(st, spuch::EVENT_MASK_W, spevent::DECREMENTER);
+	spu_write_channel(st, spuch::DEC_W, 5000);
+
+	// Run 1000 ns past zero: the high word of the countdown is the underflow
+	// (`read_dec().second`, SPUThread.cpp:5274).
+	st.dec_now = 6000;
+	const u32 v = spu_read_channel(st, spuch::EVENT_STAT);
+	EXPECT_NE(v & spevent::DECREMENTER, 0u);
+
+	// Collecting moves the start back by the elapsed overflows so the countdown is
+	// continuous rather than re-firing immediately (`:5277`).
+	EXPECT_EQ(st.read_dec() >> 32, 0u);
+}
+
+TEST(SpuMfc, TheTmEventIsNotCollectedWhileTheMaskHidesIt)
+{
+	SpuState st;
+	spu_write_channel(st, spuch::EVENT_MASK_W, 0); // mask away every event
+	spu_write_channel(st, spuch::DEC_W, 5000);
+	st.dec_now = 6000;
+
+	// The collection is gated on the mask hint, so a fresh underflow stays latent
+	// and the countdown is left running (SPUThread.cpp:5273-5275).
+	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), 0u);
+	EXPECT_NE(st.read_dec() >> 32, 0u);
+
+	// Enabling the mask collects against the union of the new value and the old
+	// mask (`SPU_WrEventMask`, SPUThread.cpp:6381), so the underflow surfaces now.
+	spu_write_channel(st, spuch::EVENT_MASK_W, spevent::DECREMENTER);
+	EXPECT_NE(spu_read_channel(st, spuch::EVENT_STAT) & spevent::DECREMENTER, 0u);
+}
+
+TEST(SpuMfc, AcknowledgingTmWhileMaskedFreezesTheDecrementer)
+{
+	SpuState st;
+	spu_write_channel(st, spuch::EVENT_MASK_W, spevent::DECREMENTER);
+	spu_write_channel(st, spuch::DEC_W, 5000);
+	st.dec_now = 6000;
+	EXPECT_NE(spu_read_channel(st, spuch::EVENT_STAT) & spevent::DECREMENTER, 0u);
+
+	// Acknowledge `SPU_EVENT_TM` while it is masked: the reference freezes the
+	// decrementer at its current count (`SPU_WrEventAck`, SPUThread.cpp:6417,
+	// `:6428-6432`).
+	spu_write_channel(st, spuch::EVENT_MASK_W, 0);
+	spu_write_channel(st, spuch::EVENT_ACK, spevent::DECREMENTER);
+	ASSERT_TRUE(st.dec_frozen);
+
+	const u32 frozen = spu_read_channel(st, spuch::DEC_R);
+	st.dec_now = 100000; // time passes but the frozen decrementer does not move
+	EXPECT_EQ(spu_read_channel(st, spuch::DEC_R), frozen);
+
+	// A fresh write restarts and unfreezes it (`SPU_WrDec`, SPUThread.cpp:6373-6375).
+	spu_write_channel(st, spuch::DEC_W, 100);
+	EXPECT_FALSE(st.dec_frozen);
+	EXPECT_EQ(spu_read_channel(st, spuch::DEC_R), 100u);
+}
+
+// ---------------------------------------------------------------------------
 // Interpreter integration: real instructions issue DMA
 // ---------------------------------------------------------------------------
 

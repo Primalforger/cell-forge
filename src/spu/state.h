@@ -163,7 +163,24 @@ struct SpuState
 	u32 sig_notify_2 = 0;
 	bool sig_notify_2_ready = false;
 
-	u32 decrementer = 0;
+	// The SPU decrementer. The reference keeps a 32-bit value and a 64-bit timebase
+	// stamp and reports `ch_dec_value - (now - start)` unless it is frozen
+	// (`read_dec`, SPUThread.cpp:5245-5249). `dec_now` is the current timebase the
+	// host injects (the kernel's virtual guest clock); it defaults to 0, so a bare
+	// `SpuState` reads back exactly what was written. Freezing happens when a
+	// `SPU_WrEventAck` acknowledges `SPU_EVENT_TM` while it is unmasked, and it
+	// stores the remaining count (`:6428-6432`); `SPU_WrDec` unfreezes.
+	u32 dec_value = 0;
+	u64 dec_start_time = 0;
+	u64 dec_now = 0;
+	bool dec_frozen = false;
+
+	// The live decrementer count. The low 32 bits are `SPU_RdDec`; a nonzero high
+	// word is the `SPU_EVENT_TM` underflow (`read_dec().second`, SPUThread.cpp:5274).
+	u64 read_dec() const
+	{
+		return static_cast<u64>(dec_value) - (dec_frozen ? 0 : (dec_now - dec_start_time));
+	}
 
 	// MFC command parameter registers (WRCH #16..#21).
 	MfcCommand mfc_param{};
@@ -407,7 +424,10 @@ struct SpuState
 		sig_notify_1_ready = false;
 		sig_notify_2 = 0;
 		sig_notify_2_ready = false;
-		decrementer = 0;
+		dec_value = 0;
+		dec_start_time = 0;
+		dec_now = 0;
+		dec_frozen = false;
 		mfc_param = {};
 		mfc_param_valid = false;
 		mfc_tag_mask = 0;

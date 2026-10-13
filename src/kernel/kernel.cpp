@@ -8431,6 +8431,10 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 				if (spu.alive && spu.state != nullptr && !spu.state->halted &&
 				    (spu.state->status & spu::kSpuStatusRunning))
 				{
+					// The decrementer counts against the guest's virtual clock, the
+					// same timebase the PPU timers use, so an SPU that runs for a
+					// quantum sees time advance with it.
+					spu.state->dec_now = guest_time_ns_;
 					spu::spu_run(*spu.state, budget);
 				}
 			}

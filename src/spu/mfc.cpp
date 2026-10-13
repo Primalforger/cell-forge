@@ -77,22 +77,35 @@ void set_event(SpuState& s, u32 bit)
 	s.set_event(bit);
 }
 
-// A lost lock-line reservation is derived from the reservation state, not only
-// latched on a PUTLLC failure. The reference re-checks its reservation snapshot
-// on every event collection and collects `SPU_EVENT_LR` if the line moved
-// (`get_events`, SPUThread.cpp:5261-5269); it then drops the reservation
-// (`raddr = 0`, `:5267`). The collection is gated on the `mask_hint` the caller
-// passes -- the event mask for a read, the union of the written value and the
-// mask for a mask write or an acknowledge (`:5553`, `:6381`, `:6409`) -- so an
-// external write to a reserved line becomes visible at the next event access
-// even without a failing PUTLLC.
-void collect_reservation_event(SpuState& s, u32 mask_hint)
+// The derived events: a lost lock-line reservation and a decrementer underflow.
+// Neither is only latched on the command that causes it -- the reference derives
+// both from live state on every event collection (`get_events`,
+// SPUThread.cpp:5261-5280): `SPU_EVENT_LR` from the reservation snapshot, and
+// `SPU_EVENT_TM` from the high word of `read_dec()`. The collection is gated on the
+// `mask_hint` the caller passes -- the event mask for a read, the union of the
+// written value and the mask for a mask write or an acknowledge (`:5553`, `:6381`,
+// `:6409`) -- so an external write to a reserved line, or a decrementer that ran
+// past zero, becomes visible at the next event access.
+void collect_events(SpuState& s, u32 mask_hint)
 {
 	if ((mask_hint & spevent::LLR_LOST) && s.memory && s.memory->reservation_valid() &&
 	    !s.memory->reservation_matches())
 	{
 		set_event(s, spevent::LLR_LOST);
+		// Collecting it drops the reservation (`raddr = 0`, SPUThread.cpp:5267).
 		s.memory->reservation_clear();
+	}
+
+	if (mask_hint & spevent::DECREMENTER)
+	{
+		const u64 hi = s.read_dec() >> 32;
+		if (hi != 0)
+		{
+			// Move the start back by the elapsed overflows so the countdown is
+			// continuous rather than immediately re-firing (`:5277`).
+			s.dec_start_time -= hi << 32;
+			set_event(s, spevent::DECREMENTER);
+		}
 	}
 }
 
@@ -369,7 +382,7 @@ u32 spu_read_channel(SpuState& s, u32 ch)
 	{
 		// Collect a lost reservation before masking, so a line an external writer
 		// moved since the GETLLAR shows up in this read (`get_events(mask1)`).
-		collect_reservation_event(s, s.event_mask);
+		collect_events(s, s.event_mask);
 		// Reading the event status clears the *pending* flag while leaving the
 		// latched bits in place (`get_events(..., reading=true)`, SPUThread.cpp:5294).
 		// A following `rchcnt` therefore reports zero until a new masked event
@@ -393,7 +406,7 @@ u32 spu_read_channel(SpuState& s, u32 ch)
 		return v;
 	}
 	case spuch::DEC_R:
-		return s.decrementer;
+		return static_cast<u32>(s.read_dec());
 	case spuch::MACH_STAT:
 		return s.interrupt_enabled ? 1u : 0u;
 	case spuch::SRR0_R:
@@ -440,18 +453,33 @@ void spu_write_channel(SpuState& s, u32 ch, u32 value)
 	case spuch::EVENT_MASK_W:
 		// Collect against the union of the new value and the current mask, before
 		// the mask changes (`SPU_WrEventMask`, SPUThread.cpp:6381).
-		collect_reservation_event(s, value | s.event_mask);
+		collect_events(s, value | s.event_mask);
 		s.event_mask = value;
 		s.refresh_event_count();
 		break;
 	case spuch::EVENT_ACK:
+	{
 		// "Collect" before final acknowledgment (`SPU_WrEventAck`, SPUThread.cpp:6409).
-		collect_reservation_event(s, value | s.event_mask);
+		collect_events(s, value | s.event_mask);
+		// Acknowledging `SPU_EVENT_TM` while it is unmasked freezes the decrementer
+		// at its current count (`:6417`, `:6428-6432`); `SPU_WrDec` unfreezes it.
+		const bool freeze_dec = ((value & spevent::DECREMENTER) & ~s.event_mask) != 0;
 		s.event_status &= ~value;
 		s.refresh_event_count();
+		if (freeze_dec && !s.dec_frozen)
+		{
+			s.dec_value = static_cast<u32>(s.read_dec());
+			s.dec_frozen = true;
+		}
 		break;
+	}
 	case spuch::DEC_W:
-		s.decrementer = value;
+		// Collect a possibly already-occurred underflow before the write resets the
+		// countdown (`SPU_WrDec`, SPUThread.cpp:6372-6375).
+		collect_events(s, spevent::DECREMENTER);
+		s.dec_start_time = s.dec_now;
+		s.dec_value = value;
+		s.dec_frozen = false;
 		break;
 	case spuch::SRR0_W:
 		s.srr0 = value & 0x3fffc;
