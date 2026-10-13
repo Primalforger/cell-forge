@@ -978,30 +978,28 @@ Run the CLI:
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
 
-# Next Slice: read a decoded vertex attribute stream from a resolved draw
+# Next Slice: assemble decoded vertices into primitives for a draw
 
-- Status: eleven slices have landed, the newest decoding vertex attribute values.
-  `FetchedAttribute` gave the raw components; `src/rsx/vertex_unpack.cpp` now turns
-  them into the float vec4 a vertex program sees, using the reference's own rules
-  (`Emu/RSX/Program/GLSLSnippets/RSXProg/RSXVertexFetch.glsl`, `fetch_attribute`):
-  `snorm16 -> (sext16(v) + 0.5) / 32767.5` (symmetric, so the two endpoints land on
-  -1/+1), `sint16` and `float32` and `float16` unscaled, `unorm8 -> v/255`, `uint8`
-  raw, and `cmp32` unpacked as signed X11Y11Z10 with W = 1. Short attributes fill
-  alpha with 1 and the middle lanes with 0, as the reference pads them. Writing the
-  test exposed a real fetch bug: a `uint8`/`ub256` component was sized at four
-  bytes, so the fetch read past a four-byte attribute instead of four separate
-  bytes; `component_size` now returns one byte for it. New pins:
-  `VertexUnpack.*` (9 tests) plus `VertexFetch.*` unchanged. This is a deliberate
-  divergence from RPCS3, which never unpacks on the CPU (it maps to a host format
-  and lets the GPU unpack, or emits the decode in GLSL): with no GPU here the CPU
-  decode is the half that can be pinned by a test, and nothing above it depends on
-  the choice. Suite is at 1325 tests, green in Debug and Release.
-- Goal: the decoded values are per-attribute and per-vertex, but nothing yet pulls
-  a whole block out of memory and runs it through both halves. Add that reader so a
-  `ResolvedBlock` (its `ea` and `size`, from `resolve_draw_addresses`) becomes a
-  stream of decoded vertices -- the vertex-side counterpart of
-  `scan_index_elements`, reading either main or RSX local memory through the
-  bridge. This is the first piece of the missing `DrawCall` consumer.
+- Status: twelve slices have landed, the newest reading a vertex attribute stream.
+  `src/rsx/vertex_stream.cpp` copies a resolved block out of guest memory in one
+  span (`AddressContext::read_bytes`) and runs every vertex through
+  `fetch_vertex_attribute` then `unpack_vertex_attribute`, so a `ResolvedBlock`
+  (`ea` + `size`, from `resolve_draw_addresses`) becomes a stream of decoded
+  float vec4s -- the vertex-side counterpart of `scan_index_elements`. It reads
+  either main memory or RSX local memory, and an attribute that is one lane of an
+  interleaved vertex is selected by `base_offset` within the stride. An unmapped
+  block fails as a whole rather than half-decoding. New pins: `VertexStream.*`
+  (6 tests, including an end-to-end run over a `DrawPipeline`-resolved array draw
+  whose vertices sit in VRAM). The eleven earlier slices are unchanged. Suite is
+  at 1331 tests, green in Debug and Release.
+- Goal: the two halves of the vertex path -- the index scan (`scan_index_elements`
+  + `rebase_index_scan`) and the attribute stream -- now both work, but nothing
+  combines them into the primitive list a rasteriser consumes. Add a primitive
+  assembler that turns a resolved draw (its topology from `PrimitiveType`, its
+  vertex references from the index span or the range, and the restart barriers
+  from `DrawCall`) into ordered primitive references, honouring restart markers
+  and the strip/fan/loop sharing rules. That closes the `DrawCall` consumer gap
+  the deferred notes name.
 - Scope: add targeted tests first; production changes only when a test exposes a
   real mismatch. Keep the RSX library free of emulator internals.
-- Verification: compiles; tests still pass (1325).
+- Verification: compiles; tests still pass (1331).
