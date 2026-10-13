@@ -978,35 +978,28 @@ Run the CLI:
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
 
-# Next Slice: pin the MFC list-stall / tag-status channel reads
+# Next Slice: wire MemorySpace to the RSX read callback
 
-- Status: six slices have landed, the newest modeling the SPU decrementer and its
-  `SPU_EVENT_TM` underflow against the guest's virtual clock -- the last missing
-  `SPU_EVENT_IMPLEMENTED` bit. `SpuState` now keeps the reference's pair of a 32-bit
-  value and a 64-bit timebase stamp (`dec_value`/`dec_start_time`) plus an injected
-  `dec_now`, and `read_dec` reports `dec_value - (now - start)` unless frozen
-  (`SPUThread.cpp:5245-5249`). `SPU_WrDec` collects a pending underflow, stamps the
-  start with the current time and unfreezes (`:6372-6375`); `SPU_RdDec` returns the low
-  32 bits (`:5532`); the shared `collect_events` derives `SPU_EVENT_TM` from the high
-  word and moves the start back by the elapsed overflows so the countdown is continuous
-  (`:5273-5277`); and acknowledging `SPU_EVENT_TM` while it is masked freezes the
-  decrementer (`:6417`, `:6428-6432`). The kernel injects `guest_time_ns_` into
-  `dec_now` each quantum it steps an SPU, so the decrementer counts against the same
-  virtual clock the PPU timers use. New pins:
-  `SpuMfc.TheDecrementerCountsDownAgainstTheInjectedClock`,
-  `SpuMfc.TheDecrementerReportsTmWhenItRunsPastZero`,
-  `SpuMfc.TheTmEventIsNotCollectedWhileTheMaskHidesIt`,
-  `SpuMfc.AcknowledgingTmWhileMaskedFreezesTheDecrementer`. The earlier five slices are
-  unchanged (LLR derived event, local-store window at every width, PPU signal-notify
-  event, `rchcnt` pending flag). Suite is at 1301 tests, green in Debug and Release.
-- Goal: pin the SPU-side reads of the MFC list-stall and tag-status channel values at
-  instruction granularity -- a *running* SPU polling `MFC_RdListStallStat` /
-  `MFC_RdTagStat` through `RDCH` should observe the value the DMA path latched, at the
-  point the instruction retires. The channel values are latched already; nothing pins
-  the read end-to-end yet. (The mailbox/tag-group events remain unimplemented upstream
-  and are out of scope.)
+- Status: seven slices have landed, the newest pinning the SPU-side reads of the MFC
+  list-stall and tag-status channels at instruction granularity and fixing a real
+  mismatch it exposed. A *running* SPU now observes them through `RDCH`/`RCHCNT`
+  (`SpuMfc.TheStallStatusReadConsumesThePendingFlagOnARunningSpu`,
+  `SpuMfc.TheTagStatusReadIsPinnedThroughRdch`), and the stall-status read now
+  consumes its value-present count the way `ch_stall_stat` does
+  (`SPUThread.cpp:5520-5522`) while the stall itself stays active until
+  `MFC_WrListStallAck` (`:6344-6353`) -- so a new `mfc_stall_stat_valid` mirrors
+  `ch_stall_stat` and `mfc_list_stalled` mirrors `ch_stall_mask`. The six earlier
+  slices are unchanged (decrementer/TM event, LLR derived event, local-store window at
+  every width, PPU signal-notify event, `rchcnt` pending flag). Suite is at 1303
+  tests, green in Debug and Release.
+- Goal: hand the RSX its memory. `AddressContext` already carries a `read_bytes`
+  callback so the library can fetch guest data without depending on emulator internals,
+  but nothing supplies it yet. Wire that callback to `MemorySpace` (a small adapter that
+  reads a big-endian byte span) so a resolved draw can be walked end to end without a
+  renderer. This is called out in the deferred-work notes as the prerequisite for the
+  renderer rather than a register-semantics problem.
 - Scope: add targeted tests first; production changes only when a test exposes a real
   mismatch, and only for events the reference actually raises (`SPU_EVENT_IMPLEMENTED`
   is `LR | TM | SN | S1 | S2`; the mailbox/tag-group events are not implemented
   upstream and must not be invented here).
-- Verification: compiles; tests still pass (1301).
+- Verification: compiles; tests still pass (1303).
