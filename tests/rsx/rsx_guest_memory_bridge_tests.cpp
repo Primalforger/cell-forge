@@ -162,4 +162,47 @@ TEST(RsxMemoryBridge, AnIndexedDrawScansItsResolvedBufferFromMemory)
 	EXPECT_TRUE(s.has_vertex);
 }
 
+// With RSX local memory now part of the address space, the vertex side of a draw
+// resolves to a real, readable address too -- the block a `ResolvedRange` reports
+// is a VRAM EA the bridge can fetch from.
+TEST(RsxMemoryBridge, AResolvedVertexBlockReadsFromLocalMemory)
+{
+	MemorySpace mem;
+	const u32 block_ea = MemorySpace::kLocalMemoryBase + 0x2000u;
+	for (u32 i = 0; i < 16; ++i)
+	{
+		mem.ptr(block_ea)[i] = static_cast<u8>(0xB0 + i);
+	}
+
+	RsxIomapTable iomap;
+	AddressContext ctx = make_memory_address_context(mem, 0x10000000u, 0x10000000u, &iomap);
+	DrawPipeline pipeline(ctx);
+
+	VertexArrayFormat fmt;
+	fmt.type = VertexBaseType::float32;
+	fmt.size = 4;
+	fmt.stride = 32;
+	fmt.frequency = 0;
+	pipeline.set_array_format(0, fmt);
+	pipeline.submit(w(kRegVertexDataArrayOffset, 0x2000));
+	pipeline.set_input_mask(0x1u);
+
+	pipeline.submit(w(kRegSetBeginEnd, 5));
+	pipeline.submit(w(kRegDrawArrays, draw_arrays_word(0, 1)));
+	pipeline.submit(w(kRegSetBeginEnd, 0));
+
+	const std::vector<ResolvedDraw> draws = pipeline.take_draws();
+	ASSERT_EQ(draws.size(), 1u);
+	ASSERT_EQ(draws[0].ranges.size(), 1u);
+	ASSERT_FALSE(draws[0].ranges[0].blocks.empty());
+
+	const ResolvedBlock& b = draws[0].ranges[0].blocks[0];
+	EXPECT_EQ(b.ea, block_ea);
+
+	u8 got[4]{};
+	ASSERT_TRUE(ctx.read_bytes(b.ea, 4, got));
+	EXPECT_EQ(got[0], 0xB0);
+	EXPECT_EQ(got[3], 0xB3);
+}
+
 } // namespace cellforge::rsx

@@ -97,7 +97,14 @@ public:
 // The system has a single 32-bit effective-address (EA) space:
 //
 //   [0x00000000, 0x10000000)  ->  256 MiB XDR main memory
+//   [0xC0000000, 0xD0000000)  ->  256 MiB RSX local memory (VRAM)
 //   [0xE0000000, 0x100000000) ->  RawSPU MMIO, one 1 MiB slot per thread
+//
+// The RSX local-memory window is the reference's `rsx::constants::local_mem_base`
+// (`local_mem_range = address_range32::start_length(0xC0000000, 0x10000000)` in
+// `Emu/RSX/Utils/rsx_utils.h`). It is a plain window in the same EA space the
+// guest sees, so the PPU can write VRAM and the RSX can read it back; the gap
+// between it and the RawSPU window stays unmapped.
 //
 // Only 32-bit accesses consult the MMIO window; see the note above `kRawSpuBase`.
 // A RawSPU's local store is served when the slot has been given a backing with
@@ -105,36 +112,68 @@ public:
 // are still out of scope, so DMA targets must lie in main memory.
 //
 // Bounds are caller-checked via `valid()`/`ptr()`; out-of-range access returns
-// nullptr so the MFC layer can fault deterministically. The 256 MiB image is
+// nullptr so the MFC layer can fault deterministically. Both images are
 // heap-allocated so a MemorySpace can live on the C++ stack safely.
 class MemorySpace
 {
 public:
-	static constexpr u64 kRamSize = 0x10000000ull; // 256 MiB
+	static constexpr u64 kRamSize = 0x10000000ull; // 256 MiB main memory
+
+	// RSX local memory (VRAM): base and size, confirmed against the reference.
+	static constexpr u32 kLocalMemoryBase = 0xC0000000u;
+	static constexpr u32 kLocalMemorySize = 0x10000000u; // 256 MiB
 
 	MemorySpace()
 		: ram_(new u8[kRamSize])
+		, local_(new u8[kLocalMemorySize])
 	{
 		clear();
 	}
 
+	// True when `ea` lies in the RSX local-memory window, and how far in it is.
+	static bool in_local_memory(u32 ea, u32& offset) noexcept
+	{
+		if (ea >= kLocalMemoryBase && static_cast<u32>(ea - kLocalMemoryBase) < kLocalMemorySize)
+		{
+			offset = ea - kLocalMemoryBase;
+			return true;
+		}
+		return false;
+	}
+
 	// Returns a writable pointer to the given effective address, or nullptr if
-	// the address is outside main RAM.
+	// the address is outside main RAM and RSX local memory.
 	u8* ptr(u32 ea) noexcept
 	{
-		return ea < kRamSize ? raw() + ea : nullptr;
+		if (ea < kRamSize)
+		{
+			return raw() + ea;
+		}
+		u32 offset = 0;
+		return in_local_memory(ea, offset) ? local_raw() + offset : nullptr;
 	}
 
 	const u8* cptr(u32 ea) const noexcept
 	{
-		return ea < kRamSize ? raw() + ea : nullptr;
+		if (ea < kRamSize)
+		{
+			return raw() + ea;
+		}
+		u32 offset = 0;
+		return in_local_memory(ea, offset) ? local_raw() + offset : nullptr;
 	}
 
 	bool valid(u32 ea, u32 size) const noexcept
 	{
 		// 64-bit arithmetic: a u32 `ea + size` wraps (0xfffffff0 + 16 == 15) and
 		// would report a window spanning the top of the space as valid.
-		return static_cast<u64>(ea) + static_cast<u64>(size) <= kRamSize;
+		const u64 end = static_cast<u64>(ea) + static_cast<u64>(size);
+		if (end <= kRamSize)
+		{
+			return true;
+		}
+		return static_cast<u64>(ea) >= kLocalMemoryBase &&
+		       end <= static_cast<u64>(kLocalMemoryBase) + kLocalMemorySize;
 	}
 
 	u8* raw() noexcept
@@ -147,9 +186,20 @@ public:
 		return ram_.get();
 	}
 
+	u8* local_raw() noexcept
+	{
+		return local_.get();
+	}
+
+	const u8* local_raw() const noexcept
+	{
+		return local_.get();
+	}
+
 	void clear() noexcept
 	{
 		std::memset(ram_.get(), 0, kRamSize);
+		std::memset(local_.get(), 0, kLocalMemorySize);
 		rsv_valid = false;
 		rsv_ea = 0;
 	}
@@ -394,6 +444,7 @@ private:
 	}
 
 	std::unique_ptr<u8[]> ram_;
+	std::unique_ptr<u8[]> local_;
 	bool rsv_valid = false;
 	u32 rsv_ea = 0;
 	std::array<u8, 128> rsv_data{};
