@@ -789,8 +789,8 @@ silently rather than loudly.
     `add_value` used. An earlier note in this file claimed it indexed `cia - 4`;
     it does not.
 
-- **Audio â€” port lifecycle plus accumulation and a stereo mixdown; the event
-  path still open.** The state model is `src/audio` (32 tests), derived from the
+- **Audio â€” port lifecycle, accumulation and the full mixdown matrix; the event
+  path still open.** The state model is `src/audio` (37 tests), derived from the
   reference rather than from the shape of the code. Two layers so far:
   - *lifecycle*: the init/quit rules, the eight-port allocation table, the
     `closed`/`opened`/`started` transitions with the exact error each reports, the
@@ -801,16 +801,17 @@ silently rather than loudly.
     level check leaves the slot `opened`, consuming it (`cellAudio.cpp:1351`).
   - *samples*: `cellAudioAddData`/`Add2chData`/`Add6chData` accumulation into the
     port's current block with the reference's volume clamp (`[-16,16]`,
-    non-finite -> 0) and Add6chData's six-channel remap, and
-    `cell_audio_thread::mix`'s `AudioChannelCnt::STEREO` downmix -- 2ch copied,
-    8ch combined with -3 dB on the fronts and the LFE dropped. The port's sample
-    ring lives in host memory (the reference keeps it in the guest buffer the port
+    non-finite -> 0) and Add6chData's six-channel remap, and the whole
+    `cell_audio_thread::mix` downmix matrix -- STEREO (2ch copied, 8ch combined
+    with -3 dB on the fronts and the LFE dropped), SURROUND_5_1 and SURROUND_7_1,
+    the last two across both 6- and 8-channel outputs, including 5.1 folding the
+    rear pair into the surround slots on a 7.1 output. The port's sample ring
+    lives in host memory (the reference keeps it in the guest buffer the port
     reports); modelling it locally is what lets the accumulation and mix rules be
     tested with no memory space.
   Like `src/pad`, it is a self-contained model with no dispatch layer and no host
   backend, which is the point. What is *not* modelled: resampling/time-stretching,
-  the surround downmix variants (5.1, 7.1 -- only STEREO is implemented), the
-  13ms volume ramp (`set_port_level` applies immediately), and the event-queue
+  the 13ms volume ramp (`set_port_level` applies immediately), and the event-queue
   notification path (`cellAudioSetNotifyEventQueue`, `CELL_AUDIO_EVENT_MIX`). The
   reference's blocking `lv2_sleep` calls around open/start are also dropped, since
   nothing observable depends on them.
@@ -1015,20 +1016,19 @@ Run the CLI:
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
 
-# Next Slice: audio event notification, or a second audio output layout
+# Next Slice: audio event notification (or another subsystem)
 
-- Status: eighteen slices have landed, the newest opening a new subsystem rather
+- Status: nineteen slices have landed, the newest opening a new subsystem rather
   than extending one. Slice seventeen added `src/audio`, the `cellAudio` port
   state model -- the init/quit lifecycle, the eight-port table, the
   `closed`/`opened`/`started` transitions, the shared parameter validation, the
   `CellAudioPortConfig` layout and the ring maths (20 tests). Slice eighteen
   added the sample layer: `cellAudioAddData`/`Add2chData`/`Add6chData`
-  accumulation with the reference's volume clamp and six-channel remap, and
-  `cell_audio_thread::mix`'s `AudioChannelCnt::STEREO` downmix (12 more, 32
-  total). Both are self-contained, like `src/pad`: no dispatch layer, no host
-  backend. Slice sixteen (PPU atomic alignment faults) and slice fifteen (the
-  PPU store/JIT resolution) are unchanged. Suite is at 1383 tests, green in
-  Debug and Release.
+  accumulation with the reference's volume clamp and six-channel remap, and the
+  STEREO downmix (12 more). Slice nineteen completed the mixing rule: the
+  SURROUND_5_1 and SURROUND_7_1 branches across 6- and 8-channel outputs (5
+  more, 37 total). All self-contained, like `src/pad`: no dispatch layer, no host
+  backend. Suite is at 1388 tests, green in Debug and Release.
 - Goal: two bounded options, both reference-grounded.
   (a) *Event notification.* `cellAudioSetNotifyEventQueue` / `RemoveNotify...` and
   the `CELL_AUDIO_EVENT_MIX` delivery are the other half of the audio surface
@@ -1036,11 +1036,12 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   before-mix/decimate flags can be modelled on their own; actually *sending* an
   event needs the kernel's event-queue path (`sys_event_queue_create`), which is
   what makes it a judgement call rather than a copy.
-  (b) *Surround mixdown.* `mix` also has 5.1 and 7.1 branches
-  (`cellAudio.cpp:1123-1168`) that the STEREO-only slice left out; they are pure
-  arithmetic over the same 8-channel port data, so they are testable with no new
-  dependency. Pick (b) if the aim is to finish the mixing rule; pick (a) if the
-  aim is to make the audio surface reachable.
+  (b) *Another subsystem.* The audio surface is now largely closed out; the other
+  deferred items -- the shared single reservation slot (blocked on linking the SPU
+  into the kernel), PRX/network (blocked on a loader/stack) -- all need a bigger
+  step. A well-bounded alternative is the SPU event *sources* CellForge has not
+  wired yet against the reference event mask, or the `sync`/`lwsync`/`isync`
+  no-op set on the PPU.
 - Scope: add targeted tests first; production changes only when a test exposes a
   real mismatch. Keep the model free of emulator internals, as `src/pad` is.
-- Verification: compiles; tests still pass (1383).
+- Verification: compiles; tests still pass (1388).
