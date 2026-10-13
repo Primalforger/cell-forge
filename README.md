@@ -231,8 +231,11 @@ silently rather than loudly.
   is the *supplier* â€” wiring the callback to `MemorySpace` is the same
   `src/memory/memory_space.h` work described below, and it is the prerequisite
   for the renderer rather than a blocker on register semantics.
-- **Renderer / `DrawCall` consumer â€” not started.** `DrawCall` is produced
-  and tested but nothing consumes it yet.
+- **Renderer â€” not started; the `DrawCall` consumer is done.** `src/rsx/draw_consumer.cpp`
+  reads a resolved range's index values (see below), so a `ResolvedDraw` yields
+  both halves of a draw with no renderer. What is still absent is rasterisation
+  and output: nothing turns the assembled primitives and decoded vertices into
+  pixels, and there is no host backend or shader path.
 - **Index buffer base addressing â€” corrected.** RPCS3's `get_raw_index_array`
   returns `ptr + min_index * type_size`, so the address of the first index
   element is moved by the *draw's* first index. The index base offset register
@@ -413,6 +416,18 @@ silently rather than loudly.
   requires both to receive the value, and `StoreToAnUnbackedControlRegisterFaults`
   requires both to fault (not read or write RAM) when no device is behind the
   slot. That is the guard that keeps a future load/store fast path honest.
+- **PPU `mfspr` time-base SPRs â€” fixed.** `mfspr rd, 268` / `mfspr rd, 269` are
+  `mftb`/`mftbu` under a different opcode (0x153 vs 0x173), and the reference
+  serves both from the time base (`PPUInterpreter.cpp:4795-4796`, MFSPR cases
+  `0x10C`/`0x10D`). CellForge decoded them but `op_MFSPR` only knew XER/LR/CTR/
+  VRSAVE, so the `mfspr` form faulted as illegal where `mftb` was fine. Both now
+  read `s.timebase`, pinned by `PpuControl.MfsprReadsTheTimeBaseLikeMftb`. Two
+  related reference details were checked and deliberately *not* copied: the
+  reference's `MTSPR`/`MFSPR` place XER's CNT field in the low seven bits (its
+  `xer` is an abstract `{so,ov,ca,cnt}` struct, not the register), whereas
+  CellForge stores the architectural word with CNT at bits 16-22 -- the
+  architecturally correct layout, so the whole-word move is kept; and `mtspr` to
+  a time-base SPR is rejected, as it is upstream (their `MTSPR` has no such case).
 - **Emulator device registry â€” done, see "Other subsystems".** `boot_elf` takes an
   optional `EmulatedDevices`, so the registry has somewhere to live and
   `cellPad` is registered against it, and a PPU far jump now carries a guest
@@ -1016,32 +1031,29 @@ Run the CLI:
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
 
-# Next Slice: audio event notification (or another subsystem)
+# Next Slice: another PPU/SPU correctness pass, or the RSX FIFO consumer
 
-- Status: nineteen slices have landed, the newest opening a new subsystem rather
-  than extending one. Slice seventeen added `src/audio`, the `cellAudio` port
-  state model -- the init/quit lifecycle, the eight-port table, the
-  `closed`/`opened`/`started` transitions, the shared parameter validation, the
-  `CellAudioPortConfig` layout and the ring maths (20 tests). Slice eighteen
-  added the sample layer: `cellAudioAddData`/`Add2chData`/`Add6chData`
-  accumulation with the reference's volume clamp and six-channel remap, and the
-  STEREO downmix (12 more). Slice nineteen completed the mixing rule: the
-  SURROUND_5_1 and SURROUND_7_1 branches across 6- and 8-channel outputs (5
-  more, 37 total). All self-contained, like `src/pad`: no dispatch layer, no host
-  backend. Suite is at 1388 tests, green in Debug and Release.
-- Goal: two bounded options, both reference-grounded.
-  (a) *Event notification.* `cellAudioSetNotifyEventQueue` / `RemoveNotify...` and
-  the `CELL_AUDIO_EVENT_MIX` delivery are the other half of the audio surface
-  (`cellAudio.cpp:1659-1838`, `:528-610`). The queue-key bookkeeping and the
-  before-mix/decimate flags can be modelled on their own; actually *sending* an
-  event needs the kernel's event-queue path (`sys_event_queue_create`), which is
-  what makes it a judgement call rather than a copy.
-  (b) *Another subsystem.* The audio surface is now largely closed out; the other
-  deferred items -- the shared single reservation slot (blocked on linking the SPU
-  into the kernel), PRX/network (blocked on a loader/stack) -- all need a bigger
-  step. A well-bounded alternative is the SPU event *sources* CellForge has not
-  wired yet against the reference event mask, or the `sync`/`lwsync`/`isync`
-  no-op set on the PPU.
+- Status: twenty slices have landed. The audio surface (slices 17-19) is now
+  largely closed -- the port lifecycle, `cellAudioAdd*Data` accumulation, the full
+  STEREO/5.1/7.1 mixdown matrix -- and slice twenty closed a small but real PPU
+  gap: `mfspr`/`mftb` time-base reads. Along the way the stale "Renderer /
+  DrawCall consumer -- not started" note was corrected to "renderer not started,
+  consumer done". Suite is at 1389 tests, green in Debug and Release.
+- Goal: the deferred list is now short and mostly blocked, so the next slice
+  should be a targeted correctness pass over an area that is otherwise complete.
+  Two bounded options, both reference-grounded.
+  (a) *SPU interpreter / JIT parity.* The JIT and the interpreter promise to be
+  observably identical (`jit.cpp:852`, the `spu_run`/`spu_run_jit` comment pair),
+  and the parity test is what keeps that promise honest. Widening the parity
+  tests to more instructions -- or to the MFC proxy and DMA-list paths -- is pure
+  test work until it finds a divergence, which is exactly the design rule.
+  (b) *RSX FIFO -> register-file -> draw chain.* `src/rsx/fifo.cpp`,
+  `command_processor.cpp` and `draw_pipeline.cpp` each have tests, but nothing
+  drives a whole packet sequence from the FIFO through the register file into a
+  `ResolvedDraw` end to end. A single integration test that does so would pin the
+  seams the unit tests leave implicit.
+  Pick (b) if the aim is to make the RSX usable from a real command stream; pick
+  (a) if the aim is to harden the SPU halves that already exist.
 - Scope: add targeted tests first; production changes only when a test exposes a
-  real mismatch. Keep the model free of emulator internals, as `src/pad` is.
-- Verification: compiles; tests still pass (1388).
+  real mismatch. Keep the emulator layers free of each other's internals.
+- Verification: compiles; tests still pass (1389).
