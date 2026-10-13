@@ -1912,9 +1912,32 @@ bool op_STDU(PpuState& s, const PpuInstruction& op)
 	return true;
 }
 
+// The four reservation opcodes are the only memory instructions the reference
+// requires to be aligned: `ppu_load_acquire_reservation` and
+// `ppu_store_reservation` throw on `addr % sizeof(T)` (`PPUThread.cpp:3397,3543`)
+// while every ordinary load/store accepts an unaligned address. Modelled as an
+// alignment fault -- the `illegal`/`halted` path used for the other upstream
+// throws -- and *below* the reservation effect, so a faulted `lwarx` leaves no
+// reservation behind.
+bool atomic_aligned(PpuState& s, u32 ea, u32 size)
+{
+	if (ea % size == 0)
+	{
+		return true;
+	}
+	s.illegal = true;
+	s.illegal_pc = static_cast<u32>(s.nia);
+	s.halted = true;
+	return false;
+}
+
 bool op_LWARX(PpuState& s, const PpuInstruction& op)
 {
 	const u32 ea = static_cast<u32>((op.ra ? s.gpr[op.ra] : 0) + s.gpr[op.rb]);
+	if (!atomic_aligned(s, ea, 4))
+	{
+		return false;
+	}
 	u32 v;
 	if (!ld_be<u32>(s, ea, v))
 	{
@@ -1928,6 +1951,10 @@ bool op_LWARX(PpuState& s, const PpuInstruction& op)
 bool op_LDARX(PpuState& s, const PpuInstruction& op)
 {
 	const u32 ea = static_cast<u32>((op.ra ? s.gpr[op.ra] : 0) + s.gpr[op.rb]);
+	if (!atomic_aligned(s, ea, 8))
+	{
+		return false;
+	}
 	u64 v;
 	if (!ld_be<u64>(s, ea, v))
 	{
@@ -1941,6 +1968,10 @@ bool op_LDARX(PpuState& s, const PpuInstruction& op)
 bool op_STWCX(PpuState& s, const PpuInstruction& op)
 {
 	const u32 ea = static_cast<u32>((op.ra ? s.gpr[op.ra] : 0) + s.gpr[op.rb]);
+	if (!atomic_aligned(s, ea, 4))
+	{
+		return false;
+	}
 	const bool ok = s.mem.reservation_valid() && (ea & ~0x7full) == s.mem.reservation_ea() && s.mem.reservation_matches();
 	if (ok && !st_be<u32>(s, ea, s.gpr[op.rs]))
 	{
@@ -1954,6 +1985,10 @@ bool op_STWCX(PpuState& s, const PpuInstruction& op)
 bool op_STDCX(PpuState& s, const PpuInstruction& op)
 {
 	const u32 ea = static_cast<u32>((op.ra ? s.gpr[op.ra] : 0) + s.gpr[op.rb]);
+	if (!atomic_aligned(s, ea, 8))
+	{
+		return false;
+	}
 	const bool ok = s.mem.reservation_valid() && (ea & ~0x7full) == s.mem.reservation_ea() && s.mem.reservation_matches();
 	if (ok && !st_be<u64>(s, ea, s.gpr[op.rs]))
 	{

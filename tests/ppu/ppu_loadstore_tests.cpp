@@ -383,10 +383,67 @@ TEST(PpuLoadStore, Reservation)
 	EXPECT_EQ(be32(s, 0x200), 0x00020304u);
 }
 
+// The four reservation opcodes are the only unaligned-intolerant memory
+// instructions in the reference (`PPUThread.cpp:3397,3543`). An unaligned
+// lwarx/ldarx/stwcx./stdcx. faults and -- for the loads -- leaves no
+// reservation behind, because the alignment check sits above the reserve.
+TEST(PpuLoadStore, AtomicsFaultOnUnalignedAddresses)
+{
+	MemorySpace mem;
+	PpuState s{mem};
+
+	auto run_at = [&](u32 word, u32 addr) {
+		s.mem.reservation_clear();
+		s.gpr[4] = addr;
+		s.gpr[5] = 0;
+		s.gpr[6] = 0x11223344u;
+		return run_inst(s, word);
+	};
+
+	// lwarx needs 4-byte alignment.
+	for (u32 addr : {0x201u, 0x202u, 0x203u, 0x206u})
+	{
+		const PpuRunResult r = run_at(x_form(0x014, 3, 4, 5), addr);
+		EXPECT_TRUE(r.illegal) << "lwarx addr=" << addr;
+		EXPECT_TRUE(r.halted) << "lwarx addr=" << addr;
+		EXPECT_FALSE(s.mem.reservation_valid()) << "lwarx addr=" << addr;
+	}
+	// ldarx needs 8-byte alignment.
+	for (u32 addr : {0x201u, 0x204u, 0x207u})
+	{
+		const PpuRunResult r = run_at(x_form(0x054, 3, 4, 5), addr);
+		EXPECT_TRUE(r.illegal) << "ldarx addr=" << addr;
+		EXPECT_FALSE(s.mem.reservation_valid()) << "ldarx addr=" << addr;
+	}
+	// stwcx. needs 4-byte alignment.
+	for (u32 addr : {0x201u, 0x202u, 0x206u})
+	{
+		const PpuRunResult r = run_at(x_form(0x096, 6, 4, 5, false, true), addr);
+		EXPECT_TRUE(r.illegal) << "stwcx addr=" << addr;
+	}
+	// stdcx. needs 8-byte alignment.
+	for (u32 addr : {0x201u, 0x204u, 0x207u})
+	{
+		const PpuRunResult r = run_at(x_form(0x0d6, 6, 4, 5, false, true), addr);
+		EXPECT_TRUE(r.illegal) << "stdcx addr=" << addr;
+	}
+
+	// Alignment is the only new gate: an aligned reservation still commits.
+	s.mem.reservation_clear();
+	s.gpr[4] = 0x200;
+	s.gpr[5] = 0;
+	s.gpr[3] = 0;
+	EXPECT_TRUE(executed_ok(run_inst(s, x_form(0x014, 3, 4, 5))));
+	EXPECT_TRUE(s.mem.reservation_valid());
+	s.gpr[6] = 0x55667788u;
+	EXPECT_TRUE(executed_ok(run_inst(s, x_form(0x096, 6, 4, 5, false, true))));
+	EXPECT_EQ(s.cr_field(0), 0b0010); // EQ set
+	EXPECT_EQ(be32(s, 0x200), 0x55667788u);
+}
+
 // ---------------------------------------------------------------------------
 // Signed halfword/byte paths and out-of-range faults
 // ---------------------------------------------------------------------------
-
 TEST(PpuLoadStore, Dcbz)
 {
 	MemorySpace mem;
