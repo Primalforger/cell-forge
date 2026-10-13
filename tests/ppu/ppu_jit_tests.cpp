@@ -4,6 +4,7 @@
 
 #include <gtest/gtest.h>
 
+#include "../../src/memory/memory_space.h"
 #include "../../src/ppu/jit/jit.h"
 #include "test_helpers.h"
 
@@ -13,6 +14,48 @@ using namespace cellforge::ppu::testutil;
 namespace {
 
 constexpr u32 kProg = 0x1000;
+
+// A device that owns one 4-byte register and records what it was handed; the
+// same shape the memory tests use, so a store that reaches it can be checked
+// without a real SPU behind the slot.
+class RecordingMmio final : public cellforge::memory::MmioDevice
+{
+public:
+	explicit RecordingMmio(u32 reg_ea) : reg_ea_(reg_ea)
+	{
+	}
+
+	bool read_reg(u32 ea, u32& out) override
+	{
+		if (ea != reg_ea_)
+		{
+			return false;
+		}
+		out = reg_value;
+		return true;
+	}
+
+	bool write_reg(u32 ea, u32 value) override
+	{
+		if (ea != reg_ea_)
+		{
+			return false;
+		}
+		reg_value = value;
+		writes++;
+		return true;
+	}
+
+	u32 reg_ea_ = 0;
+	u32 reg_value = 0;
+	u32 writes = 0;
+};
+
+// An address in slot 0's register window (the half above the local store).
+u32 reg_ea()
+{
+	return cellforge::memory::kRawSpuBase + cellforge::memory::kSpuLsSize;
+}
 
 // ---------------------------------------------------------------------------
 // Differential harness: run identical programs through ppu_run and ppu_run_jit
@@ -319,6 +362,68 @@ TEST(PpuJit, UnsupportedInMiddle)
 		const auto rj = ppu_run_jit(b, 64);
 		expect_same("unsupported-middle", ri, rj, a, b);
 		EXPECT_TRUE(ri.halted);
+	}
+}
+
+// The JIT never emits a guest load or store -- `supported_op` has no memory
+// opcode, so `stw` single-steps through `ppu_step`, which is where the MMIO
+// window lives. A store to a RawSPU control register therefore has to reach the
+// attached device under both engines; this is the pin that keeps a future
+// load/store fast path from bypassing the window.
+TEST(PpuJit, StoreToARawSpuControlRegisterReachesTheDevice)
+{
+	// stw r5, 0(r6) (interpreted) then SC.
+	const std::vector<u32> prog = {d_form(36, 5, 6, 0), sc_form()};
+	RecordingMmio devA(reg_ea());
+	RecordingMmio devB(reg_ea());
+	for (u64 seed : {1u, 2u, 3u})
+	{
+		MemorySpace memA;
+		MemorySpace memB;
+		memA.attach_mmio(0, &devA);
+		memB.attach_mmio(0, &devB);
+		PpuState a{memA};
+		PpuState b{memB};
+		seed_states(a, b, prog, seed, 0);
+		a.gpr[6] = b.gpr[6] = reg_ea();
+		a.gpr[5] = b.gpr[5] = 0x1234ABCDu;
+		devA.reg_value = devB.reg_value = 0;
+		devA.writes = devB.writes = 0;
+
+		const auto ri = ppu_run(a, 64);
+		const auto rj = ppu_run_jit(b, 64);
+		expect_same("mmio-store", ri, rj, a, b);
+		EXPECT_TRUE(ri.halted);
+		EXPECT_FALSE(ri.illegal);
+		EXPECT_EQ(1u, devA.writes) << "interpreter must deliver the store";
+		EXPECT_EQ(1u, devB.writes) << "JIT fallback must deliver the store";
+		EXPECT_EQ(reg_ea(), devA.reg_ea_);
+		EXPECT_EQ(0x1234ABCDu, devA.reg_value);
+		EXPECT_EQ(devA.reg_value, devB.reg_value);
+	}
+}
+
+// ...and the failure side: with no device behind the slot the store is not
+// silently swallowed into RAM, under either engine.
+TEST(PpuJit, StoreToAnUnbackedControlRegisterFaults)
+{
+	const std::vector<u32> prog = {d_form(36, 5, 6, 0), sc_form()};
+	for (u64 seed : {4u, 5u})
+	{
+		MemorySpace memA;
+		MemorySpace memB;
+		PpuState a{memA};
+		PpuState b{memB};
+		seed_states(a, b, prog, seed, 0);
+		a.gpr[6] = b.gpr[6] = reg_ea();
+		a.gpr[5] = b.gpr[5] = 0xDEADBEEFu;
+
+		const auto ri = ppu_run(a, 64);
+		const auto rj = ppu_run_jit(b, 64);
+		expect_same("mmio-fault", ri, rj, a, b);
+		EXPECT_TRUE(ri.halted);
+		EXPECT_TRUE(ri.illegal);
+		EXPECT_EQ(1u, ri.steps);
 	}
 }
 
