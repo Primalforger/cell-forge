@@ -266,26 +266,26 @@ silently rather than loudly.
   from `SET_INDEX_ARRAY_DMA` (0x1820): location in bits [0,4), type in [4,8).
   Index buffers are no longer forced through main memory, and the element width
   is decoded rather than assumed.
-- **Vertex attribute unpacking â€” reframed after a second search.** Layout and
-  raw fetch are done (`src/rsx/vertex_fetch.cpp`), as is the constant-value
-  register path (`src/rsx/vertex_data_registers.cpp`). The remaining part is
-  converting raw   values to normalized floats: snorm16, unorm8, half float, and
-  the X11G11Z10 `cmp` format. Transform rate and modulo handling are now done
-  (see below); what remains is the value conversion itself.
-
-  I had assumed RPCS3 CPU-unpacks these, and that assumption was wrong.
-  Searching for `snorm`/`unorm` across all of `Emu` turns up only texture and
-  fragment-shader code â€” `VKFormats.cpp`, `VKDraw.cpp`, `GLDraw.cpp` and
-  friends. Every vertex-side match is *texture* format selection. RPCS3 does
-  not unpack vertex attributes on the CPU at all: it maps `vertex_base_type` to
-  a host `VkFormat`/`GLenum` and lets the GPU unpack. `VKFormats.cpp` is the
-  closest thing to an authority, but it is a Vulkan format table, not a
-  conversion, so copying it would pull a backend dependency into a
-  renderer-agnostic core.
-
-  So this is a design decision, not a lookup. Either model the host format
-  mapping as RPCS3 does and stay unpack-free, or unpack on the CPU and diverge
-  deliberately. Nothing above this layer depends on the choice.
+- **RESOLVED â€” vertex attribute value conversion, on the CPU, by decision.**
+  Layout, raw fetch (`src/rsx/vertex_fetch.cpp`) and the constant register path
+  (`src/rsx/vertex_data_registers.cpp`) were already done; the values themselves
+  now convert in `src/rsx/vertex_unpack.cpp`. There was no CPU conversion to
+  copy -- RPCS3 maps `vertex_base_type` to a host format and lets the GPU unpack,
+  or emits the decode inline in GLSL -- so the authority became the shader,
+  `Emu/RSX/Program/GLSLSnippets/RSXProg/RSXVertexFetch.glsl` `fetch_attribute`,
+  and the rules are copied from it component for component: `snorm16` is
+  `(sext16(v) + 0.5) / 32767.5` (the offset makes the mapping symmetric, so
+  -32768 -> -1 and 32767 -> +1), `sint16`/`float32`/`float16` are unscaled,
+  `unorm8` is `v / 255`, `uint8` is the raw byte, and `cmp32` is unpacked as
+  signed X11Y11Z10 with W = 1. A short attribute fills alpha with 1 and the
+  middle lanes with 0. Writing the test caught a real fetch bug: a `uint8`/`ub256`
+  component had been sized at four bytes, so the fetch read past a four-byte
+  attribute instead of four separate bytes. This is a deliberate divergence --
+  the CPU decode is the half a test can pin with no GPU present, and nothing
+  above it depends on the choice. Feeding the decoded values (and the index
+  scan) forward, `src/rsx/vertex_stream.cpp` reads a resolved block as a stream
+  of decoded vertices and `src/rsx/draw_consumer.cpp` reads a range's index
+  values, so a `ResolvedDraw` now yields both halves of a draw with no renderer.
 - **Vertex pipeline integration inputs â€” done.** The three values the draw
   pipeline used to take from its caller are real register writes now, all found
   in `gcm_enums.h` and cross-checked against the NV4097 method table:
@@ -978,28 +978,26 @@ Run the CLI:
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
 
-# Next Slice: assemble decoded vertices into primitives for a draw
+# Next Slice: PPU store path and JIT MMIO integration
 
-- Status: twelve slices have landed, the newest reading a vertex attribute stream.
-  `src/rsx/vertex_stream.cpp` copies a resolved block out of guest memory in one
-  span (`AddressContext::read_bytes`) and runs every vertex through
-  `fetch_vertex_attribute` then `unpack_vertex_attribute`, so a `ResolvedBlock`
-  (`ea` + `size`, from `resolve_draw_addresses`) becomes a stream of decoded
-  float vec4s -- the vertex-side counterpart of `scan_index_elements`. It reads
-  either main memory or RSX local memory, and an attribute that is one lane of an
-  interleaved vertex is selected by `base_offset` within the stride. An unmapped
-  block fails as a whole rather than half-decoding. New pins: `VertexStream.*`
-  (6 tests, including an end-to-end run over a `DrawPipeline`-resolved array draw
-  whose vertices sit in VRAM). The eleven earlier slices are unchanged. Suite is
-  at 1331 tests, green in Debug and Release.
-- Goal: the two halves of the vertex path -- the index scan (`scan_index_elements`
-  + `rebase_index_scan`) and the attribute stream -- now both work, but nothing
-  combines them into the primitive list a rasteriser consumes. Add a primitive
-  assembler that turns a resolved draw (its topology from `PrimitiveType`, its
-  vertex references from the index span or the range, and the restart barriers
-  from `DrawCall`) into ordered primitive references, honouring restart markers
-  and the strip/fan/loop sharing rules. That closes the `DrawCall` consumer gap
-  the deferred notes name.
+- Status: fourteen slices have landed, the newest closing the RSX `DrawCall`
+  consumer. `src/rsx/draw_consumer.cpp` reads a resolved range's index values in
+  order -- from `first_index_ea` when indexed, or the reference's `iota` for a
+  non-indexed draw -- and assembles them into native primitives, which pairs with
+  `read_vertex_attribute_stream` so one `ResolvedDraw` yields both the topology
+  and the decoded vertices. New pins: `DrawConsumer.*` (5 tests, including a
+  resolved indexed triangle-fan draw read, assembled and decoded end to end from
+  guest memory). The RSX vertex side is now complete. The thirteen earlier slices
+  are unchanged. Suite is at 1348 tests, green in Debug and Release.
+- Goal: the RawSPU window is served by the *interpreter* (slices 3-4) and by the
+  MFC/bridge, but the PPU store path was noted as still open. The deferred
+  section "Memory, MMIO and the PPU" names the gap. Confirm how the reference
+  routes a PPU load/store to the RawSPU window (`PPUThread.cpp`
+  `ppu_read_mmio_aware_u32` / `ppu_write_mmio_aware_u32`, `RAW_SPU_BASE_ADDR`) and
+  find whether CellForge's path diverges -- in particular whether any
+  non-interpreter access (a JIT block, or a helper the interpreter calls) bypasses
+  the window. Pin the reference rule with a test first; only add code if a test
+  exposes a real mismatch.
 - Scope: add targeted tests first; production changes only when a test exposes a
-  real mismatch. Keep the RSX library free of emulator internals.
-- Verification: compiles; tests still pass (1331).
+  real mismatch. Keep the emulator layers free of each other's internals.
+- Verification: compiles; tests still pass (1348).
