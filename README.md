@@ -789,7 +789,31 @@ silently rather than loudly.
     `add_value` used. An earlier note in this file claimed it indexed `cia - 4`;
     it does not.
 
-- **Audio** â€” not started.
+- **Audio â€” port lifecycle plus accumulation and a stereo mixdown; the event
+  path still open.** The state model is `src/audio` (32 tests), derived from the
+  reference rather than from the shape of the code. Two layers so far:
+  - *lifecycle*: the init/quit rules, the eight-port allocation table, the
+    `closed`/`opened`/`started` transitions with the exact error each reports, the
+    shared parameter validation (`nChannel` in {0,2,8}, `nBlock` in {2,4,8,16,32}),
+    the `CellAudioPortConfig` layout, and the ring maths (`position`/`buf_addr`,
+    `portSize = channels * blocks * 256 * 4`). One upstream behaviour is
+    reproduced deliberately because it looks like a bug -- an open that fails the
+    level check leaves the slot `opened`, consuming it (`cellAudio.cpp:1351`).
+  - *samples*: `cellAudioAddData`/`Add2chData`/`Add6chData` accumulation into the
+    port's current block with the reference's volume clamp (`[-16,16]`,
+    non-finite -> 0) and Add6chData's six-channel remap, and
+    `cell_audio_thread::mix`'s `AudioChannelCnt::STEREO` downmix -- 2ch copied,
+    8ch combined with -3 dB on the fronts and the LFE dropped. The port's sample
+    ring lives in host memory (the reference keeps it in the guest buffer the port
+    reports); modelling it locally is what lets the accumulation and mix rules be
+    tested with no memory space.
+  Like `src/pad`, it is a self-contained model with no dispatch layer and no host
+  backend, which is the point. What is *not* modelled: resampling/time-stretching,
+  the surround downmix variants (5.1, 7.1 -- only STEREO is implemented), the
+  13ms volume ramp (`set_port_level` applies immediately), and the event-queue
+  notification path (`cellAudioSetNotifyEventQueue`, `CELL_AUDIO_EVENT_MIX`). The
+  reference's blocking `lv2_sleep` calls around open/start are also dropped, since
+  nothing observable depends on them.
 - **PRX import resolution â€” blocked.** The one thing standing between the far
   jump and a real guest reaching `cellPad`. See the note under the module
   registry for which two struct layouts are missing and why guessing them is
@@ -991,31 +1015,32 @@ Run the CLI:
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
 
-# Next Slice: PPU atomic alignment faults
+# Next Slice: audio event notification, or a second audio output layout
 
-- Status: sixteen slices have landed. Slice fifteen resolved the "PPU store path
-  and JIT MMIO integration" item and, more usefully, found its premise false: the
-  JIT has no load or store opcode, so `stw` always single-steps through the
-  MMIO-aware interpreter and can never bypass the window. That is now pinned by
-  `PpuJit.StoreToARawSpuControlRegisterReachesTheDevice` and
-  `PpuJit.StoreToAnUnbackedControlRegisterFaults` (1350). Slice sixteen closes the
-  first real gap the Level-2 "synchronization correctness" pass turned up:
-  `lwarx`/`ldarx`/`stwcx.`/`stdcx.` are the only memory instructions the reference
-  forces to be aligned (`PPUThread.cpp:3397,3543`), and CellForge had no alignment
-  check on any of them. They now fault on an unaligned effective address through a
-  shared `atomic_aligned` helper, placed *below* the reservation effect so a
-  faulted load leaves no reservation behind. New pin:
-  `PpuLoadStore.AtomicsFaultOnUnalignedAddresses` (1351).
-- Goal: continue the Level-2 (synchronization correctness) pass. The reservation
-  model itself is already correct -- 128-byte line granularity, the hardware-accurate
-  choice the reference calls "full rdata", not the 8-byte-word optimisation -- so do
-  not "fix" that. The next candidate is the shared single reservation slot: `PPU`
-  `lwarx` and the SPU `GETLLAR`/`PUTLLC` path (`src/spu/mfc.cpp`) both call
-  `MemorySpace::reserve`, so in a machine that runs both at once one clobbers the
-  other, where hardware keeps the reservation per thread / per SPU. That cannot
-  manifest yet (`src/kernel/` does not link `cellforge_spu`), so pick it up only as
-  part of wiring the two halves together -- or choose another Level-2 gap (e.g. the
-  `dcbz` reservation effect, or the `sync`/`lwsync`/`isync` no-op set).
+- Status: eighteen slices have landed, the newest opening a new subsystem rather
+  than extending one. Slice seventeen added `src/audio`, the `cellAudio` port
+  state model -- the init/quit lifecycle, the eight-port table, the
+  `closed`/`opened`/`started` transitions, the shared parameter validation, the
+  `CellAudioPortConfig` layout and the ring maths (20 tests). Slice eighteen
+  added the sample layer: `cellAudioAddData`/`Add2chData`/`Add6chData`
+  accumulation with the reference's volume clamp and six-channel remap, and
+  `cell_audio_thread::mix`'s `AudioChannelCnt::STEREO` downmix (12 more, 32
+  total). Both are self-contained, like `src/pad`: no dispatch layer, no host
+  backend. Slice sixteen (PPU atomic alignment faults) and slice fifteen (the
+  PPU store/JIT resolution) are unchanged. Suite is at 1383 tests, green in
+  Debug and Release.
+- Goal: two bounded options, both reference-grounded.
+  (a) *Event notification.* `cellAudioSetNotifyEventQueue` / `RemoveNotify...` and
+  the `CELL_AUDIO_EVENT_MIX` delivery are the other half of the audio surface
+  (`cellAudio.cpp:1659-1838`, `:528-610`). The queue-key bookkeeping and the
+  before-mix/decimate flags can be modelled on their own; actually *sending* an
+  event needs the kernel's event-queue path (`sys_event_queue_create`), which is
+  what makes it a judgement call rather than a copy.
+  (b) *Surround mixdown.* `mix` also has 5.1 and 7.1 branches
+  (`cellAudio.cpp:1123-1168`) that the STEREO-only slice left out; they are pure
+  arithmetic over the same 8-channel port data, so they are testable with no new
+  dependency. Pick (b) if the aim is to finish the mixing rule; pick (a) if the
+  aim is to make the audio surface reachable.
 - Scope: add targeted tests first; production changes only when a test exposes a
-  real mismatch. Keep the emulator layers free of each other's internals.
-- Verification: compiles; tests still pass (1351).
+  real mismatch. Keep the model free of emulator internals, as `src/pad` is.
+- Verification: compiles; tests still pass (1383).
