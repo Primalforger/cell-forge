@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <vector>
 
 // ---------------------------------------------------------------------------
 // The `cellAudio*` port state model (RPCS3 `Emu/Cell/Modules/cellAudio.cpp`,
@@ -101,6 +102,13 @@ inline constexpr u32 kPortOffset =
 // `aligned_index_t` is 16 bytes (a u64 index plus 8 bytes of padding).
 inline constexpr u32 kIndexStride = 16;
 
+// A stereo mix block: two channels of 256 samples.
+inline constexpr u32 kStereoFloats = 2 * kBlockSamples;
+
+// Volume clamp applied by every `cellAudioAdd*Data` (cellAudio.cpp:1864).
+inline constexpr f32 kMinVolume = -16.0f;
+inline constexpr f32 kMaxVolume = 16.0f;
+
 // --- Parameter and configuration structs ------------------------------------
 //
 // Field order and width match the guest structs; there is no byte-swapping in
@@ -150,10 +158,19 @@ struct AudioPort {
     u64 index_addr = 0; // readIndexAddr
     u64 buffer_addr = 0;
 
+    // The port's sample ring, in host memory. The reference keeps this in the
+    // guest buffer the port reports; modelling it locally is what lets the
+    // accumulation and mix rules be tested without a memory space. Sized to the
+    // port's own buffer on open (`size / sizeof(f32)` floats).
+    std::vector<f32> samples;
+
     // num_channels * 256 samples, the block the ringbuffer is quantised in.
     u32 block_size() const { return num_channels * kBlockSamples; }
     // ...and that block in bytes.
     u32 buf_size() const { return block_size() * static_cast<u32>(sizeof(f32)); }
+
+    // Float offset of the block `offset` blocks from the write cursor.
+    u32 block_offset(s32 offset = 0) const { return position(offset) * block_size(); }
 
     // (audio_port::position) The ring is `num_blocks` long; `offset` is signed
     // and normalised into [0, num_blocks).
@@ -215,6 +232,26 @@ public:
     // mixing thread, which is not modelled, so this is how a caller (or a test)
     // positions the ring.
     void set_cursor(u32 port_num, u64 cur_pos);
+
+    // cellAudioSetPortLevel. The reference ramps the level change over ~13ms
+    // from the mixing thread; that cadence is not modelled, so the new level
+    // takes effect immediately. A negative level is accepted but ignored (the
+    // reference logs a todo and leaves the level alone).
+    AudioError set_port_level(u32 port_num, f32 level);
+
+    // cellAudioAddData / Add2chData / Add6chData: accumulate `src` into the
+    // port's current block, scaled by a clamped volume. `samples` must equal
+    // kBlockSamples for the first two; Add6chData always consumes one block.
+    // A closed port is rejected rather than indexed (the reference does not
+    // check, but a closed port has no block to write into).
+    AudioError add_data(u32 port_num, const f32* src, u32 samples, f32 volume);
+    AudioError add_2ch_data(u32 port_num, const f32* src, u32 samples, f32 volume);
+    AudioError add_6ch_data(u32 port_num, const f32* src, f32 volume);
+
+    // Mixes every started port into a stereo block, `kStereoFloats` floats
+    // (the reference's `AudioChannelCnt::STEREO` downmix). The output is
+    // overwritten, not accumulated into, and each port's own level scales it.
+    AudioError mix_stereo(std::vector<f32>& out) const;
 
 private:
     void reset_ports();

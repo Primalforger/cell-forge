@@ -1,5 +1,8 @@
 #include "audio.h"
 
+#include <algorithm>
+#include <cmath>
+
 namespace cellforge::audio {
 
 namespace {
@@ -13,6 +16,12 @@ bool valid_channels(u64 n) {
 
 bool valid_blocks(u64 n) {
     return n == 2 || n == 4 || n == kBlock8 || n == kBlock16 || n == kBlock32;
+}
+
+// Volume sanitisation shared by the three Add*Data entry points: a non-finite
+// volume becomes 0, otherwise it is clamped to [-16, 16] (cellAudio.cpp:1864).
+f32 sanitize_volume(f32 volume) {
+    return std::isfinite(volume) ? std::clamp(volume, kMinVolume, kMaxVolume) : 0.0f;
 }
 
 const AudioPort& empty_port() {
@@ -81,6 +90,7 @@ AudioError CellAudio::port_open(const AudioPortParam& param, u32& port_num) {
     slot->attr = param.attr;
     slot->size = slot->num_channels * slot->num_blocks * kBlockSamples *
                  static_cast<u32>(sizeof(f32));
+    slot->samples.assign(slot->size / sizeof(f32), 0.0f);
     slot->cur_pos = 0;
 
     slot->level = (param.attr & kPortAttrInitLevel) ? param.level : 1.0f;
@@ -190,6 +200,150 @@ void CellAudio::set_cursor(u32 port_num, u64 cur_pos) {
     if (port_num < kPortCount) {
         ports_[port_num].cur_pos = cur_pos;
     }
+}
+
+AudioError CellAudio::set_port_level(u32 port_num, f32 level) {
+    if (!init_) {
+        return AudioError::not_init;
+    }
+    if (port_num >= kPortCount) {
+        return AudioError::param;
+    }
+
+    AudioPort& p = ports_[port_num];
+    if (p.state == PortState::closed) {
+        return AudioError::port_not_open;
+    }
+
+    // A negative level is accepted but does nothing (cellAudio.cpp:1594-1601).
+    if (level >= 0.0f) {
+        p.level = level;
+    }
+    return AudioError::ok;
+}
+
+AudioError CellAudio::add_data(u32 port_num, const f32* src, u32 samples, f32 volume) {
+    if (!init_) {
+        return AudioError::not_init;
+    }
+    if (port_num >= kPortCount || samples != kBlockSamples) {
+        return AudioError::param;
+    }
+
+    AudioPort& p = ports_[port_num];
+    if (p.state == PortState::closed) {
+        return AudioError::port_not_open;
+    }
+
+    const f32 v = sanitize_volume(volume);
+    const u32 base = p.block_offset(0);
+    const u32 count = samples * p.num_channels;
+    for (u32 i = 0; i < count; i++) {
+        p.samples[base + i] += src[i] * v; // mix all channels
+    }
+    return AudioError::ok;
+}
+
+AudioError CellAudio::add_2ch_data(u32 port_num, const f32* src, u32 samples, f32 volume) {
+    if (!init_) {
+        return AudioError::not_init;
+    }
+    if (port_num >= kPortCount || samples != kBlockSamples) {
+        return AudioError::param;
+    }
+
+    AudioPort& p = ports_[port_num];
+    if (p.state == PortState::closed) {
+        return AudioError::port_not_open;
+    }
+
+    const f32 v = sanitize_volume(volume);
+    const u32 base = p.block_offset(0);
+
+    if (p.num_channels == kPort2Ch) {
+        for (u32 i = 0; i < samples; i++) {
+            p.samples[base + i * 2 + 0] += src[i * 2 + 0] * v; // L
+            p.samples[base + i * 2 + 1] += src[i * 2 + 1] * v; // R
+        }
+    } else if (p.num_channels == kPort8Ch) {
+        for (u32 i = 0; i < samples; i++) {
+            p.samples[base + i * 8 + 0] += src[i * 2 + 0] * v; // front L
+            p.samples[base + i * 8 + 1] += src[i * 2 + 1] * v; // front R
+        }
+    }
+    // A zero-channel port takes nothing; the reference logs and returns ok.
+    return AudioError::ok;
+}
+
+AudioError CellAudio::add_6ch_data(u32 port_num, const f32* src, f32 volume) {
+    if (!init_) {
+        return AudioError::not_init;
+    }
+    if (port_num >= kPortCount) {
+        return AudioError::param;
+    }
+
+    AudioPort& p = ports_[port_num];
+    if (p.state == PortState::closed) {
+        return AudioError::port_not_open;
+    }
+
+    const f32 v = sanitize_volume(volume);
+    const u32 base = p.block_offset(0);
+
+    if (p.num_channels == kPort8Ch) {
+        // src is ordered FL, Center, FR, Surround L, Surround R, LFE
+        // (cellAudio.cpp:1960-1966).
+        for (u32 i = 0; i < kBlockSamples; i++) {
+            p.samples[base + i * 8 + 0] += src[i * 6 + 0] * v; // L
+            p.samples[base + i * 8 + 1] += src[i * 6 + 2] * v; // R
+            p.samples[base + i * 8 + 2] += src[i * 6 + 1] * v; // center
+            p.samples[base + i * 8 + 3] += src[i * 6 + 5] * v; // LFE
+            p.samples[base + i * 8 + 4] += src[i * 6 + 3] * v; // rear L
+            p.samples[base + i * 8 + 5] += src[i * 6 + 4] * v; // rear R
+        }
+    }
+    return AudioError::ok;
+}
+
+AudioError CellAudio::mix_stereo(std::vector<f32>& out) const {
+    out.assign(kStereoFloats, 0.0f);
+
+    constexpr f32 kMinus3db = 0.707f; // -3 dB, from the Dolby metadata guide
+
+    for (const AudioPort& p : ports_) {
+        if (p.state != PortState::started) {
+            continue;
+        }
+
+        const f32 m = p.level;
+        const u32 base = p.block_offset(0);
+        const f32* buf = p.samples.data() + base;
+
+        if (p.num_channels == kPort2Ch) {
+            for (u32 i = 0; i < kBlockSamples; i++) {
+                out[i * 2 + 0] += buf[i * 2 + 0] * m;
+                out[i * 2 + 1] += buf[i * 2 + 1] * m;
+            }
+        } else if (p.num_channels == kPort8Ch) {
+            for (u32 i = 0; i < kBlockSamples; i++) {
+                const f32 left = buf[i * 8 + 0] * m;
+                const f32 right = buf[i * 8 + 1] * m;
+                const f32 center = buf[i * 8 + 2] * m;
+                const f32 side_left = buf[i * 8 + 4] * m;
+                const f32 side_right = buf[i * 8 + 5] * m;
+                const f32 rear_left = buf[i * 8 + 6] * m;
+                const f32 rear_right = buf[i * 8 + 7] * m;
+
+                // The LFE is not mixed in, per the Dolby specification
+                // (cellAudio.cpp:1118).
+                const f32 mid = center * 0.5f;
+                out[i * 2 + 0] += left * kMinus3db + mid + side_left * 0.5f + rear_left * 0.5f;
+                out[i * 2 + 1] += right * kMinus3db + mid + side_right * 0.5f + rear_right * 0.5f;
+            }
+        }
+    }
+    return AudioError::ok;
 }
 
 } // namespace cellforge::audio

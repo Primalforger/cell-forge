@@ -1,5 +1,8 @@
 #include <gtest/gtest.h>
 
+#include <limits>
+#include <vector>
+
 #include "audio.h"
 
 namespace cellforge::audio {
@@ -311,6 +314,203 @@ TEST(AudioPortRing, BufAddrAdvancesByOneBlockPerPosition) {
     audio.set_cursor(num, 3);
     EXPECT_EQ(p.buf_addr(0), p.buffer_addr + 3ull * p.buf_size());
     EXPECT_EQ(p.buf_addr(1), p.buffer_addr + 0ull * p.buf_size()); // wraps 3 -> 0
+}
+
+// ---------------------------------------------------------------------------
+// Sample accumulation: cellAudioAdd*Data
+// ---------------------------------------------------------------------------
+
+// Opens a port and leaves it open (not started); most accumulation tests only
+// need an open slot.
+u32 open_port(CellAudio& audio, u64 channels, u64 blocks) {
+    u32 num = 0;
+    EXPECT_EQ(audio.port_open(params(channels, blocks), num), AudioError::ok);
+    return num;
+}
+
+TEST(AudioAddData, RequiresTheBlockSampleCountAndATablePort) {
+    CellAudio audio = make_open();
+    const u32 num = open_port(audio, kPort2Ch, 2);
+    std::vector<f32> src(2 * 256, 1.0f);
+
+    EXPECT_EQ(audio.add_data(num, src.data(), 128, 1.0f), AudioError::param);
+    EXPECT_EQ(audio.add_data(num, src.data(), 512, 1.0f), AudioError::param);
+    EXPECT_EQ(audio.add_data(kPortCount, src.data(), 256, 1.0f), AudioError::param);
+    EXPECT_EQ(audio.add_data(num, src.data(), 256, 1.0f), AudioError::ok);
+}
+
+TEST(AudioAddData, RejectsAClosedPort) {
+    CellAudio audio = make_open();
+    std::vector<f32> src(2 * 256, 1.0f);
+    EXPECT_EQ(audio.add_data(0, src.data(), 256, 1.0f), AudioError::port_not_open);
+    EXPECT_EQ(audio.add_2ch_data(0, src.data(), 256, 1.0f), AudioError::port_not_open);
+    EXPECT_EQ(audio.add_6ch_data(0, src.data(), 1.0f), AudioError::port_not_open);
+}
+
+TEST(AudioAddData, AccumulatesEveryChannelScaledByVolume) {
+    CellAudio audio = make_open();
+    const u32 num = open_port(audio, kPort2Ch, 2);
+    std::vector<f32> src(2 * 256, 1.0f);
+
+    ASSERT_EQ(audio.add_data(num, src.data(), 256, 2.0f), AudioError::ok);
+    // A second call accumulates rather than overwriting.
+    ASSERT_EQ(audio.add_data(num, src.data(), 256, 2.0f), AudioError::ok);
+
+    const AudioPort& p = audio.port(num);
+    EXPECT_FLOAT_EQ(p.samples[0], 4.0f);
+    EXPECT_FLOAT_EQ(p.samples[2 * 256 - 1], 4.0f);
+}
+
+TEST(AudioAddData, ClampsTheVolumeAndTreatsNonFiniteAsZero) {
+    CellAudio audio = make_open();
+    const u32 num = open_port(audio, kPort2Ch, 2);
+    std::vector<f32> src(2 * 256, 1.0f);
+
+    ASSERT_EQ(audio.add_data(num, src.data(), 256, 100.0f), AudioError::ok); // clamps to 16
+    EXPECT_FLOAT_EQ(audio.port(num).samples[0], kMaxVolume);
+
+    ASSERT_EQ(audio.add_data(num, src.data(), 256, std::numeric_limits<f32>::quiet_NaN()),
+              AudioError::ok); // NaN -> 0, no change
+    EXPECT_FLOAT_EQ(audio.port(num).samples[0], kMaxVolume);
+
+    ASSERT_EQ(audio.add_data(num, src.data(), 256, -100.0f), AudioError::ok); // clamps to -16
+    EXPECT_FLOAT_EQ(audio.port(num).samples[0], 0.0f);
+}
+
+TEST(AudioAddData, Add2chWritesBothChannelsOnA2chPort) {
+    CellAudio audio = make_open();
+    const u32 num = open_port(audio, kPort2Ch, 2);
+    std::vector<f32> src(2 * 256, 0.0f);
+    src[0] = 1.0f;  // L
+    src[1] = 2.0f;  // R
+
+    ASSERT_EQ(audio.add_2ch_data(num, src.data(), 256, 1.0f), AudioError::ok);
+    EXPECT_FLOAT_EQ(audio.port(num).samples[0], 1.0f);
+    EXPECT_FLOAT_EQ(audio.port(num).samples[1], 2.0f);
+}
+
+TEST(AudioAddData, Add2chWritesOnlyTheFrontPairOnAn8chPort) {
+    CellAudio audio = make_open();
+    const u32 num = open_port(audio, kPort8Ch, 2);
+    std::vector<f32> src(2 * 256, 0.0f);
+    src[0] = 1.0f;
+    src[1] = 2.0f;
+
+    ASSERT_EQ(audio.add_2ch_data(num, src.data(), 256, 1.0f), AudioError::ok);
+    const AudioPort& p = audio.port(num);
+    EXPECT_FLOAT_EQ(p.samples[0], 1.0f); // front L
+    EXPECT_FLOAT_EQ(p.samples[1], 2.0f); // front R
+    for (u32 ch = 2; ch < 8; ch++) {
+        EXPECT_FLOAT_EQ(p.samples[ch], 0.0f) << "channel " << ch;
+    }
+}
+
+TEST(AudioAddData, Add6chMapsTheReferenceChannelOrder) {
+    CellAudio audio = make_open();
+    const u32 num = open_port(audio, kPort8Ch, 2);
+    std::vector<f32> src(6 * 256, 0.0f);
+    // FL, Center, FR, Surround L, Surround R, LFE -> distinct values.
+    src[0] = 10.0f; // FL
+    src[1] = 20.0f; // Center
+    src[2] = 30.0f; // FR
+    src[3] = 40.0f; // Surround L
+    src[4] = 50.0f; // Surround R
+    src[5] = 60.0f; // LFE
+
+    ASSERT_EQ(audio.add_6ch_data(num, src.data(), 1.0f), AudioError::ok);
+    const AudioPort& p = audio.port(num);
+    EXPECT_FLOAT_EQ(p.samples[0], 10.0f); // L  <- FL
+    EXPECT_FLOAT_EQ(p.samples[1], 30.0f); // R  <- FR
+    EXPECT_FLOAT_EQ(p.samples[2], 20.0f); // center
+    EXPECT_FLOAT_EQ(p.samples[3], 60.0f); // LFE
+    EXPECT_FLOAT_EQ(p.samples[4], 40.0f); // rear L <- surround L
+    EXPECT_FLOAT_EQ(p.samples[5], 50.0f); // rear R <- surround R
+    EXPECT_FLOAT_EQ(p.samples[6], 0.0f);  // side L untouched
+    EXPECT_FLOAT_EQ(p.samples[7], 0.0f);  // side R untouched
+}
+
+// ---------------------------------------------------------------------------
+// Stereo mixdown: cell_audio_thread::mix (STEREO downmix)
+// ---------------------------------------------------------------------------
+
+TEST(AudioMix, IsSilentWhenNoPortHasStarted) {
+    CellAudio audio = make_open();
+    const u32 num = open_port(audio, kPort2Ch, 2); // opened, not started
+    std::vector<f32> src(2 * 256, 1.0f);
+    ASSERT_EQ(audio.add_data(num, src.data(), 256, 1.0f), AudioError::ok);
+
+    std::vector<f32> out;
+    ASSERT_EQ(audio.mix_stereo(out), AudioError::ok);
+    ASSERT_EQ(out.size(), kStereoFloats);
+    for (f32 v : out) {
+        EXPECT_FLOAT_EQ(v, 0.0f);
+    }
+}
+
+TEST(AudioMix, CopiesA2chPortScaledByItsLevel) {
+    CellAudio audio = make_open();
+    const u32 num = open_port(audio, kPort2Ch, 2);
+    ASSERT_EQ(audio.set_port_level(num, 0.5f), AudioError::ok);
+    ASSERT_EQ(audio.port_start(num), AudioError::ok);
+
+    std::vector<f32> src(2 * 256, 1.5f);
+    ASSERT_EQ(audio.add_data(num, src.data(), 256, 1.0f), AudioError::ok);
+
+    std::vector<f32> out;
+    ASSERT_EQ(audio.mix_stereo(out), AudioError::ok);
+    EXPECT_FLOAT_EQ(out[0], 0.75f); // 1.5 * 0.5
+    EXPECT_FLOAT_EQ(out[1], 0.75f);
+    EXPECT_FLOAT_EQ(out[kStereoFloats - 1], 0.75f);
+}
+
+TEST(AudioMix, DownmixesAn8chPortPerTheDolbyStereoRule) {
+    CellAudio audio = make_open();
+    const u32 num = open_port(audio, kPort8Ch, 2);
+    ASSERT_EQ(audio.port_start(num), AudioError::ok); // level defaults to 1.0
+
+    std::vector<f32> src(6 * 256, 0.0f);
+    src[0] = 1.0f; // FL
+    src[1] = 2.0f; // Center
+    src[2] = 3.0f; // FR
+    src[3] = 4.0f; // Surround L
+    src[4] = 5.0f; // Surround R
+    src[5] = 6.0f; // LFE (not mixed)
+    ASSERT_EQ(audio.add_6ch_data(num, src.data(), 1.0f), AudioError::ok);
+
+    std::vector<f32> out;
+    ASSERT_EQ(audio.mix_stereo(out), AudioError::ok);
+
+    // left  = FL * -3dB + center / 2 + surround L / 2
+    // right = FR * -3dB + center / 2 + surround R / 2
+    const f32 left = 1.0f * 0.707f + 2.0f * 0.5f + 4.0f * 0.5f;
+    const f32 right = 3.0f * 0.707f + 2.0f * 0.5f + 5.0f * 0.5f;
+    EXPECT_NEAR(out[0], left, 1e-4f);
+    EXPECT_NEAR(out[1], right, 1e-4f);
+    // The second sample had no data.
+    EXPECT_NEAR(out[2], 0.0f, 1e-6f);
+}
+
+// ---------------------------------------------------------------------------
+// cellAudioSetPortLevel
+// ---------------------------------------------------------------------------
+
+TEST(AudioSetPortLevel, RequiresAnOpenPortAndAppliesImmediately) {
+    CellAudio audio = make_open();
+    EXPECT_EQ(audio.set_port_level(0, 0.5f), AudioError::port_not_open);
+    EXPECT_EQ(audio.set_port_level(kPortCount, 0.5f), AudioError::param);
+
+    const u32 num = open_port(audio, kPort2Ch, 2);
+    EXPECT_EQ(audio.set_port_level(num, 0.25f), AudioError::ok);
+    EXPECT_FLOAT_EQ(audio.port(num).level, 0.25f);
+}
+
+TEST(AudioSetPortLevel, IgnoresANegativeLevel) {
+    CellAudio audio = make_open();
+    const u32 num = open_port(audio, kPort2Ch, 2);
+    ASSERT_EQ(audio.set_port_level(num, 0.5f), AudioError::ok);
+
+    EXPECT_EQ(audio.set_port_level(num, -1.0f), AudioError::ok);
+    EXPECT_FLOAT_EQ(audio.port(num).level, 0.5f);
 }
 
 } // namespace
