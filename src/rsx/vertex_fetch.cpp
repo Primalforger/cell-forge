@@ -32,10 +32,12 @@ u32 component_size(VertexBaseType type)
 	case VertexBaseType::float16:
 		return 2;
 	case VertexBaseType::unorm8:
+	case VertexBaseType::uint8:
+		// ub256 is four independent bytes packed into one word; unorm8 likewise
+		// reads one byte per component.
 		return sizeof(u8);
 	case VertexBaseType::cmp32:
-	case VertexBaseType::uint8:
-		// cmp is a packed 32-bit value; ub256 is a 4-way byte tuple.
+		// cmp is a single packed 32-bit word rather than N components.
 		return 4;
 	default:
 		return 0;

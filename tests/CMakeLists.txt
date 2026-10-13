@@ -56,6 +56,8 @@ add_executable(cellforge_tests
     rsx/rsx_command_processor_tests.cpp
     rsx/rsx_dma_control_tests.cpp
     rsx/rsx_vertex_fetch_tests.cpp
+    rsx/rsx_vertex_unpack_tests.cpp
+    rsx/rsx_vertex_stream_tests.cpp
     rsx/rsx_vertex_data_register_tests.cpp
     rsx/rsx_interleaved_layout_tests.cpp
     rsx/rsx_address_tests.cpp

@@ -5,6 +5,8 @@ add_library(cellforge_rsx
     command_processor.cpp
     dma_control.cpp
     vertex_fetch.cpp
+    vertex_unpack.cpp
+    vertex_stream.cpp
     vertex_data_registers.cpp
     interleaved_layout.cpp
     rsx_address.cpp
