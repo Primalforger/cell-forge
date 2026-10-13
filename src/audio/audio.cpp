@@ -306,8 +306,11 @@ AudioError CellAudio::add_6ch_data(u32 port_num, const f32* src, f32 volume) {
     return AudioError::ok;
 }
 
-AudioError CellAudio::mix_stereo(std::vector<f32>& out) const {
-    out.assign(kStereoFloats, 0.0f);
+AudioError CellAudio::mix(std::vector<f32>& out, AudioChannelCount channels,
+                          AudioChannelCount downmix) const {
+    const u32 out_channels = channel_count(channels);
+    const u32 out_floats = out_channels * kBlockSamples;
+    out.assign(out_floats, 0.0f);
 
     constexpr f32 kMinus3db = 0.707f; // -3 dB, from the Dolby metadata guide
 
@@ -321,29 +324,71 @@ AudioError CellAudio::mix_stereo(std::vector<f32>& out) const {
         const f32* buf = p.samples.data() + base;
 
         if (p.num_channels == kPort2Ch) {
-            for (u32 i = 0; i < kBlockSamples; i++) {
-                out[i * 2 + 0] += buf[i * 2 + 0] * m;
-                out[i * 2 + 1] += buf[i * 2 + 1] * m;
+            for (u32 o = 0, in = 0; o < out_floats; o += out_channels, in += 2) {
+                out[o + 0] += buf[in + 0] * m;
+                out[o + 1] += buf[in + 1] * m;
             }
         } else if (p.num_channels == kPort8Ch) {
-            for (u32 i = 0; i < kBlockSamples; i++) {
-                const f32 left = buf[i * 8 + 0] * m;
-                const f32 right = buf[i * 8 + 1] * m;
-                const f32 center = buf[i * 8 + 2] * m;
-                const f32 side_left = buf[i * 8 + 4] * m;
-                const f32 side_right = buf[i * 8 + 5] * m;
-                const f32 rear_left = buf[i * 8 + 6] * m;
-                const f32 rear_right = buf[i * 8 + 7] * m;
+            for (u32 o = 0, in = 0; o < out_floats; o += out_channels, in += 8) {
+                const f32 left = buf[in + 0] * m;
+                const f32 right = buf[in + 1] * m;
+                const f32 center = buf[in + 2] * m;
+                const f32 low_freq = buf[in + 3] * m;
+                const f32 side_left = buf[in + 4] * m;
+                const f32 side_right = buf[in + 5] * m;
+                const f32 rear_left = buf[in + 6] * m;
+                const f32 rear_right = buf[in + 7] * m;
 
-                // The LFE is not mixed in, per the Dolby specification
-                // (cellAudio.cpp:1118).
-                const f32 mid = center * 0.5f;
-                out[i * 2 + 0] += left * kMinus3db + mid + side_left * 0.5f + rear_left * 0.5f;
-                out[i * 2 + 1] += right * kMinus3db + mid + side_right * 0.5f + rear_right * 0.5f;
+                if (downmix == AudioChannelCount::stereo) {
+                    // The LFE is not mixed in, per the Dolby specification
+                    // (cellAudio.cpp:1118).
+                    const f32 mid = center * 0.5f;
+                    out[o + 0] += left * kMinus3db + mid + side_left * 0.5f + rear_left * 0.5f;
+                    out[o + 1] += right * kMinus3db + mid + side_right * 0.5f + rear_right * 0.5f;
+                } else if (downmix == AudioChannelCount::surround_5_1) {
+                    out[o + 0] += left;
+                    out[o + 1] += right;
+
+                    if (out_channels >= 6) { // only if a surround output is configured
+                        out[o + 2] += center;
+                        out[o + 3] += low_freq;
+
+                        if (out_channels == 6) {
+                            out[o + 4] += side_left + rear_left;
+                            out[o + 5] += side_right + rear_right;
+                        } else {
+                            // 7.1: out 4/5 are the rear pair, so the sides go to 6/7.
+                            out[o + 6] += side_left + rear_left;
+                            out[o + 7] += side_right + rear_right;
+                        }
+                    }
+                } else { // surround_7_1
+                    out[o + 0] += left;
+                    out[o + 1] += right;
+
+                    if (out_channels >= 6) {
+                        out[o + 2] += center;
+                        out[o + 3] += low_freq;
+
+                        if (out_channels == 6) {
+                            out[o + 4] += side_left;
+                            out[o + 5] += side_right;
+                        } else {
+                            out[o + 4] += rear_left;
+                            out[o + 5] += rear_right;
+                            out[o + 6] += side_left;
+                            out[o + 7] += side_right;
+                        }
+                    }
+                }
             }
         }
     }
     return AudioError::ok;
+}
+
+AudioError CellAudio::mix_stereo(std::vector<f32>& out) const {
+    return mix(out, AudioChannelCount::stereo, AudioChannelCount::stereo);
 }
 
 } // namespace cellforge::audio

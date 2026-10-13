@@ -513,5 +513,117 @@ TEST(AudioSetPortLevel, IgnoresANegativeLevel) {
     EXPECT_FLOAT_EQ(audio.port(num).level, 0.5f);
 }
 
+// ---------------------------------------------------------------------------
+// Surround mixdown: the 5.1 / 7.1 branches of cell_audio_thread::mix
+// ---------------------------------------------------------------------------
+
+// Fills an 8-channel port so channel `ch` reads back as `ch + 1`.
+void fill_8ch(CellAudio& audio, u32 num) {
+    std::vector<f32> src(8 * 256, 0.0f);
+    for (u32 i = 0; i < 256; i++) {
+        for (u32 ch = 0; ch < 8; ch++) {
+            src[i * 8 + ch] = static_cast<f32>(ch + 1);
+        }
+    }
+    ASSERT_EQ(audio.add_data(num, src.data(), 256, 1.0f), AudioError::ok);
+}
+
+TEST(AudioSurround, MixesADiscrete6chOutputWithThe5_1Downmix) {
+    CellAudio audio = make_open();
+    const u32 num = open_port(audio, kPort8Ch, 2);
+    ASSERT_EQ(audio.port_start(num), AudioError::ok); // level 1.0
+    fill_8ch(audio, num);
+
+    std::vector<f32> out;
+    ASSERT_EQ(audio.mix(out, AudioChannelCount::surround_5_1, AudioChannelCount::surround_5_1),
+              AudioError::ok);
+    ASSERT_EQ(out.size(), 6u * 256u);
+
+    EXPECT_FLOAT_EQ(out[0], 1.0f); // L
+    EXPECT_FLOAT_EQ(out[1], 2.0f); // R
+    EXPECT_FLOAT_EQ(out[2], 3.0f); // center
+    EXPECT_FLOAT_EQ(out[3], 4.0f); // LFE
+    // 5.1 folds both the side and rear pair into the rear output.
+    EXPECT_FLOAT_EQ(out[4], 5.0f + 7.0f); // side L + rear L
+    EXPECT_FLOAT_EQ(out[5], 6.0f + 8.0f); // side R + rear R
+}
+
+TEST(AudioSurround, Mixes6chOutputWithThe7_1DownmixKeepingSidesOnly) {
+    CellAudio audio = make_open();
+    const u32 num = open_port(audio, kPort8Ch, 2);
+    ASSERT_EQ(audio.port_start(num), AudioError::ok);
+    fill_8ch(audio, num);
+
+    std::vector<f32> out;
+    ASSERT_EQ(audio.mix(out, AudioChannelCount::surround_5_1, AudioChannelCount::surround_7_1),
+              AudioError::ok);
+
+    EXPECT_FLOAT_EQ(out[0], 1.0f);
+    EXPECT_FLOAT_EQ(out[1], 2.0f);
+    EXPECT_FLOAT_EQ(out[2], 3.0f);
+    EXPECT_FLOAT_EQ(out[3], 4.0f);
+    EXPECT_FLOAT_EQ(out[4], 5.0f); // side L only (rear dropped on a 6ch output)
+    EXPECT_FLOAT_EQ(out[5], 6.0f); // side R only
+}
+
+TEST(AudioSurround, MixesDiscrete7_1Output) {
+    CellAudio audio = make_open();
+    const u32 num = open_port(audio, kPort8Ch, 2);
+    ASSERT_EQ(audio.port_start(num), AudioError::ok);
+    fill_8ch(audio, num);
+
+    std::vector<f32> out;
+    ASSERT_EQ(audio.mix(out, AudioChannelCount::surround_7_1, AudioChannelCount::surround_7_1),
+              AudioError::ok);
+    ASSERT_EQ(out.size(), 8u * 256u);
+
+    EXPECT_FLOAT_EQ(out[0], 1.0f); // L
+    EXPECT_FLOAT_EQ(out[1], 2.0f); // R
+    EXPECT_FLOAT_EQ(out[2], 3.0f); // center
+    EXPECT_FLOAT_EQ(out[3], 4.0f); // LFE
+    EXPECT_FLOAT_EQ(out[4], 7.0f); // rear L
+    EXPECT_FLOAT_EQ(out[5], 8.0f); // rear R
+    EXPECT_FLOAT_EQ(out[6], 5.0f); // side L
+    EXPECT_FLOAT_EQ(out[7], 6.0f); // side R
+}
+
+TEST(AudioSurround, FoldTheRearPairInto7_1SidesWithThe5_1Downmix) {
+    CellAudio audio = make_open();
+    const u32 num = open_port(audio, kPort8Ch, 2);
+    ASSERT_EQ(audio.port_start(num), AudioError::ok);
+    fill_8ch(audio, num);
+
+    std::vector<f32> out;
+    ASSERT_EQ(audio.mix(out, AudioChannelCount::surround_7_1, AudioChannelCount::surround_5_1),
+              AudioError::ok);
+
+    // On a 7.1 output the front/surround slots 4/5 are the rear pair, so the
+    // 5.1 downmix writes the combined side+rear into 6/7 instead.
+    EXPECT_FLOAT_EQ(out[4], 0.0f);
+    EXPECT_FLOAT_EQ(out[5], 0.0f);
+    EXPECT_FLOAT_EQ(out[6], 5.0f + 7.0f);
+    EXPECT_FLOAT_EQ(out[7], 6.0f + 8.0f);
+}
+
+TEST(AudioSurround, A2chPortOnlyFeedsTheFrontPair) {
+    CellAudio audio = make_open();
+    const u32 num = open_port(audio, kPort2Ch, 2);
+    ASSERT_EQ(audio.port_start(num), AudioError::ok);
+    std::vector<f32> src(2 * 256, 0.0f);
+    src[0] = 1.0f; // L
+    src[1] = 2.0f; // R
+    ASSERT_EQ(audio.add_data(num, src.data(), 256, 1.0f), AudioError::ok);
+
+    std::vector<f32> out;
+    ASSERT_EQ(audio.mix(out, AudioChannelCount::surround_5_1, AudioChannelCount::surround_5_1),
+              AudioError::ok);
+
+    EXPECT_FLOAT_EQ(out[0], 1.0f);
+    EXPECT_FLOAT_EQ(out[1], 2.0f);
+    for (u32 ch = 2; ch < 6; ch++) {
+        EXPECT_FLOAT_EQ(out[ch], 0.0f) << "channel " << ch;
+    }
+}
+
 } // namespace
 } // namespace cellforge::audio

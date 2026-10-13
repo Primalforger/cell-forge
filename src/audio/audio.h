@@ -23,12 +23,16 @@
 // sleep would make the tests non-deterministic.
 //
 // Deliberately absent, because each needs a backend or a second subsystem:
-//   - the mixing pass (`cell_audio_thread::mix`), the ringbuffer, resampling and
-//     time-stretching;
 //   - the event-queue notification path (`cellAudioSetNotifyEventQueue` and the
 //     `CELL_AUDIO_EVENT_MIX` delivery from the audio thread);
-//   - `cellAudioAddData`/`Add2chData`/`Add6chData`, which read guest sample
-//     buffers into the mix -- those belong with the renderer, not the lifecycle.
+//   - the mixing thread's cadence: resampling/time-stretching and the 13ms
+//     volume ramp -- the mix rules themselves are here, but the *when* is not.
+//
+// The sample ring and the accumulation (`cellAudioAdd*Data`) and the mixdown
+// (`mix` / `mix_stereo`) *are* modelled, with the port's samples held in host
+// memory rather than the guest buffer the port reports. That is what lets the
+// arithmetic be tested without a memory space; the guest addresses are still
+// tracked (`index_addr`, `buffer_addr`) for a caller that owns the buffer.
 //
 // One reference behaviour is reproduced even though it looks like a leak: an
 // open that fails the level check returns `CELL_AUDIO_ERROR_PORT_OPEN` *after*
@@ -104,6 +108,19 @@ inline constexpr u32 kIndexStride = 16;
 
 // A stereo mix block: two channels of 256 samples.
 inline constexpr u32 kStereoFloats = 2 * kBlockSamples;
+
+// The mix output layouts and downmix targets (`AudioChannelCnt`). The stereo
+// output is 2 floats per sample, 5.1 is 6, 7.1 is 8; the downmix target says how
+// an 8-channel port's surround data is folded into the output.
+enum class AudioChannelCount : u32 {
+    stereo = 2,
+    surround_5_1 = 6,
+    surround_7_1 = 8,
+};
+
+inline constexpr u32 channel_count(AudioChannelCount c) {
+    return static_cast<u32>(c);
+}
 
 // Volume clamp applied by every `cellAudioAdd*Data` (cellAudio.cpp:1864).
 inline constexpr f32 kMinVolume = -16.0f;
@@ -248,9 +265,15 @@ public:
     AudioError add_2ch_data(u32 port_num, const f32* src, u32 samples, f32 volume);
     AudioError add_6ch_data(u32 port_num, const f32* src, f32 volume);
 
-    // Mixes every started port into a stereo block, `kStereoFloats` floats
-    // (the reference's `AudioChannelCnt::STEREO` downmix). The output is
+    // Mixes every started port into an output block of `channels` interleaved
+    // channels, `channel_count(channels) * kBlockSamples` floats. The output is
     // overwritten, not accumulated into, and each port's own level scales it.
+    // `downmix` selects how an 8-channel port folds into the output: `stereo`
+    // (the Dolby rule), `surround_5_1`, or `surround_7_1` (cell_audio_thread::mix).
+    AudioError mix(std::vector<f32>& out, AudioChannelCount channels,
+                   AudioChannelCount downmix) const;
+
+    // Convenience for the common case: a stereo output with the stereo downmix.
     AudioError mix_stereo(std::vector<f32>& out) const;
 
 private:
