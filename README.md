@@ -978,32 +978,24 @@ Run the CLI:
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
 
-# Next Slice: walk a draw end to end through the memory-backed context
+# Next Slice: give the RSX context a local-memory read path
 
-- Status: eight slices have landed, the newest adding the RSX *memory supplier*. The
-  deferred-work notes call this out as the prerequisite for the renderer: the RSX
-  library resolves addresses and fetches data through `AddressContext::read_bytes`
-  (`rsx_address.h`), but nothing fed it guest memory. `src/rsx/guest_memory_bridge.h`
-  is that other half -- `memory_read_bytes(mem)` builds the callback (guest bytes in
-  guest order, false when the range is not fully mapped, zero-length trivially
-  succeeds) and `make_memory_address_context(mem, ...)` wires it into an
-  `AddressContext`. It is a header the emulator includes, not a dependency of
-  `cellforge_rsx`, so the library still has no emulator internals. New pins:
-  `RsxMemoryBridge.ServesIndexElementsFromMemorySpace`,
-  `RsxMemoryBridge.CopiesGuestBytesInGuestOrder`,
-  `RsxMemoryBridge.AnUnmappedRangeReadsNothing`,
-  `RsxMemoryBridge.AScanStopsAtTheEndOfMainMemory`,
-  `RsxMemoryBridge.ZeroLengthReadSucceedsEvenWhenUnmapped`,
-  `RsxMemoryBridge.WiresOnlyTheReadCallback`. (Also fixed a blocking build bug left
-  by the earlier `revert spu/ir` commit: `src/spu/CMakeLists.txt` still listed the
-  deleted `ir/spu_ir.cpp`/`ir/spu_ir_xlat.cpp`, so a clean reconfigure failed. The
-  seven earlier slices are unchanged. Suite is at 1309 tests, green in Debug and
-  Release.
-- Goal: walk a `DrawCall` end to end with a real `MemorySpace` behind the context --
-  resolve the vertex/index addresses, scan the indices, fetch the attribute bounds --
-  and only fix what a test shows is wrong. This exercises the new supplier against the
-  pipeline that will consume it, before any renderer exists.
+- Status: nine slices have landed. The newest proves the memory supplier works end to
+  end: an indexed draw that the `DrawPipeline` resolves is scanned straight out of
+  guest memory (`RsxMemoryBridge.AnIndexedDrawScansItsResolvedBufferFromMemory`) --
+  the index buffer lives in main memory, which `MemorySpace` models, and the resolved
+  `first_index_ea` feeds `scan_index_elements` through the bridge. The earlier slice
+  added the bridge itself (`src/rsx/guest_memory_bridge.h`: `memory_read_bytes` /
+  `make_memory_address_context`). The eight earlier slices are unchanged. Suite is at
+  1310 tests, green in Debug and Release.
+- Goal: the vertex side of a draw still cannot be read, because RSX vertex data lives
+  in local memory (`kLocalMemBase = 0xC0000000`, `rsx_address.h`), which the memory
+  subsystem does not model -- `MemorySpace` is main RAM only, and the bridge's read
+  callback returns false for a local-memory address. Give the RSX context a
+  local-memory window to read from, so a resolved vertex block can be fetched the same
+  way the index buffer already can. This needs a decision on where the local-memory
+  buffer lives (a window inside `MemorySpace`, or an RSX-owned buffer the bridge
+  composes), so pin the reference fact first and keep the choice behind the callback.
 - Scope: add targeted tests first; production changes only when a test exposes a real
-  mismatch. Keep the RSX library free of emulator internals; the vertex-attribute
-  value conversion (an explicit design decision) is out of scope here.
-- Verification: compiles; tests still pass (1309).
+  mismatch. Keep the RSX library free of emulator internals.
+- Verification: compiles; tests still pass (1310).
