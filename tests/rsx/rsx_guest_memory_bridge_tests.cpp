@@ -2,6 +2,7 @@
 
 #include <cstddef>
 
+#include "draw_pipeline.h"
 #include "guest_memory_bridge.h"
 #include "index_span.h"
 
@@ -18,6 +19,17 @@ void put_be(MemorySpace& mem, u32 ea, u32 value, u32 size)
 	{
 		p[i] = static_cast<u8>((value >> ((size - 1 - i) * 8)) & 0xff);
 	}
+}
+
+RegisterPair w(u32 reg, u32 value)
+{
+	return RegisterPair{reg, value};
+}
+
+// The stored count is count-1 (rsx_decode.h).
+u32 draw_arrays_word(u32 first, u32 count)
+{
+	return ((count - 1u) << 24) | (first & 0x00ffffffu);
 }
 
 } // namespace
@@ -100,6 +112,54 @@ TEST(RsxMemoryBridge, WiresOnlyTheReadCallback)
 	EXPECT_EQ(ctx.local_mem_size, 0x00100000u);
 	EXPECT_EQ(ctx.main_mem_size, 0x0F900000u);
 	EXPECT_EQ(ctx.iomap, nullptr);
+}
+
+// The supplier's point: a real draw resolved by the pipeline can then be scanned
+// against real guest memory, so the index path works end to end without a
+// renderer. (Vertex data lives in RSX local memory, which the memory subsystem
+// does not model yet, so only the main-memory index side is exercised here.)
+TEST(RsxMemoryBridge, AnIndexedDrawScansItsResolvedBufferFromMemory)
+{
+	MemorySpace mem;
+	put_be(mem, 0x00101000, 3, 4);
+	put_be(mem, 0x00101004, 11, 4);
+	put_be(mem, 0x00101008, 5, 4);
+
+	RsxIomapTable iomap;
+	iomap.map_pages(0, 0x00100000u, 1);
+
+	AddressContext ctx = make_memory_address_context(mem, 0x10000000u, 0x10000000u, &iomap);
+	DrawPipeline pipeline(ctx);
+
+	VertexArrayFormat fmt;
+	fmt.type = VertexBaseType::float32;
+	fmt.size = 4;
+	fmt.stride = 32;
+	fmt.frequency = 0;
+	pipeline.set_array_format(0, fmt);
+	pipeline.submit(w(kRegVertexDataArrayOffset, 0x2000));
+	pipeline.set_input_mask(0x1u);
+	pipeline.submit(w(kRegIndexArrayAddress, 0x1000));
+
+	pipeline.submit(w(kRegSetBeginEnd, 5));
+	pipeline.submit(w(kRegDrawIndexArray, draw_arrays_word(0, 3)));
+	pipeline.submit(w(kRegSetBeginEnd, 0));
+
+	const std::vector<ResolvedDraw> draws = pipeline.take_draws();
+	ASSERT_EQ(draws.size(), 1u);
+	ASSERT_EQ(draws[0].ranges.size(), 1u);
+	const ResolvedRange& r = draws[0].ranges[0];
+	ASSERT_TRUE(r.first_index_ea.has_value());
+	EXPECT_EQ(*r.first_index_ea, 0x00101000u);
+
+	// The resolved address is enough for the scan to read the real elements back
+	// out of guest memory through the bridge.
+	const IndexScan s =
+	    scan_index_elements(ctx, *r.first_index_ea, pipeline.vertex_state().index_type, r.count, false, 0);
+	EXPECT_EQ(s.element_count, 3u);
+	EXPECT_EQ(s.min_index, 3u);
+	EXPECT_EQ(s.max_index, 11u);
+	EXPECT_TRUE(s.has_vertex);
 }
 
 } // namespace cellforge::rsx
