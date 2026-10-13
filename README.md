@@ -398,16 +398,21 @@ silently rather than loudly.
   The device side now exists as `SpuControlRegisters` (`src/spu/mmio.{h,cpp}`), so
   a slot has something behind it; see the SPU register slice below for what it does
   and, more importantly, what it deliberately does not do yet.
-- **PPU store path and JIT integration â€” deferred, but less urgent than it
-  looked.** The x64 JIT emits guest stores directly (`src/ppu/jit/emitter.h`),
-  so a control-register store has to be intercepted in the interpreter *and* the
-  JIT. The new fact is that **the JIT is not on the live execution path**:
-  `kernel.cpp:8333` runs `ppu::ppu_run`, the interpreter, and nothing in the
-  boot or kernel path calls `ppu_run_jit`. So MMIO can land on the interpreter
-  first, leaving the JIT honestly uncovered rather than half-covered, and the
-  "least test-covered code in the repo" risk applies only to that second step.
-  The register semantics are already pinned with tests, which is what makes the
-  split safe.
+- **RESOLVED â€” PPU store path and JIT integration: the JIT has no memory op.**
+  This was filed as "the JIT emits guest stores directly, so a control-register
+  store has to be intercepted in the interpreter *and* the JIT", and that premise
+  was wrong. `src/ppu/jit/jit.cpp` `supported_op` lists only arithmetic, compare
+  and branch opcodes -- there is no load or store case -- so a `stw` is never
+  translated: `ppu_run_jit` single-steps it through `ppu_step`, and `ppu_step`
+  is where the MMIO window lives. The JIT can therefore never bypass the window,
+  and the store path needs no second interception. (The live path is the
+  interpreter anyway -- `kernel.cpp:8333` runs `ppu::ppu_run`, not
+  `ppu_run_jit` -- but the pin does not depend on that.) `PpuJit.*` now pins the
+  behaviour on both sides of the window: `StoreToARawSpuControlRegisterReachesTheDevice`
+  runs the same `stw` through `ppu_run` and `ppu_run_jit` against two devices and
+  requires both to receive the value, and `StoreToAnUnbackedControlRegisterFaults`
+  requires both to fault (not read or write RAM) when no device is behind the
+  slot. That is the guard that keeps a future load/store fast path honest.
 - **Emulator device registry â€” done, see "Other subsystems".** `boot_elf` takes an
   optional `EmulatedDevices`, so the registry has somewhere to live and
   `cellPad` is registered against it, and a PPU far jump now carries a guest
@@ -937,7 +942,15 @@ silently rather than loudly.
 - **RawSPU local store mapping** â€” the window's LS half classifies as
   `unmapped_local_store` rather than being served, because it sits above our
   256 MiB of RAM. See the MMIO note above.
-- **Memory Level 2** â€” not started.
+- **Memory Level 2** â€” in progress. Synchronization correctness. First gap
+  closed: the atomic reservation opcodes (`lwarx`/`ldarx`/`stwcx.`/`stdcx.`) now
+  fault on an unaligned effective address, matching `PPUThread.cpp:3397,3543` --
+  the only memory instructions the reference requires to be aligned, checked
+  before the reservation effect so a faulted load reserves nothing. The
+  reservation *model* is otherwise already the accurate one (128-byte line, not
+  the 8-byte-word optimisation), so it needs no change. Remaining: the reservation
+  slot is global to `MemorySpace`, so PPU and SPU reservations would collide once
+  the two halves run together (see `src/spu/mfc.cpp`).
 - **Track B** â€” execution adapters, workload profiler, CUDA.
 
 Run an image:
@@ -978,26 +991,31 @@ Run the CLI:
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
 
-# Next Slice: PPU store path and JIT MMIO integration
+# Next Slice: PPU atomic alignment faults
 
-- Status: fourteen slices have landed, the newest closing the RSX `DrawCall`
-  consumer. `src/rsx/draw_consumer.cpp` reads a resolved range's index values in
-  order -- from `first_index_ea` when indexed, or the reference's `iota` for a
-  non-indexed draw -- and assembles them into native primitives, which pairs with
-  `read_vertex_attribute_stream` so one `ResolvedDraw` yields both the topology
-  and the decoded vertices. New pins: `DrawConsumer.*` (5 tests, including a
-  resolved indexed triangle-fan draw read, assembled and decoded end to end from
-  guest memory). The RSX vertex side is now complete. The thirteen earlier slices
-  are unchanged. Suite is at 1348 tests, green in Debug and Release.
-- Goal: the RawSPU window is served by the *interpreter* (slices 3-4) and by the
-  MFC/bridge, but the PPU store path was noted as still open. The deferred
-  section "Memory, MMIO and the PPU" names the gap. Confirm how the reference
-  routes a PPU load/store to the RawSPU window (`PPUThread.cpp`
-  `ppu_read_mmio_aware_u32` / `ppu_write_mmio_aware_u32`, `RAW_SPU_BASE_ADDR`) and
-  find whether CellForge's path diverges -- in particular whether any
-  non-interpreter access (a JIT block, or a helper the interpreter calls) bypasses
-  the window. Pin the reference rule with a test first; only add code if a test
-  exposes a real mismatch.
+- Status: sixteen slices have landed. Slice fifteen resolved the "PPU store path
+  and JIT MMIO integration" item and, more usefully, found its premise false: the
+  JIT has no load or store opcode, so `stw` always single-steps through the
+  MMIO-aware interpreter and can never bypass the window. That is now pinned by
+  `PpuJit.StoreToARawSpuControlRegisterReachesTheDevice` and
+  `PpuJit.StoreToAnUnbackedControlRegisterFaults` (1350). Slice sixteen closes the
+  first real gap the Level-2 "synchronization correctness" pass turned up:
+  `lwarx`/`ldarx`/`stwcx.`/`stdcx.` are the only memory instructions the reference
+  forces to be aligned (`PPUThread.cpp:3397,3543`), and CellForge had no alignment
+  check on any of them. They now fault on an unaligned effective address through a
+  shared `atomic_aligned` helper, placed *below* the reservation effect so a
+  faulted load leaves no reservation behind. New pin:
+  `PpuLoadStore.AtomicsFaultOnUnalignedAddresses` (1351).
+- Goal: continue the Level-2 (synchronization correctness) pass. The reservation
+  model itself is already correct -- 128-byte line granularity, the hardware-accurate
+  choice the reference calls "full rdata", not the 8-byte-word optimisation -- so do
+  not "fix" that. The next candidate is the shared single reservation slot: `PPU`
+  `lwarx` and the SPU `GETLLAR`/`PUTLLC` path (`src/spu/mfc.cpp`) both call
+  `MemorySpace::reserve`, so in a machine that runs both at once one clobbers the
+  other, where hardware keeps the reservation per thread / per SPU. That cannot
+  manifest yet (`src/kernel/` does not link `cellforge_spu`), so pick it up only as
+  part of wiring the two halves together -- or choose another Level-2 gap (e.g. the
+  `dcbz` reservation effect, or the `sync`/`lwsync`/`isync` no-op set).
 - Scope: add targeted tests first; production changes only when a test exposes a
   real mismatch. Keep the emulator layers free of each other's internals.
-- Verification: compiles; tests still pass (1348).
+- Verification: compiles; tests still pass (1351).
