@@ -978,28 +978,32 @@ Run the CLI:
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
 
-# Next Slice: wire MemorySpace to the RSX read callback
+# Next Slice: walk a draw end to end through the memory-backed context
 
-- Status: seven slices have landed, the newest pinning the SPU-side reads of the MFC
-  list-stall and tag-status channels at instruction granularity and fixing a real
-  mismatch it exposed. A *running* SPU now observes them through `RDCH`/`RCHCNT`
-  (`SpuMfc.TheStallStatusReadConsumesThePendingFlagOnARunningSpu`,
-  `SpuMfc.TheTagStatusReadIsPinnedThroughRdch`), and the stall-status read now
-  consumes its value-present count the way `ch_stall_stat` does
-  (`SPUThread.cpp:5520-5522`) while the stall itself stays active until
-  `MFC_WrListStallAck` (`:6344-6353`) -- so a new `mfc_stall_stat_valid` mirrors
-  `ch_stall_stat` and `mfc_list_stalled` mirrors `ch_stall_mask`. The six earlier
-  slices are unchanged (decrementer/TM event, LLR derived event, local-store window at
-  every width, PPU signal-notify event, `rchcnt` pending flag). Suite is at 1303
-  tests, green in Debug and Release.
-- Goal: hand the RSX its memory. `AddressContext` already carries a `read_bytes`
-  callback so the library can fetch guest data without depending on emulator internals,
-  but nothing supplies it yet. Wire that callback to `MemorySpace` (a small adapter that
-  reads a big-endian byte span) so a resolved draw can be walked end to end without a
-  renderer. This is called out in the deferred-work notes as the prerequisite for the
-  renderer rather than a register-semantics problem.
+- Status: eight slices have landed, the newest adding the RSX *memory supplier*. The
+  deferred-work notes call this out as the prerequisite for the renderer: the RSX
+  library resolves addresses and fetches data through `AddressContext::read_bytes`
+  (`rsx_address.h`), but nothing fed it guest memory. `src/rsx/guest_memory_bridge.h`
+  is that other half -- `memory_read_bytes(mem)` builds the callback (guest bytes in
+  guest order, false when the range is not fully mapped, zero-length trivially
+  succeeds) and `make_memory_address_context(mem, ...)` wires it into an
+  `AddressContext`. It is a header the emulator includes, not a dependency of
+  `cellforge_rsx`, so the library still has no emulator internals. New pins:
+  `RsxMemoryBridge.ServesIndexElementsFromMemorySpace`,
+  `RsxMemoryBridge.CopiesGuestBytesInGuestOrder`,
+  `RsxMemoryBridge.AnUnmappedRangeReadsNothing`,
+  `RsxMemoryBridge.AScanStopsAtTheEndOfMainMemory`,
+  `RsxMemoryBridge.ZeroLengthReadSucceedsEvenWhenUnmapped`,
+  `RsxMemoryBridge.WiresOnlyTheReadCallback`. (Also fixed a blocking build bug left
+  by the earlier `revert spu/ir` commit: `src/spu/CMakeLists.txt` still listed the
+  deleted `ir/spu_ir.cpp`/`ir/spu_ir_xlat.cpp`, so a clean reconfigure failed. The
+  seven earlier slices are unchanged. Suite is at 1309 tests, green in Debug and
+  Release.
+- Goal: walk a `DrawCall` end to end with a real `MemorySpace` behind the context --
+  resolve the vertex/index addresses, scan the indices, fetch the attribute bounds --
+  and only fix what a test shows is wrong. This exercises the new supplier against the
+  pipeline that will consume it, before any renderer exists.
 - Scope: add targeted tests first; production changes only when a test exposes a real
-  mismatch, and only for events the reference actually raises (`SPU_EVENT_IMPLEMENTED`
-  is `LR | TM | SN | S1 | S2`; the mailbox/tag-group events are not implemented
-  upstream and must not be invented here).
-- Verification: compiles; tests still pass (1303).
+  mismatch. Keep the RSX library free of emulator internals; the vertex-attribute
+  value conversion (an explicit design decision) is out of scope here.
+- Verification: compiles; tests still pass (1309).
