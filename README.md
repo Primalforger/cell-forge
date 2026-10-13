@@ -978,31 +978,30 @@ Run the CLI:
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
 
-# Next Slice: convert raw vertex attribute values to floats
+# Next Slice: read a decoded vertex attribute stream from a resolved draw
 
-- Status: ten slices have landed, the newest giving the RSX its local memory. The
-  deferred notes flagged that the vertex side of a draw could not be read because
-  vertex data lives in RSX local memory (`kLocalMemBase = 0xC0000000`), which the
-  memory subsystem did not model. `MemorySpace` now carries a second window,
-  `[kLocalMemoryBase, kLocalMemoryBase + kLocalMemorySize) = [0xC0000000, 0xD0000000)`,
-  confirmed against `rsx::constants::local_mem_base` and
-  `local_mem_range = start_length(0xC0000000, 0x1000'0000)`
-  (`Emu/RSX/Utils/rsx_utils.h`). It is a plain window in the same EA space the guest
-  sees, so `valid`/`ptr`/`cptr`/`classify`/the 32-bit accessors serve it, the PPU can
-  write VRAM, and the RSX bridge reads it with no change of its own. The vertex block a
-  `ResolvedRange` reports is now a readable EA: `RsxMemoryBridge.AResolvedVertexBlockReadsFromLocalMemory`
-  fetches one end to end. New pins: `LocalMemory.*` (window, big-endian round-trip,
-  zeroing, no collision with the RawSPU window, straddle rejection) and the bridge test
-  above. The nine earlier slices are unchanged. Suite is at 1316 tests, green in Debug
-  and Release.
-- Goal: the last vertex-side gap the deferred notes name is converting raw attribute
-  values to normalized floats -- snorm16, unorm8, half float and the X11G11Z10 `cmp`
-  format. The notes call this "a design decision, not a lookup": RPCS3 never unpacks
-  vertex attributes on the CPU (it maps `vertex_base_type` to a host `VkFormat` and lets
-  the GPU unpack), so reproducing it means either a host-format mapping or a deliberate
-  CPU unpack. Decide it, record why, and implement the normalized-integer formats first
-  (they have an unambiguous `-1.0..1.0` / `0.0..1.0` rule) with the raw-fetch output as
-  the input.
-- Scope: add targeted tests first; production changes only when a test exposes a real
-  mismatch. Keep the RSX library free of emulator internals.
-- Verification: compiles; tests still pass (1316).
+- Status: eleven slices have landed, the newest decoding vertex attribute values.
+  `FetchedAttribute` gave the raw components; `src/rsx/vertex_unpack.cpp` now turns
+  them into the float vec4 a vertex program sees, using the reference's own rules
+  (`Emu/RSX/Program/GLSLSnippets/RSXProg/RSXVertexFetch.glsl`, `fetch_attribute`):
+  `snorm16 -> (sext16(v) + 0.5) / 32767.5` (symmetric, so the two endpoints land on
+  -1/+1), `sint16` and `float32` and `float16` unscaled, `unorm8 -> v/255`, `uint8`
+  raw, and `cmp32` unpacked as signed X11Y11Z10 with W = 1. Short attributes fill
+  alpha with 1 and the middle lanes with 0, as the reference pads them. Writing the
+  test exposed a real fetch bug: a `uint8`/`ub256` component was sized at four
+  bytes, so the fetch read past a four-byte attribute instead of four separate
+  bytes; `component_size` now returns one byte for it. New pins:
+  `VertexUnpack.*` (9 tests) plus `VertexFetch.*` unchanged. This is a deliberate
+  divergence from RPCS3, which never unpacks on the CPU (it maps to a host format
+  and lets the GPU unpack, or emits the decode in GLSL): with no GPU here the CPU
+  decode is the half that can be pinned by a test, and nothing above it depends on
+  the choice. Suite is at 1325 tests, green in Debug and Release.
+- Goal: the decoded values are per-attribute and per-vertex, but nothing yet pulls
+  a whole block out of memory and runs it through both halves. Add that reader so a
+  `ResolvedBlock` (its `ea` and `size`, from `resolve_draw_addresses`) becomes a
+  stream of decoded vertices -- the vertex-side counterpart of
+  `scan_index_elements`, reading either main or RSX local memory through the
+  bridge. This is the first piece of the missing `DrawCall` consumer.
+- Scope: add targeted tests first; production changes only when a test exposes a
+  real mismatch. Keep the RSX library free of emulator internals.
+- Verification: compiles; tests still pass (1325).
