@@ -978,24 +978,31 @@ Run the CLI:
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
 
-# Next Slice: give the RSX context a local-memory read path
+# Next Slice: convert raw vertex attribute values to floats
 
-- Status: nine slices have landed. The newest proves the memory supplier works end to
-  end: an indexed draw that the `DrawPipeline` resolves is scanned straight out of
-  guest memory (`RsxMemoryBridge.AnIndexedDrawScansItsResolvedBufferFromMemory`) --
-  the index buffer lives in main memory, which `MemorySpace` models, and the resolved
-  `first_index_ea` feeds `scan_index_elements` through the bridge. The earlier slice
-  added the bridge itself (`src/rsx/guest_memory_bridge.h`: `memory_read_bytes` /
-  `make_memory_address_context`). The eight earlier slices are unchanged. Suite is at
-  1310 tests, green in Debug and Release.
-- Goal: the vertex side of a draw still cannot be read, because RSX vertex data lives
-  in local memory (`kLocalMemBase = 0xC0000000`, `rsx_address.h`), which the memory
-  subsystem does not model -- `MemorySpace` is main RAM only, and the bridge's read
-  callback returns false for a local-memory address. Give the RSX context a
-  local-memory window to read from, so a resolved vertex block can be fetched the same
-  way the index buffer already can. This needs a decision on where the local-memory
-  buffer lives (a window inside `MemorySpace`, or an RSX-owned buffer the bridge
-  composes), so pin the reference fact first and keep the choice behind the callback.
+- Status: ten slices have landed, the newest giving the RSX its local memory. The
+  deferred notes flagged that the vertex side of a draw could not be read because
+  vertex data lives in RSX local memory (`kLocalMemBase = 0xC0000000`), which the
+  memory subsystem did not model. `MemorySpace` now carries a second window,
+  `[kLocalMemoryBase, kLocalMemoryBase + kLocalMemorySize) = [0xC0000000, 0xD0000000)`,
+  confirmed against `rsx::constants::local_mem_base` and
+  `local_mem_range = start_length(0xC0000000, 0x1000'0000)`
+  (`Emu/RSX/Utils/rsx_utils.h`). It is a plain window in the same EA space the guest
+  sees, so `valid`/`ptr`/`cptr`/`classify`/the 32-bit accessors serve it, the PPU can
+  write VRAM, and the RSX bridge reads it with no change of its own. The vertex block a
+  `ResolvedRange` reports is now a readable EA: `RsxMemoryBridge.AResolvedVertexBlockReadsFromLocalMemory`
+  fetches one end to end. New pins: `LocalMemory.*` (window, big-endian round-trip,
+  zeroing, no collision with the RawSPU window, straddle rejection) and the bridge test
+  above. The nine earlier slices are unchanged. Suite is at 1316 tests, green in Debug
+  and Release.
+- Goal: the last vertex-side gap the deferred notes name is converting raw attribute
+  values to normalized floats -- snorm16, unorm8, half float and the X11G11Z10 `cmp`
+  format. The notes call this "a design decision, not a lookup": RPCS3 never unpacks
+  vertex attributes on the CPU (it maps `vertex_base_type` to a host `VkFormat` and lets
+  the GPU unpack), so reproducing it means either a host-format mapping or a deliberate
+  CPU unpack. Decide it, record why, and implement the normalized-integer formats first
+  (they have an unambiguous `-1.0..1.0` / `0.0..1.0` rule) with the raw-fetch output as
+  the input.
 - Scope: add targeted tests first; production changes only when a test exposes a real
   mismatch. Keep the RSX library free of emulator internals.
-- Verification: compiles; tests still pass (1310).
+- Verification: compiles; tests still pass (1316).
