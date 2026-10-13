@@ -978,35 +978,35 @@ Run the CLI:
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
 
-# Next Slice: the lock-line reservation (LLR) event
+# Next Slice: pin the MFC list-stall / tag-status channel reads
 
-- Status: five slices have landed, the newest making the SPU's lost-reservation
-  event `SPU_EVENT_LR` a *derived* event. The reference does not only latch LR on a
-  PUTLLC failure: `get_events` re-checks its reservation snapshot and collects
-  `SPU_EVENT_LR` if the line moved, then drops the reservation
-  (`SPUThread.cpp:5261-5269`), and it does that on every collection -- an
-  `SPU_RdEventStat` read, an `SPU_WrEventMask` write and an `SPU_WrEventAck` write
-  (`:5553`, `:6381`, `:6409`), gated on the collection hint (the mask for a read, the
-  union of the written value and the mask otherwise). CellForge only latched LR when
-  a PUTLLC failed, so a line an external writer moved after a GETLLAR was invisible
-  until the SPU happened to PUTLLC. `collect_reservation_event` now synthesizes it at
-  all three sites from `MemorySpace::reservation_valid()`/`reservation_matches()`, and
-  clears the reservation when it fires. New pins:
-  `SpuMfc.ALostReservationIsReportedOnTheNextEventStatRead`,
-  `SpuMfc.AnIntactReservationIsNotReportedOnTheEventStatRead`,
-  `SpuMfc.ALostReservationIsNotCollectedWhileTheMaskHidesIt`. The earlier four slices
-  are unchanged (local-store window at every width, PPU signal-notify event, `rchcnt`
-  pending flag). Suite is at 1297 tests, green in Debug and Release.
-- Goal: carry a clock into the event layer so `SPU_EVENT_TM` (decrementer underflow)
-  and the timing half of `read_dec` can be modeled the way `get_events` does
-  (`SPUThread.cpp:5245-5280`). That is the one `SPU_EVENT_IMPLEMENTED` bit still
-  missing, and it needs the kernel's virtual guest clock (`guest_time_ns_`/
-  `step_time_ns_`/`NowFn`) plumbed to the SPU rather than a wall clock. If the clock
-  plumbing turns out to be its own slice, take the MFC list-stall / tag-status channel
-  values that a *running* SPU reads next (they are latched already, but nothing pins
-  the SPU-side read at instruction granularity).
+- Status: six slices have landed, the newest modeling the SPU decrementer and its
+  `SPU_EVENT_TM` underflow against the guest's virtual clock -- the last missing
+  `SPU_EVENT_IMPLEMENTED` bit. `SpuState` now keeps the reference's pair of a 32-bit
+  value and a 64-bit timebase stamp (`dec_value`/`dec_start_time`) plus an injected
+  `dec_now`, and `read_dec` reports `dec_value - (now - start)` unless frozen
+  (`SPUThread.cpp:5245-5249`). `SPU_WrDec` collects a pending underflow, stamps the
+  start with the current time and unfreezes (`:6372-6375`); `SPU_RdDec` returns the low
+  32 bits (`:5532`); the shared `collect_events` derives `SPU_EVENT_TM` from the high
+  word and moves the start back by the elapsed overflows so the countdown is continuous
+  (`:5273-5277`); and acknowledging `SPU_EVENT_TM` while it is masked freezes the
+  decrementer (`:6417`, `:6428-6432`). The kernel injects `guest_time_ns_` into
+  `dec_now` each quantum it steps an SPU, so the decrementer counts against the same
+  virtual clock the PPU timers use. New pins:
+  `SpuMfc.TheDecrementerCountsDownAgainstTheInjectedClock`,
+  `SpuMfc.TheDecrementerReportsTmWhenItRunsPastZero`,
+  `SpuMfc.TheTmEventIsNotCollectedWhileTheMaskHidesIt`,
+  `SpuMfc.AcknowledgingTmWhileMaskedFreezesTheDecrementer`. The earlier five slices are
+  unchanged (LLR derived event, local-store window at every width, PPU signal-notify
+  event, `rchcnt` pending flag). Suite is at 1301 tests, green in Debug and Release.
+- Goal: pin the SPU-side reads of the MFC list-stall and tag-status channel values at
+  instruction granularity -- a *running* SPU polling `MFC_RdListStallStat` /
+  `MFC_RdTagStat` through `RDCH` should observe the value the DMA path latched, at the
+  point the instruction retires. The channel values are latched already; nothing pins
+  the read end-to-end yet. (The mailbox/tag-group events remain unimplemented upstream
+  and are out of scope.)
 - Scope: add targeted tests first; production changes only when a test exposes a real
   mismatch, and only for events the reference actually raises (`SPU_EVENT_IMPLEMENTED`
   is `LR | TM | SN | S1 | S2`; the mailbox/tag-group events are not implemented
   upstream and must not be invented here).
-- Verification: compiles; tests still pass (1297).
+- Verification: compiles; tests still pass (1301).
