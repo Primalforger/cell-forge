@@ -306,6 +306,69 @@ TEST(SpuMfc, PutListStallAndNotify)
 	EXPECT_EQ(std::memcmp(got1, src1, 32), 0);
 }
 
+TEST(SpuMfc, TheStallStatusReadConsumesThePendingFlagOnARunningSpu)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	stage_list_element(mem, 0x5000, 0x80, 16, 0x00100000); // stall-and-notify
+	stage_list_element(mem, 0x5008, 0, 16, 0x00100020);
+
+	spu_write_channel(st, spuch::MFC_LSA, 0x3000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
+	spu_write_channel(st, spuch::MFC_SIZE, 16);
+	spu_write_channel(st, spuch::MFC_TAGID, 2);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTL);
+	ASSERT_TRUE(st.mfc_list_stalled);
+
+	// A running SPU sees the pending status through `RCHCNT`/`RDCH`, not just the
+	// host-side channel API. `RCHCNT` mirrors `ch_stall_stat.get_count()`
+	// (SPUThread.cpp:5362).
+	run_inst(st, enc3(SpuOpcode::RCHCNT, 12, spuch::MFC_RD_LIST_STALL, 0));
+	EXPECT_EQ(st.r[12].u32(3), 1u);
+
+	run_inst(st, enc3(SpuOpcode::RDCH, 11, spuch::MFC_RD_LIST_STALL, 0));
+	EXPECT_EQ(st.r[11].u32(3), 0x5008u); // resume point = following element
+
+	// The read consumes the value-present count (`set_value(0, false)`,
+	// SPUThread.cpp:5522) even though the stall itself stays active until the
+	// acknowledge.
+	run_inst(st, enc3(SpuOpcode::RCHCNT, 12, spuch::MFC_RD_LIST_STALL, 0));
+	EXPECT_EQ(st.r[12].u32(3), 0u);
+	EXPECT_TRUE(st.mfc_list_stalled);
+
+	// Acknowledging by tag clears the stall for good.
+	spu_write_channel(st, spuch::MFC_WR_LIST_STALL_ACK, 2);
+	EXPECT_FALSE(st.mfc_list_stalled);
+}
+
+TEST(SpuMfc, TheTagStatusReadIsPinnedThroughRdch)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	u8 pat[16]{};
+	st.ls.copy_in(0x1000, pat, 16);
+	spu_write_channel(st, spuch::MFC_LSA, 0x1000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00004000);
+	spu_write_channel(st, spuch::MFC_SIZE, 16);
+	spu_write_channel(st, spuch::MFC_TAGID, 3);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUT);
+	spu_write_channel(st, spuch::MFC_WR_TAG_MASK, 1u << 3);
+	spu_write_channel(st, spuch::MFC_WR_TAG_UPDATE, mfctag::UPDATE_ANY);
+
+	// The completed-tag mask a running SPU reads back is the one `complete_command`
+	// latched; the read clears it (`SPUThread.cpp:5475-5488`).
+	run_inst(st, enc3(SpuOpcode::RCHCNT, 12, spuch::MFC_RD_TAG_STAT, 0));
+	EXPECT_EQ(st.r[12].u32(3), 1u);
+	run_inst(st, enc3(SpuOpcode::RDCH, 11, spuch::MFC_RD_TAG_STAT, 0));
+	EXPECT_EQ(st.r[11].u32(3), 1u << 3);
+	run_inst(st, enc3(SpuOpcode::RCHCNT, 12, spuch::MFC_RD_TAG_STAT, 0));
+	EXPECT_EQ(st.r[12].u32(3), 0u);
+}
+
 // ---------------------------------------------------------------------------
 // Tags / event status
 // ---------------------------------------------------------------------------
@@ -1006,10 +1069,13 @@ TEST(SpuMfc, RdListStallStatReturnsStalledEa)
 {
 	SpuState st;
 	st.mfc_list_stalled = true;
+	st.mfc_stall_stat_valid = true;
 	st.mfc_stall_ea = 0x5000;
 	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_LIST_STALL), 0x5000u);
-	st.mfc_list_stalled = false;
+	// The read consumes the value-present flag, so a second read reports zero even
+	// though the stall is still active.
 	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_LIST_STALL), 0u);
+	EXPECT_TRUE(st.mfc_list_stalled);
 }
 
 TEST(SpuMfc, TagUpdateTriggeredOnPutComplete)

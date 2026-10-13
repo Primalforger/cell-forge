@@ -226,6 +226,7 @@ void spu_process_list(SpuState& s, const MfcCommand& cmd, bool is_get, u32 list_
 			// processing pauses before the next element. The resume point is the
 			// following element (mirrors RPCS3's item_ptr advance).
 			s.mfc_list_stalled = true;
+			s.mfc_stall_stat_valid = true;
 			s.mfc_stall_ea = ea;
 			s.mfc_stall_lsa = lsa_cursor;
 			s.mfc_stall_bytes_left = bytes_left;
@@ -418,9 +419,14 @@ u32 spu_read_channel(SpuState& s, u32 ch)
 		return v;
 	}
 	case spuch::MFC_RD_LIST_STALL:
-		// Reading the stall status reports the resume point; the stall itself is
-		// cleared by MFC_WrListStallAck (channel 26).
-		return s.mfc_list_stalled ? s.mfc_stall_ea : 0;
+	{
+		// Reading the stall status reports the resume point and consumes the
+		// value-present count; the stall itself is cleared only by
+		// MFC_WrListStallAck (`SPUThread.cpp:5518-5528`, `:6344-6353`).
+		const u32 v = s.mfc_stall_stat_valid ? s.mfc_stall_ea : 0;
+		s.mfc_stall_stat_valid = false;
+		return v;
+	}
 	case spuch::MFC_RD_ATOMIC_STAT:
 	{
 		const u32 v = s.mfc_atomic_stat_valid ? s.mfc_atomic_stat : mfcatomic::PUTLLC_SUCCESS;
@@ -616,7 +622,7 @@ u32 spu_channel_count(SpuState& s, u32 ch)
 	case spuch::MFC_RD_TAG_STAT:
 		return s.mfc_tag_stat_valid ? 1u : 0u;
 	case spuch::MFC_RD_LIST_STALL:
-		return s.mfc_list_stalled ? 1u : 0u;
+		return s.mfc_stall_stat_valid ? 1u : 0u;
 	case spuch::MFC_RD_ATOMIC_STAT:
 		return s.mfc_atomic_stat_valid ? 1u : 0u;
 	case spuch::MFC_CMD:

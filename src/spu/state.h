@@ -195,8 +195,13 @@ struct SpuState
 	u32 mfc_atomic_stat = mfcatomic::PUTLLC_SUCCESS;
 	bool mfc_atomic_stat_valid = false;
 
-	// DMA list stall-and-notify state.
+	// DMA list stall-and-notify state. `mfc_list_stalled` mirrors the reference's
+	// `ch_stall_mask` (an active stall, cleared by `MFC_WrListStallAck`);
+	// `mfc_stall_stat_valid` mirrors `ch_stall_stat`'s value-present count, which a
+	// read of `MFC_RdListStallStat` consumes (`SPUThread.cpp:5520-5522`) even though
+	// the stall itself stays active until the acknowledge.
 	bool mfc_list_stalled = false;
+	bool mfc_stall_stat_valid = false;
 	u32 mfc_stall_ea = 0; // EA of the stalled list element (8-byte aligned)
 	u32 mfc_stall_lsa = 0;
 	u32 mfc_stall_bytes_left = 0;
@@ -438,6 +443,7 @@ struct SpuState
 		mfc_atomic_stat = mfcatomic::PUTLLC_SUCCESS;
 		mfc_atomic_stat_valid = false;
 		mfc_list_stalled = false;
+		mfc_stall_stat_valid = false;
 		mfc_stall_ea = 0;
 		mfc_stall_lsa = 0;
 		mfc_stall_bytes_left = 0;
