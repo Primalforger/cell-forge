@@ -173,6 +173,24 @@ TEST(PpuControl, Mftb)
 	EXPECT_EQ(s.gpr[4], 0x0000ABCD);
 }
 
+TEST(PpuControl, MfsprReadsTheTimeBaseLikeMftb)
+{
+	MemorySpace mem;
+	PpuState s{mem};
+
+	// mfspr uses the same encodings as mftb for TBR 268/269, and the reference
+	// serves them from the time base too (`PPUInterpreter.cpp:4795-4796`).
+	s.timebase = 0x0000ABCD'12345678ull;
+
+	auto r = run_inst(s, x_form_spr(0x153, 3, 0x10c));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.gpr[3], 0x12345678u);
+
+	r = run_inst(s, x_form_spr(0x153, 4, 0x10d));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.gpr[4], 0x0000ABCDu);
+}
+
 // ---------------------------------------------------------------------------
 // Program-flow: nia alignment enforcement in the run loop
 // ---------------------------------------------------------------------------

@@ -1422,6 +1422,14 @@ bool op_MFSPR(PpuState& s, const PpuInstruction& op)
 	case 0x100:
 		s.gpr[op.rd] = s.vrsave;
 		break;
+	// `mfspr rd, 268/269` is `mftb`/`mftbu` by another encoding; the reference
+	// reads the time base for both (`PPUInterpreter.cpp:4795-4796`).
+	case 0x10c:
+		s.gpr[op.rd] = static_cast<u32>(s.timebase);
+		break;
+	case 0x10d:
+		s.gpr[op.rd] = s.timebase >> 32;
+		break;
 	default:
 		s.illegal = true;
 		s.illegal_pc = static_cast<u32>(s.nia);
