@@ -54,7 +54,7 @@ struct Fixture
 
 TEST(PadDevice, RegistersCellPad) {
     Fixture f;
-    EXPECT_EQ(f.devs.module_count(), 1u);
+    EXPECT_EQ(f.devs.module_count(), 2u);
     ASSERT_NE(f.devs.registry().find_module("cellPad"), nullptr);
     EXPECT_EQ(f.devs.registry().find_module("cellPad")->export_count(), 19u);
 }
@@ -672,7 +672,7 @@ TEST(PadDevice, BootExposesTheRegistryToACaller) {
 
     EmulatedDevices devs;
     const BootResult r = boot_elf(elf.data(), elf.size(), 16, &devs);
-    EXPECT_EQ(r.device_modules, 1u);
+    EXPECT_EQ(r.device_modules, 2u);
     EXPECT_NE(devs.registry().find_export("cellPad", "cellPadGetData"), nullptr);
 }
 

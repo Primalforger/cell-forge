@@ -1,11 +1,24 @@
 #include "far_jump.h"
 
 #include "../device/device_registry.h"
+#include "../device/guest_memory.h"
 #include "state.h"
 
 namespace cellforge::ppu {
 
 void FarJumpTable::add_export(std::uint32_t entry, std::string_view module_name, std::uint32_t fnid)
+{
+	add_entry(entry, module_name, fnid, false);
+}
+
+void FarJumpTable::add_import_stub(std::uint32_t entry, std::string_view module_name,
+                                   std::uint32_t fnid)
+{
+	add_entry(entry, module_name, fnid, true);
+}
+
+void FarJumpTable::add_entry(std::uint32_t entry, std::string_view module_name,
+                             std::uint32_t fnid, bool return_via_lr)
 {
 	// `entry &= -4`: the PPU cannot fetch an unaligned word, so a far jump at an
 	// odd address would never be reachable anyway. Aligning here rather than
@@ -13,7 +26,7 @@ void FarJumpTable::add_export(std::uint32_t entry, std::string_view module_name,
 	// aligns instead of failing.
 	entry &= ~std::uint32_t{3};
 
-	jumps_[entry] = FarJump{fnid, std::string(module_name)};
+	jumps_[entry] = FarJump{fnid, std::string(module_name), return_via_lr};
 }
 
 void FarJumpTable::remove(std::uint32_t entry, std::size_t size)
@@ -50,6 +63,18 @@ ExportCallResult FarJumpTable::call_at(std::uint32_t entry, PpuState& state,
 		return ExportCallResult::not_a_far_jump;
 	}
 
+	// A PSL1GHT import stub starts with `std r2, 0x28(r1)` before it loads the
+	// target descriptor and branches to it. Callers rely on that side effect:
+	// after the call they reload their TOC with `ld r2, 0x28(r1)`. Intercepting
+	// at the stub means those instructions never execute, so reproduce the one
+	// piece of stub state that outlives the call. Synthesized export stubs
+	// (`return_via_lr == false`) have no such prologue and must not write.
+	if (jump->return_via_lr)
+	{
+		device::guest_write_be64(state.mem, static_cast<std::uint32_t>(state.gpr[1] + 0x28),
+		                         state.gpr[2]);
+	}
+
 	// r3..r10, all eight, unconditionally -- the reference copies the whole
 	// window and does not trim it to the arity of the callee, so a handler must
 	// not assume the registers above its own parameters are zero.
@@ -59,9 +84,9 @@ ExportCallResult FarJumpTable::call_at(std::uint32_t entry, PpuState& state,
 		args.set(i, state.gpr[3 + i]);
 	}
 
-	const device::CallContext context{&state.mem, now_ms};
+	const device::CallContext context{&state.mem, now_ms, &state, state.kernel};
 
-	std::uint32_t result = 0;
+	std::uint64_t result = 0;
 	if (!registry_.call(jump->module_name, jump->fnid, args, context, result))
 	{
 		// The stub stays in place but has no body, and leaving `nia` alone would
@@ -75,8 +100,17 @@ ExportCallResult FarJumpTable::call_at(std::uint32_t entry, PpuState& state,
 	state.gpr[3] = result;
 
 	// Resume past the stub. The interpreter must not add its own fall-through
-	// advance on top of this.
-	state.nia = static_cast<std::uint32_t>(entry + 4);
+	// advance on top of this. A loaded image's import stub was entered by `bl`,
+	// so LR is the continuation; a host-owned export stub is a four-byte
+	// trampoline and resumes immediately after it.
+	if (jump->return_via_lr)
+	{
+		state.nia = state.lr & ~std::uint64_t{3};
+	}
+	else
+	{
+		state.nia = static_cast<std::uint32_t>(entry + 4);
+	}
 
 	return ExportCallResult::dispatched;
 }

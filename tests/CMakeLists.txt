@@ -46,6 +46,7 @@ add_executable(cellforge_tests
     kernel/kernel_ppu_thread_atexit_tests.cpp
     kernel/kernel_ppu_thread_tls_tests.cpp
     kernel/kernel_ppu_thread_trace_tests.cpp
+    kernel/kernel_imports_tests.cpp
     kernel/kernel_console_tests.cpp
     kernel/kernel_fs_tests.cpp
     kernel/kernel_prx_tests.cpp
@@ -68,6 +69,7 @@ add_executable(cellforge_tests
     rsx/rsx_transform_rate_tests.cpp
     rsx/rsx_index_span_tests.cpp
     rsx/rsx_guest_memory_bridge_tests.cpp
+    rsx/rsx_pipeline_integration_tests.cpp
     pad/pad_tests.cpp
     pad/pad_device_tests.cpp
     input/convert_tests.cpp

@@ -57,6 +57,11 @@ void copy_state(ppu::PpuState& dst, const ppu::PpuState& src)
 	dst.illegal = src.illegal;
 	dst.trap = src.trap;
 	dst.illegal_pc = src.illegal_pc;
+	// The device attachment is part of the thread's context: without it a
+	// booted process would execute `.sceStub.text` bytes instead of reaching
+	// the registry.
+	dst.far_jumps = src.far_jumps;
+	dst.kernel = src.kernel;
 }
 
 // Default clock: host wall-clock time (sec/nsec since the host epoch). The
@@ -1307,6 +1312,13 @@ DispatchResult PpuKernel::handle_ppu_thread_create(ppu::PpuState& s)
 	child.ctx.gpr[3] = arg;
 	child.ctx.gpr[1] = base + stacksize;
 	child.ctx.nia = entry;
+	// Host attachments are properties of the machine, not of one thread: a
+	// child must be able to reach the same far-jump table and the kernel that
+	// services its syscalls. The scheduler refreshes `kernel` each quantum, but
+	// `far_jumps` has no other source after the loader attaches it to the root
+	// thread.
+	child.ctx.far_jumps = s.far_jumps;
+	child.ctx.kernel = s.kernel;
 
 	const u32 idx = static_cast<u32>(threads_.size());
 	threads_.push_back(std::move(child));
@@ -8384,6 +8396,7 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 
 	PpuVirtualThread primary{state.mem};
 	copy_state(primary.ctx, state);
+	primary.ctx.kernel = this;
 	primary.id = 0;
 	primary.pid = pid_;
 	primary.priority = kDefaultThreadPriority;
@@ -8412,6 +8425,10 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 
 		current_ = pick_next_ready();
 		ppu::PpuState& tctx = threads_[current_].ctx;
+		// Host attachment for module exports reached through this thread. The
+		// context is refreshed on every quantum because a child thread starts
+		// with none and `current_` changes as the scheduler rotates.
+		tctx.kernel = this;
 
 		const u64 budget = std::min(quantum_, max_steps - total.steps);
 
@@ -8453,6 +8470,7 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 
 		if (part.illegal)
 		{
+			total.illegal_pc = part.illegal_pc;
 			total.halted = true;
 			break;
 		}
@@ -8551,6 +8569,17 @@ u32 PpuKernel::current_pid() const
 	// The pid of the executing thread. A bare kernel (dispatch outside `run`)
 	// has no scheduler table, so it reports the kernel's own process id.
 	return threads_.empty() ? pid_ : threads_[current_].pid;
+}
+
+u32 PpuKernel::current_thread_id() const
+{
+	// A bare kernel has no scheduler table; module calls through it are not
+	// executing a guest thread, so there is no id to report.
+	if (threads_.empty() || current_ >= threads_.size())
+	{
+		return 0;
+	}
+	return threads_[current_].id;
 }
 
 std::size_t PpuKernel::process_count() const
@@ -9152,6 +9181,70 @@ void PpuKernel::set_process_tls(u32 seg_size, u32 mem_size)
 {
 	tls_seg_size_ = seg_size;
 	tls_mem_size_ = std::max(mem_size, seg_size);
+}
+
+u64 PpuKernel::system_time_us() const
+{
+	u64 sec = 0;
+	u64 nsec = 0;
+	clock_(sec, nsec);
+	return sec * 1'000'000ull + nsec / 1'000ull;
+}
+
+u32 PpuKernel::initialize_process_tls(ppu::PpuState& s, u32 seg_ea, u32 seg_size, u32 mem_size)
+{
+	// RPCS3's sys_initialize_tls returns early when r13 is already live, so a
+	// second call from the same thread is a quiet success rather than EAGAIN.
+	if (s.gpr[13] != 0)
+	{
+		return kCellOk;
+	}
+	if (mem_size < seg_size)
+	{
+		return kCellEinval;
+	}
+	if (seg_size != 0 && (seg_ea == 0 || !s.mem.valid(seg_ea, seg_size)))
+	{
+		return kCellEfault;
+	}
+	if (threads_.empty() || current_ >= threads_.size())
+	{
+		return kCellEinval;
+	}
+
+	PpuVirtualThread& t = threads_[current_];
+	if (t.tls_ea != 0)
+	{
+		return kCellOk;
+	}
+
+	// Static TLS is addressed at negative offsets from r13. Keep the customary
+	// 0x7000-byte window, but grow it when the image itself is larger so the
+	// thread pointer still sits at the end of the image instead of inside it.
+	const u32 image_span = std::max(mem_size, kTlsStaticWindow);
+	const u32 tp_offset = kTlsSysAreaSize + image_span;
+	const u32 block_size = (tp_offset + 15u) & ~15u;
+	const u32 block = alloc_mem(block_size, 16, 0);
+	if (block == 0)
+	{
+		return kCellEnomem;
+	}
+
+	u8* p = s.mem.ptr(block);
+	std::memset(p, 0, block_size);
+	if (seg_size != 0)
+	{
+		std::memcpy(p + kTlsSysAreaSize, s.mem.ptr(seg_ea), seg_size);
+	}
+
+	t.tls_ea = block;
+	t.tls_size = block_size;
+	t.tls_external = false;
+	tls_seg_size_ = seg_size;
+	tls_mem_size_ = mem_size;
+
+	s.gpr[13] = static_cast<u64>(block) + tp_offset;
+	return kCellOk;
 }
 
 } // namespace cellforge::kernel

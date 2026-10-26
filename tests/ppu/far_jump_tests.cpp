@@ -413,6 +413,67 @@ TEST(FarJump, ALinkBranchKeepsItsReturnAddressInLr)
 	EXPECT_EQ(fx.state.nia, kStub + 4);
 }
 
+TEST(FarJump, ImportStubReturnsToLinkRegister)
+{
+	// A loaded image's `.sceStub.text` entry was reached with `bl`, so LR names
+	// the continuation. Resuming at stub + 4 would run whatever stub bytes the
+	// loader left there instead of returning to the caller.
+	WiredExport fx([](const CallContext&, const CallArgs&) { return 9u; });
+	fx.state.far_jumps = &fx.table;
+	fx.table.add_import_stub(kStub, kModuleName, kFnid);
+	put_word(fx.mem, 0, b_form(kStub, false, true)); // bl kStub
+	put_word(fx.mem, 4, d_form(14, 4, 0, 5));        // li r4, 5
+	fx.state.nia = 0;
+
+	ASSERT_TRUE(ppu_step(fx.state)); // the branch
+	EXPECT_EQ(fx.state.lr, 4u);
+	ASSERT_TRUE(ppu_step(fx.state)); // the import call
+	EXPECT_EQ(fx.state.gpr[3], 9u);
+	EXPECT_EQ(fx.state.nia, 4u) << "must resume at LR, not past the stub";
+
+	ASSERT_TRUE(ppu_step(fx.state)); // the continuation
+	EXPECT_EQ(fx.state.gpr[4], 5u);
+	EXPECT_EQ(fx.state.nia, 8u);
+	EXPECT_EQ(fx.state.lr, 4u);
+}
+
+TEST(FarJump, ImportStubSavesTheCallerTocAtStackOffset)
+{
+	// PSL1GHT import stubs begin with `std r2, 0x28(r1)` and the caller reloads
+	// its TOC from there after the call. Interception skips that instruction, so
+	// the table has to stand in for it or the caller resumes with r2 = 0.
+	WiredExport fx([](const CallContext&, const CallArgs&) { return 0u; });
+	fx.table.add_import_stub(kStub, kModuleName, kFnid);
+	fx.state.gpr[1] = 0x3000;
+	fx.state.gpr[2] = 0x48f00;
+
+	EXPECT_EQ(fx.table.call_at(kStub, fx.state, 0), ExportCallResult::dispatched);
+
+	std::uint64_t saved = 0;
+	for (int i = 0; i < 8; ++i)
+	{
+		saved = (saved << 8) | fx.mem.raw()[0x3000 + 0x28 + i];
+	}
+	EXPECT_EQ(saved, 0x48f00u);
+}
+
+TEST(FarJump, ASynthesizedExportDoesNotTouchTheStack)
+{
+	// export stubs are entered by a direct branch and have no prologue; writing
+	// the TOC save for them would corrupt unrelated stack slots.
+	WiredExport fx([](const CallContext&, const CallArgs&) { return 0u; });
+	fx.table.add_export(kStub, kModuleName, kFnid);
+	fx.state.gpr[1] = 0x3000;
+	fx.state.gpr[2] = 0x48f00;
+
+	EXPECT_EQ(fx.table.call_at(kStub, fx.state, 0), ExportCallResult::dispatched);
+
+	for (int i = 0; i < 8; ++i)
+	{
+		EXPECT_EQ(fx.mem.raw()[0x3000 + 0x28 + i], 0) << "byte " << i;
+	}
+}
+
 // ---------------------------------------------------------------------------
 // End to end through EmulatedDevices
 // ---------------------------------------------------------------------------

@@ -81,7 +81,7 @@ const Export* DeviceRegistry::find_export(std::string_view module_name,
 }
 
 bool DeviceRegistry::call(std::string_view module_name, std::uint32_t fnid, const CallArgs& args,
-                          const CallContext& context, std::uint32_t& result) const
+                          const CallContext& context, std::uint64_t& result) const
 {
 	const Export* e = find_export(module_name, fnid);
 	if (e == nullptr || !e->handler)
@@ -94,7 +94,7 @@ bool DeviceRegistry::call(std::string_view module_name, std::uint32_t fnid, cons
 
 bool DeviceRegistry::call(std::string_view module_name, std::string_view export_name,
                           const CallArgs& args, const CallContext& context,
-                          std::uint32_t& result) const
+                          std::uint64_t& result) const
 {
 	const Export* e = find_export(module_name, export_name);
 	if (e == nullptr || !e->handler)

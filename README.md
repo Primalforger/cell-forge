@@ -12,12 +12,13 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 1235 tests)
+- Unit testing (GoogleTest, 1408 tests)
 - Basic CLI executable
 
 Implemented so far:
 
-- **PPU** â€” instruction decoder, interpreter, x64 JIT, ELF loader
+- **PPU** â€” instruction decoder, interpreter, x64 JIT, ELF loader with ELFv1
+  `.opd` entry resolution and PS3 process-parameter/import-stub boot
 - **SPU** â€” decoder, interpreter, JIT, MFC/DMA, 256 KiB local store, the RawSPU
   control registers with their real proxy transfers, and a run-control lifecycle
   that starts, stops, and publishes `SPU_Status`/`SPU_NPC`
@@ -25,7 +26,9 @@ Implemented so far:
   memory mapper
 - **Kernel** â€” 223 syscalls across threads, processes, synchronization,
   events, timers, filesystem, PRX, and `sys_game`; a deterministic
-  cooperative thread scheduler
+  cooperative thread scheduler; and the first `sysPrxForUser` entry points
+  (`sys_initialize_tls`, `sys_time_get_system_time`,
+  `sys_ppu_thread_get_id`) registered as a guest-visible module
 - **RSX** â€” NV40 command FIFO and decoder, a 64 KiB register file with
   dirty-range snapshots, the draw-call state machine that turns
   `BEGIN`/`END`-bracketed register writes into coalesced draw calls, the
@@ -33,7 +36,10 @@ Implemented so far:
   the NV4097 `SET_VERTEX_DATA*` register decode, interleaved block assembly,
   vertex address resolution, the vertex data registers that tie them
   together, and the draw pipeline that resolves a `DrawCall` to real
-  addresses. No renderer is attached yet.
+  addresses. The command processor now drains a FIFO packet sequence through
+  that pipeline, so a guest stream reaches resolved array and indexed draws
+  without a test harness driving the register file by hand. No renderer is
+  attached yet.
 
   One behaviour here was wrong until it was checked against
   `push_draw_parameter_change`, and it is the kind of thing that is easy to get
@@ -178,8 +184,55 @@ same way -- by mutating rather than by reading:
   passes every published field and then kills the next run before it executes
   anything.
 
-Not yet started: audio and networking (the latter because RPCS3 gives nothing to
-check it against). The dispatch side of input is done end to end â€” the registry,
+Three more slices closed seams rather than adding subsystems, and each found
+something the unit tests had left implicit:
+
+- **RSX FIFO to draw pipeline.** `CommandProcessor::next` pulls one register write
+  and skips zero-length NOP packets, and `run` now routes every write through
+  `DrawPipeline::submit` instead of only decoding it. The integration tests drive
+  an array draw and an indexed draw from a real FIFO stream, plus a NOP that must
+  not end the batch. `next` is public because a caller that owns pipeline state
+  must not call `run` and bypass it.
+- **ELFv1 entry descriptors.** `e_entry` can name an eight-byte `.opd` record
+  rather than the first instruction. The loader resolves `{ code, rtoc }`, checks
+  that `code` lies in an executable segment, and sets both `nia` and `r2`. A
+  descriptor pointing into a non-executable segment is rejected before any memory
+  is touched.
+- **Import stubs.** A `PT_PS3_PRX_PARAM` segment carries a `.lib.stub` table. The
+  loader now records each `(library, fnid, stub)` import and `boot_elf` binds the
+  stub address to the device registry. A dispatched import resumes at `LR`, not
+  at `stub + 4`, because the guest reached it with `bl`; normal host-owned export
+  stubs still fall through. An unmatched call stops at the stub and reports
+  `module:0xfnid`. This also exposed the `copy_state` bug: a booted thread was
+  silently losing its far-jump table, which the import-boot test caught.
+- **The first guest module surface, and an import-stub side effect.** The
+  registry now carries a `sysPrxForUser` module with the TLS bootstrap, the
+  system clock, and `sys_ppu_thread_get_id`. `sys_initialize_tls` builds the
+  PPU64 layout (`0x30` zeroed system area, `0x7000` static-TLS window, thread
+  pointer at `block + 0x7030`) and installs it in `r13`. Exports return
+  `u64` because `sys_time_get_system_time` is microseconds, not an error code;
+  the `u32&` overloads keep the older handlers unchanged.
+
+  The sample then stopped at `lwz r9, 0(r2)` with `r2 = 0`. The TOC was not
+  being lost by the TLS handler: a PSL1GHT import stub begins with
+  `std r2, 0x28(r1)` and the caller reloads its TOC after the call. Intercepting
+  at the stub skips that instruction, so the table must reproduce it. That save
+  is now done only for loaded-image import stubs; synthesized export stubs have
+  no prologue and must not touch the caller's stack. This is the same kind of
+  seam as the `LR` resume: the instruction the guest does not execute still has
+  an observable contract.
+
+The import code was mutated in three places -- disabling the `LR` resume, dropping
+the far-jump propagation, and gating off process-parameter parsing -- and every
+mutant failed at least one test. Debug and Release both pass all 1408 tests.
+On `gs_gcm_basic_triangle.elf` the CLI now reports 36 imports and stops after
+86 steps at `0x2cee8` with `sysPrxForUser:0x2f85c0ef` (`sys_lwmutex_create`),
+the next import the registry does not implement; `homebrew.elf` still exits 42
+in five steps.
+
+Audio is modelled through its port lifecycle and mixdown rules but has no host
+output backend; networking is not started (RPCS3 gives nothing to check it
+against). The dispatch side of input is done end to end â€” the registry,
 the `cellPad` registration, and the PPU far jump that carries a guest `bl` into
 them â€” and a controller's state now reaches a handler through a real guest call.
 What is still missing is the frame loop that calls `InputSystem::poll()`. Track B
@@ -1031,29 +1084,24 @@ Run the CLI:
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
 
-# Next Slice: another PPU/SPU correctness pass, or the RSX FIFO consumer
+# Next Slice: the first real guest module surface
 
-- Status: twenty slices have landed. The audio surface (slices 17-19) is now
-  largely closed -- the port lifecycle, `cellAudioAdd*Data` accumulation, the full
-  STEREO/5.1/7.1 mixdown matrix -- and slice twenty closed a small but real PPU
-  gap: `mfspr`/`mftb` time-base reads. Along the way the stale "Renderer /
-  DrawCall consumer -- not started" note was corrected to "renderer not started,
-  consumer done". Suite is at 1389 tests, green in Debug and Release.
-- Goal: the deferred list is now short and mostly blocked, so the next slice
-  should be a targeted correctness pass over an area that is otherwise complete.
-  Two bounded options, both reference-grounded.
-  (a) *SPU interpreter / JIT parity.* The JIT and the interpreter promise to be
-  observably identical (`jit.cpp:852`, the `spu_run`/`spu_run_jit` comment pair),
-  and the parity test is what keeps that promise honest. Widening the parity
-  tests to more instructions -- or to the MFC proxy and DMA-list paths -- is pure
-  test work until it finds a divergence, which is exactly the design rule.
-  (b) *RSX FIFO -> register-file -> draw chain.* `src/rsx/fifo.cpp`,
-  `command_processor.cpp` and `draw_pipeline.cpp` each have tests, but nothing
-  drives a whole packet sequence from the FIFO through the register file into a
-  `ResolvedDraw` end to end. A single integration test that does so would pin the
-  seams the unit tests leave implicit.
-  Pick (b) if the aim is to make the RSX usable from a real command stream; pick
-  (a) if the aim is to harden the SPU halves that already exist.
-- Scope: add targeted tests first; production changes only when a test exposes a
-  real mismatch. Keep the emulator layers free of each other's internals.
-- Verification: compiles; tests still pass (1389).
+- Status: twenty-four slices have landed. The last four pinned the RSX FIFO to
+  draw-pipeline seam, ELFv1 entry descriptors, import-stub boot, and the first
+  guest module surface. Suite is at 1408 tests, green in Debug and Release. A
+  PS3 sample now executes a resolved `sysPrxForUser` call and reaches
+  `sys_lwmutex_create`.
+- Goal: turn unresolved imports into a working narrow module surface. Use the
+  parsed `(library, fnid, stub)` list to walk the sample's imports in order, take
+  the names and semantics from RPCS3's module tables, and implement the first
+  small set that can be tested without a renderer -- starting with
+  `sysPrxForUser` scalar/initialisation calls and adding the next module only when
+  the sample actually reaches it. Do not implement a module from memory: an
+  unknown FNID is safer than a handler that returns a plausible wrong value.
+- Scope: tests first, one module entry point at a time; guest memory writes are
+  checked host-endianness and bounds. Keep the registry dispatch path unchanged
+  and do not special-case the sample image.
+- Verification: all tests pass; `gs_gcm_basic_triangle.elf` advances past its
+  current `sys_lwmutex_create` stop and reports the next unresolved import,
+  or runs to a governed halt. Record that new stop in the test and README rather
+  than claiming the title runs.

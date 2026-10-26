@@ -364,6 +364,11 @@ constexpr u32 kAtexitSpawnStackSize = 0x4000;
 // points r13 at the image (block + 0x30), and stores the block base in the
 // caller's tls_addr out-param (the handle sys 61 later frees).
 constexpr u32 kTlsSysAreaSize = 0x30; // per-thread system area before the image
+// PPC64 static TLS is addressed at negative offsets from r13, with a fixed
+// 0x7000-byte window in front of the thread pointer (RPCS3
+// sys_ppu_thread_.cpp:87 and sys_net_.cpp:296 both use r13 - 0x7030 + field).
+constexpr u32 kTlsStaticWindow = 0x7000;
+constexpr u32 kTlsThreadPointerOffset = kTlsStaticWindow + kTlsSysAreaSize;
 
 // SYS_*_OBJECT type ids (RPCS3 `Emu/Cell/lv2/sys_process.h`), consumed by
 // sys_process_get_number_of_object (12) and sys_process_get_id (13).
@@ -1015,6 +1020,7 @@ struct KernelRunResult
 	bool deadlock = false;           // no runnable thread remains (all blocked)
 	bool unhandled_syscall = false;  // Halted on unknown/unimplemented syscall
 	bool illegal = false;
+	u32 illegal_pc = 0;              // fetch address when `illegal`
 	bool step_limit = false;
 	u32 syscall_id = 0;              // syscall id last attempted
 	s32 exit_code = 0;               // process exit status
@@ -1166,6 +1172,24 @@ public:
 	// a test) registers this before creating user threads; `mem_size` is forced
 	// at least `seg_size` so callers may pass a raw ELF PT_TLS pair as-is.
 	void set_process_tls(u32 seg_size, u32 mem_size);
+
+	// sysPrxForUser's sys_initialize_tls(main_thread_id, image_addr,
+	// image_size, mem_size), called after the loader hands control to the
+	// guest. It allocates the calling thread's TLS block using the supplied
+	// PT_TLS image, records those sizes as the process image for later
+	// threads, and points r13 at the PPC64 thread pointer (block + 0x7030),
+	// so static TLS variables sit at negative offsets from r13. A non-zero r13
+	// means the thread is already initialized and the call is a no-op.
+	u32 initialize_process_tls(ppu::PpuState& s, u32 seg_ea, u32 seg_size, u32 mem_size);
+
+	// Guest-visible monotonic microseconds derived from the clock installed
+	// with set_clock (the value sysPrxForUser's sys_time_get_system_time
+	// returns).
+	u64 system_time_us() const;
+
+	// Id of the executing virtual thread, used by module-level
+	// sys_ppu_thread_get_id. A bare kernel with no scheduler table reports 0.
+	u32 current_thread_id() const;
 
 	// Process table (spawn model). `process_count`/`process_at` mirror the fs
 	// introspection accessors; `current_pid` is the pid of the executing thread

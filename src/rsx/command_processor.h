@@ -47,6 +47,13 @@ public:
 	// calls completed.
 	u32 run(FifoControl& fifo);
 
+	// Pulls the next register write, skipping zero-length NOP packets. Returns
+	// false at any other control word (empty, error, flow control, spinning),
+	// so a batch stops where the puller would hand control back. Exposed so a
+	// layer that owns state of its own can route every pair through its own
+	// submit instead of calling `run`, which would bypass it.
+	bool next(FifoControl& fifo, RegisterPair& pair);
+
 	// Drains completed draw calls out of the processor.
 	std::vector<DrawCall> take_draws();
 

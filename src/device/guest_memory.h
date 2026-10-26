@@ -106,6 +106,31 @@ inline bool guest_write_be32(memory::MemorySpace& mem, u32 ea, u32 value)
 	return guest_write(mem, ea, 4, b);
 }
 
+inline bool guest_read_be64(const memory::MemorySpace& mem, u32 ea, u64& out)
+{
+	u8 b[8];
+	if (!guest_read(mem, ea, 8, b))
+	{
+		return false;
+	}
+	out = 0;
+	for (u8 byte : b)
+	{
+		out = (out << 8) | byte;
+	}
+	return true;
+}
+
+inline bool guest_write_be64(memory::MemorySpace& mem, u32 ea, u64 value)
+{
+	u8 b[8];
+	for (u32 i = 0; i < 8; ++i)
+	{
+		b[i] = static_cast<u8>((value >> (56 - i * 8)) & 0xffu);
+	}
+	return guest_write(mem, ea, 8, b);
+}
+
 inline bool guest_read_u8(const memory::MemorySpace& mem, u32 ea, u8& out)
 {
 	return guest_read(mem, ea, 1, &out);

@@ -133,6 +133,7 @@ std::vector<std::uint8_t> build_elf(std::uint32_t entry, std::uint32_t vaddr,
 	std::uint8_t* ph = b.data() + 64;
 	const std::uint32_t filesz = static_cast<std::uint32_t>(words.size()) * 4;
 	be32(ph + 0, 1);     // PT_LOAD
+	be32(ph + 4, 5);     // R+X
 	be64(ph + 8, 120);   // p_offset: payload after the 64+56 headers
 	be64(ph + 16, vaddr);
 	be64(ph + 24, vaddr);

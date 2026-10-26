@@ -14,7 +14,9 @@
 #include "../spu/interpreter.h"
 #include "../spu/loader.h"
 
+#include <iomanip>
 #include <memory>
+#include <sstream>
 #include <string_view>
 
 namespace cellforge {
@@ -110,6 +112,16 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 		r.entry = load.entry;
 		r.loaded_segments = load.loaded_segments;
 		r.loaded_bytes = load.loaded_bytes;
+		r.imports = load.imports.size();
+
+		// A PS3 loader patches each `.sceStub.text` entry with the resolved
+		// function descriptor. CellForge has no PRX resolver, so it intercepts
+		// the stub address instead and reports an import the registry does not
+		// define rather than letting the unpatched stub branch to garbage.
+		for (const ppu::PpuImport& import : load.imports)
+		{
+			devs.far_jumps().add_import_stub(import.stub, import.library, import.fnid);
+		}
 
 		// PPU images are booted under the LV2 kernel service layer: SC is
 		// dispatched (sys_process_exit terminates the process cleanly with its
@@ -118,12 +130,23 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 		const kernel::KernelRunResult run = kern.run(state, max_steps);
 		r.halted = run.halted || run.exited || run.unhandled_syscall;
 		r.illegal = run.illegal;
+		r.illegal_pc = run.illegal_pc;
 		r.step_limit = run.step_limit;
 		r.steps = run.steps;
 		r.exited = run.exited;
 		r.exit_code = run.exit_code;
 		r.syscall_unhandled = run.unhandled_syscall;
 		r.cpu_signal = run.syscall_id;
+		if (run.illegal)
+		{
+			if (const ppu::FarJump* jump = devs.far_jumps().find(run.illegal_pc))
+			{
+				std::ostringstream name;
+				name << jump->module_name << ":0x" << std::hex << std::setw(8)
+				     << std::setfill('0') << jump->fnid;
+				r.unresolved_import = name.str();
+			}
+		}
 		r.ok = true;
 		return r;
 	}

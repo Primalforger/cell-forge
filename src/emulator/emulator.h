@@ -24,6 +24,7 @@ struct BootResult
 	// Execution outcome (only meaningful when a CPU ran).
 	bool halted = false;  // halted normally (SC / STOP / syscall / trap)
 	bool illegal = false; // hit an unknown instruction or faulted
+	std::uint32_t illegal_pc = 0; // fetch address when `illegal`
 	bool step_limit = false; // step budget exhausted
 	std::uint64_t steps = 0;
 
@@ -37,6 +38,7 @@ struct BootResult
 	std::uint64_t entry = 0;
 	std::uint64_t loaded_segments = 0;
 	std::uint64_t loaded_bytes = 0;
+	std::uint64_t imports = 0; // import stubs declared by PT_PS3_PRX_PARAM
 
 	// CPU-specific termination detail (PPU: r11 syscall id; SPU: stop signal).
 	std::uint64_t cpu_signal = 0;
@@ -45,6 +47,10 @@ struct BootResult
 	// emulator with no devices from one whose registry was never built.
 	// See src/emulator/devices.h.
 	std::uint64_t device_modules = 0;
+
+	// When execution stopped at a registered import stub whose module/fnid the
+	// device registry does not implement, this is "<module>:0x<fnid>".
+	std::string unresolved_import;
 
 	std::string error;
 };

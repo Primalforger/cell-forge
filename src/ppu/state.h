@@ -9,6 +9,10 @@ namespace cellforge::memory {
 class MemorySpace;
 }
 
+namespace cellforge::kernel {
+class PpuKernel;
+}
+
 namespace cellforge::ppu {
 
 // Intercept table for guest addresses that stand for a host module export.
@@ -84,6 +88,13 @@ struct PpuState
 	// parameter: an export whose behaviour depends on the clock must stay
 	// testable.
 	std::uint64_t now_ms = 0;
+
+	// The LV2 service layer running this thread, if any. Borrowed, like
+	// `far_jumps`, and refreshed before each scheduler quantum. It lets a
+	// module export reached through a far jump consult kernel-owned state
+	// (process TLS, the virtual clock, the current thread id) without the
+	// registry holding a pointer to a kernel that may outlive it or not exist.
+	kernel::PpuKernel* kernel = nullptr;
 
 	// ---- Condition Register helpers ----------------------------------------
 

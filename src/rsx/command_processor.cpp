@@ -97,17 +97,29 @@ bool CommandProcessor::submit(const RegisterPair& pair)
 	}
 }
 
+bool CommandProcessor::next(FifoControl& fifo, RegisterPair& pair)
+{
+	for (;;)
+	{
+		fifo.read(pair);
+		if (pair.reg == kFifoNop)
+		{
+			// A zero-length packet is a legal no-op rather than the end of the
+			// stream. The reference puller returns from one iteration and its
+			// outer loop reads again, so a batch has to skip it too; stopping
+			// here would silently strand every packet behind the NOP.
+			continue;
+		}
+		return !(pair.reg & ~0xfffcu);
+	}
+}
+
 u32 CommandProcessor::run(FifoControl& fifo)
 {
 	const u32 before = static_cast<u32>(draws_.size());
-	for (;;)
+	RegisterPair pair;
+	while (next(fifo, pair))
 	{
-		RegisterPair pair;
-		fifo.read(pair);
-		if (pair.reg & ~0xfffcu)
-		{
-			break; // control word
-		}
 		submit(pair);
 	}
 	return static_cast<u32>(draws_.size()) - before;

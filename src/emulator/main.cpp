@@ -31,13 +31,19 @@ void print_result(const cellforge::BootResult& r) {
     fmt::print("entry        : 0x{:016x}\n", r.entry);
     fmt::print("segments     : {}\n", r.loaded_segments);
     fmt::print("loaded bytes : {}\n", r.loaded_bytes);
+    if (r.imports != 0) {
+        fmt::print("imports      : {}\n", r.imports);
+    }
     fmt::print("steps        : {}\n", r.steps);
     if (r.exited) {
         fmt::print("result       : exited with code {}\n", r.exit_code);
+    } else if (r.illegal) {
+        fmt::print("result       : illegal instruction at 0x{:08x}\n", r.illegal_pc);
+        if (!r.unresolved_import.empty()) {
+            fmt::print("import       : unresolved {}\n", r.unresolved_import);
+        }
     } else if (r.halted) {
         fmt::print("result       : halted (syscall/signal {})\n", r.cpu_signal);
-    } else if (r.illegal) {
-        fmt::print("result       : illegal instruction\n");
     } else if (r.step_limit) {
         fmt::print("result       : step limit reached\n");
     }

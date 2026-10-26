@@ -201,7 +201,16 @@ std::vector<ResolvedDraw> DrawPipeline::take_draws()
 
 std::vector<ResolvedDraw> DrawPipeline::run(FifoControl& fifo)
 {
-	processor_.run(fifo);
+	// Route every pair through this pipeline's submit rather than
+	// CommandProcessor::run. The processor owns only draw bracketing; the
+	// vertex data registers live here, so calling the processor's own run would
+	// decode the draw commands while silently leaving the vertex state at its
+	// defaults.
+	RegisterPair pair;
+	while (processor_.next(fifo, pair))
+	{
+		submit(pair);
+	}
 	return take_draws();
 }
 

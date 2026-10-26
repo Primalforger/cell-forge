@@ -40,6 +40,12 @@ struct FarJump
     // carries an id for exports and "must not be changed" (`:1099`).
     std::uint32_t fnid = 0;
     std::string module_name;
+
+    // `.sceStub.text` entries are called with `bl`, so their return address is
+    // in LR and the four bytes after the stub are not the continuation. Export
+    // stubs synthesized by the reference instead resume at `entry + 4`; this
+    // flag selects the former for a loaded image's import stubs.
+    bool return_via_lr = false;
 };
 
 // Why `FarJumpTable::call` did what it did.
@@ -94,6 +100,12 @@ public:
     // address overwrites it, which is what `add_value` does to its map.
     void add_export(std::uint32_t entry, std::string_view module_name, std::uint32_t fnid);
 
+    // Registers an import stub from a loaded PPU image. Semantically the same
+    // `(module, fnid)` lookup as `add_export`, but a dispatched call returns to
+    // LR instead of falling through to `entry + 4`, because the stub was
+    // reached with a link branch and its body was never executed.
+    void add_import_stub(std::uint32_t entry, std::string_view module_name, std::uint32_t fnid);
+
     // `ppu_remove_hle_instructions` (`:1174`) drops every far jump in the
     // half-open range `[entry, entry + size)`.
     void remove(std::uint32_t entry, std::size_t size);
@@ -118,11 +130,12 @@ public:
     //  - the handler's return value lands in r3, as `bind_result::put_result`
     //    does with `gpr[3] = ppu_gpr_cast(result)` (`PPUFunction.h:122`), which
     //    zero-extends a 32-bit result;
-    //  - execution resumes at the instruction *after* the stub, `entry + 4`.
-    //    The reference reaches that the long way round -- `ppu_far_jump` moves
-    //    `cia` to the host entry and `BIND_FUNC` does `cia += 4` -- but the net
-    //    position is the same, and a caller stepping the interpreter must not
-    //    advance a second time;
+    //  - execution resumes at the instruction *after* the stub, `entry + 4`,
+    //    except for an import stub registered by `add_import_stub`, which
+    //    resumes at LR. The reference reaches the export case the long way
+    //    round -- `ppu_far_jump` moves `cia` to the host entry and `BIND_FUNC`
+    //    does `cia += 4` -- but the net position is the same, and a caller
+    //    stepping the interpreter must not advance a second time;
     //  - **LR and R2 are left alone.** The reference does write both, then puts
     //    them back: it saves `lr` and `gpr[2]` into a per-thread stack and sets
     //    them to a return trampoline and `opd.rtoc` respectively (`:915-926`),
@@ -141,6 +154,9 @@ public:
     ExportCallResult call_at(std::uint32_t entry, PpuState& state, std::uint64_t now_ms) const;
 
 private:
+    void add_entry(std::uint32_t entry, std::string_view module_name, std::uint32_t fnid,
+                   bool return_via_lr);
+
     const device::DeviceRegistry& registry_;
     std::unordered_map<std::uint32_t, FarJump> jumps_;
 };
