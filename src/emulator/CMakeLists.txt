@@ -5,7 +5,7 @@ add_library(cellforge_core
 
 target_include_directories(cellforge_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(cellforge_core PUBLIC spdlog::spdlog fmt::fmt)
-target_link_libraries(cellforge_core PRIVATE cellforge_memory cellforge_ppu cellforge_spu cellforge_kernel cellforge_device cellforge_pad)
+target_link_libraries(cellforge_core PRIVATE cellforge_loader cellforge_memory cellforge_ppu cellforge_spu cellforge_kernel cellforge_device cellforge_pad)
 target_compile_features(cellforge_core PUBLIC cxx_std_20)
 
 target_compile_definitions(cellforge_core PUBLIC

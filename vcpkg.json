@@ -6,6 +6,7 @@
     "fmt",
     "gtest",
     "spdlog",
-    "sdl3"
+    "sdl3",
+    "zlib"
   ]
 }

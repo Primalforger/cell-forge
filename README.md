@@ -12,7 +12,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 1408 tests)
+- Unit testing (GoogleTest, 1432 tests)
 - Basic CLI executable
 
 Implemented so far:
@@ -212,6 +212,16 @@ something the unit tests had left implicit:
   pointer at `block + 0x7030`) and installs it in `r13`. Exports return
   `u64` because `sys_time_get_system_time` is microseconds, not an error code;
   the `u32&` overloads keep the older handlers unchanged.
+- **ISO9660 + SELF boot.** `src/loader` now resolves a path through ISO9660
+  directory records (case-insensitive, `;1` and `\` accepted), then parses the
+  SELF container, selects the APP key by `se_flags`, decrypts metadata with
+  AES-256-CBC, decrypts metadata headers and segment payloads with AES-128-CTR,
+  inflates zlib segments, and reconstructs the embedded ELF. `boot_image` accepts
+  an ISO, a SELF, or a plain ELF and reports `was_iso` / `was_self` plus the SELF
+  revision and program type. AES has NIST block, CBC, and CTR vectors; ISO and
+  SELF paths have synthetic end-to-end tests including compressed and truncated
+  inputs. The APP key table is generated from RPCS3's `key_vault.cpp`; RPCS3 is
+  GPLv2 and that provenance applies to the table.
 
   The sample then stopped at `lwz r9, 0(r2)` with `r2 = 0`. The TOC was not
   being lost by the TLS handler: a PSL1GHT import stub begins with
@@ -224,11 +234,17 @@ something the unit tests had left implicit:
 
 The import code was mutated in three places -- disabling the `LR` resume, dropping
 the far-jump propagation, and gating off process-parameter parsing -- and every
-mutant failed at least one test. Debug and Release both pass all 1408 tests.
+mutant failed at least one test. Debug and Release both pass all 1432 tests.
 On `gs_gcm_basic_triangle.elf` the CLI now reports 36 imports and stops after
 86 steps at `0x2cee8` with `sysPrxForUser:0x2f85c0ef` (`sys_lwmutex_create`),
 the next import the registry does not implement; `homebrew.elf` still exits 42
 in five steps.
+
+The retail `BLUS31405` ISO now boots through the same path: the Debug CLI reports
+ISO9660, SELF revision `0x001c`, program type 4, 5 segments, 16,753,276 loaded
+bytes, and 431 imports, then stops after 90 steps at `0x00dc8c28` with
+`sysPrxForUser:0x2f85c0ef`. That is the same runtime blocker as the sample, now
+reached from the real game image without a host-side decrypt step.
 
 Audio is modelled through its port lifecycle and mixdown rules but has no host
 output backend; networking is not started (RPCS3 gives nothing to check it
@@ -1049,6 +1065,8 @@ silently rather than loudly.
 Run an image:
 
 ```powershell
+build/windows-vs/src/emulator/Release/cellforge.exe game.iso
+build/windows-vs/src/emulator/Release/cellforge.exe EBOOT.BIN
 build/windows-vs/src/emulator/Release/cellforge.exe game.elf
 ```
 
@@ -1086,22 +1104,22 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
 
 # Next Slice: the first real guest module surface
 
-- Status: twenty-four slices have landed. The last four pinned the RSX FIFO to
-  draw-pipeline seam, ELFv1 entry descriptors, import-stub boot, and the first
-  guest module surface. Suite is at 1408 tests, green in Debug and Release. A
-  PS3 sample now executes a resolved `sysPrxForUser` call and reaches
-  `sys_lwmutex_create`.
+- Status: twenty-five slices have landed. The last five pinned the RSX FIFO to
+  draw-pipeline seam, ELFv1 entry descriptors, import-stub boot, the first guest
+  module surface, and ISO9660/SELF boot. Suite is at 1432 tests, green in Debug
+  and Release. The retail game image now reaches the same
+  `sysPrxForUser:0x2f85c0ef` (`sys_lwmutex_create`) stop as the sample.
 - Goal: turn unresolved imports into a working narrow module surface. Use the
-  parsed `(library, fnid, stub)` list to walk the sample's imports in order, take
+  parsed `(library, fnid, stub)` list to walk the game's imports in order, take
   the names and semantics from RPCS3's module tables, and implement the first
   small set that can be tested without a renderer -- starting with
   `sysPrxForUser` scalar/initialisation calls and adding the next module only when
-  the sample actually reaches it. Do not implement a module from memory: an
+  the game actually reaches it. Do not implement a module from memory: an
   unknown FNID is safer than a handler that returns a plausible wrong value.
 - Scope: tests first, one module entry point at a time; guest memory writes are
   checked host-endianness and bounds. Keep the registry dispatch path unchanged
-  and do not special-case the sample image.
-- Verification: all tests pass; `gs_gcm_basic_triangle.elf` advances past its
-  current `sys_lwmutex_create` stop and reports the next unresolved import,
-  or runs to a governed halt. Record that new stop in the test and README rather
-  than claiming the title runs.
+  and do not special-case the game image.
+- Verification: all tests pass; `gs_gcm_basic_triangle.elf` and the retail ISO
+  advance past their current `sys_lwmutex_create` stop and report the next
+  unresolved import, or run to a governed halt. Record that new stop in the test
+  and README rather than claiming the title runs.

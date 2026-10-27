@@ -19,7 +19,9 @@ endif()
 
 find_package(spdlog REQUIRED CONFIG)
 find_package(fmt REQUIRED CONFIG)
+find_package(ZLIB REQUIRED)
 
+add_subdirectory(src/loader)
 add_subdirectory(src/emulator)
 add_subdirectory(src/memory)
 add_subdirectory(src/device)

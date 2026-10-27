@@ -2,30 +2,24 @@
 
 #include <fmt/format.h>
 
-#include <fstream>
-#include <iterator>
 #include <string_view>
-#include <vector>
 
 namespace {
 
 void print_banner() {
     fmt::print("CellForge {} - PS3 emulator (research build)\n", cellforge::version());
-    fmt::print("Usage: cellforge [--version] <file.elf>\n");
-}
-
-std::vector<std::uint8_t> read_file(const char* path) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) {
-        return {};
-    }
-    return {std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
+    fmt::print("Usage: cellforge [--version] <image.iso|EBOOT.BIN|file.elf>\n");
 }
 
 void print_result(const cellforge::BootResult& r) {
     if (!r.ok) {
         fmt::print("boot failed: {}\n", r.error);
         return;
+    }
+    fmt::print("source       : {}\n", r.was_iso ? "ISO9660" : r.was_self ? "SELF" : "ELF");
+    if (r.was_self) {
+        fmt::print("self         : revision 0x{:04x}, program type {}, version 0x{:016x}\n",
+                   r.self_revision, r.self_program_type, r.self_program_version);
     }
     fmt::print("machine      : {}\n", r.machine == 21 ? "PPU (PPC64)" : r.machine == 23 ? "SPU" : "unknown");
     fmt::print("entry        : 0x{:016x}\n", r.entry);
@@ -65,13 +59,7 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    const auto data = read_file(argv[1]);
-    if (data.empty()) {
-        fmt::print("cannot read {}\n", argv[1]);
-        return 1;
-    }
-
-    const cellforge::BootResult r = cellforge::boot_elf(data.data(), data.size());
+    const cellforge::BootResult r = cellforge::boot_image(argv[1]);
     print_result(r);
     return r.ok ? 0 : 1;
 }

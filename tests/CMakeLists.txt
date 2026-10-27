@@ -76,6 +76,9 @@ add_executable(cellforge_tests
     input/bridge_tests.cpp
     input/sdl_backend_tests.cpp
     audio/audio_tests.cpp
+    loader/aes_tests.cpp
+    loader/iso9660_tests.cpp
+    loader/self_tests.cpp
     device/fnid_tests.cpp
     device/device_registry_tests.cpp
     device/guest_memory_tests.cpp
@@ -88,6 +91,8 @@ target_compile_definitions(cellforge_tests PRIVATE
 
 target_link_libraries(cellforge_tests PRIVATE
     cellforge_core
+    cellforge_loader
+    ZLIB::ZLIB
     cellforge_memory
     cellforge_spu
     cellforge_ppu

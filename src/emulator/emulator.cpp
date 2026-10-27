@@ -7,6 +7,8 @@
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
 
+#include "../loader/iso9660.h"
+#include "../loader/self.h"
 #include "../memory/memory_space.h"
 #include "../kernel/kernel.h"
 #include "../ppu/interpreter.h"
@@ -14,10 +16,14 @@
 #include "../spu/interpreter.h"
 #include "../spu/loader.h"
 
+#include <fstream>
 #include <iomanip>
+#include <iterator>
 #include <memory>
 #include <sstream>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace cellforge {
 
@@ -69,6 +75,58 @@ BootResult probe_first(const std::uint8_t* elf, std::size_t size)
 	const std::uint16_t machine = static_cast<std::uint16_t>((static_cast<std::uint16_t>(elf[18]) << 8) | elf[19]);
 	r.machine = machine;
 	return r;
+}
+
+bool read_whole_file(const std::string& path, std::vector<std::uint8_t>& data, std::string& error)
+{
+	std::ifstream file(path, std::ios::binary);
+	if (!file)
+	{
+		error = "cannot open " + path;
+		return false;
+	}
+	file.seekg(0, std::ios::end);
+	const std::streamoff end = file.tellg();
+	if (end < 0)
+	{
+		error = "cannot determine size of " + path;
+		return false;
+	}
+	constexpr std::streamoff max_size = 512ll * 1024 * 1024;
+	if (end > max_size)
+	{
+		error = "input is too large to load as a single image: " + path;
+		return false;
+	}
+	file.seekg(0, std::ios::beg);
+	data.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+	if (!file && !file.eof())
+	{
+		error = "cannot read " + path;
+		return false;
+	}
+	return true;
+}
+
+BootResult boot_decrypted_self(const loader::SelfDecryptResult& decrypted,
+                               std::uint64_t max_steps, EmulatedDevices* devices)
+{
+	BootResult result;
+	result.was_self = true;
+	result.self_revision = decrypted.revision;
+	result.self_program_type = decrypted.program_type;
+	result.self_program_version = decrypted.program_version;
+	if (!decrypted.ok)
+	{
+		result.error = decrypted.error;
+		return result;
+	}
+	BootResult booted = boot_elf(decrypted.elf.data(), decrypted.elf.size(), max_steps, devices);
+	booted.was_self = true;
+	booted.self_revision = result.self_revision;
+	booted.self_program_type = result.self_program_type;
+	booted.self_program_version = result.self_program_version;
+	return booted;
 }
 
 } // namespace
@@ -181,6 +239,55 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 
 	r.error = "unsupported ELF (expected EM_PPC64/64-bit or EM_SPU/32-bit)";
 	return r;
+}
+
+BootResult boot_image(const std::string& path, std::uint64_t max_steps, EmulatedDevices* devices)
+{
+	loader::IsoImage iso;
+	std::string error;
+	if (iso.open(path, error))
+	{
+		std::vector<std::uint8_t> eboot;
+		BootResult result;
+		result.was_iso = true;
+		if (!iso.read_file("PS3_GAME/USRDIR/EBOOT.BIN", eboot, error))
+		{
+			result.error = "ISO: " + error;
+			return result;
+		}
+		if (!loader::is_self_image(eboot.data(), eboot.size()))
+		{
+			result.error = "ISO: PS3_GAME/USRDIR/EBOOT.BIN is not a SELF image";
+			return result;
+		}
+		const loader::SelfDecryptResult decrypted =
+			loader::decrypt_self(eboot.data(), eboot.size());
+		result = boot_decrypted_self(decrypted, max_steps, devices);
+		result.was_iso = true;
+		return result;
+	}
+
+	std::vector<std::uint8_t> data;
+	if (!read_whole_file(path, data, error))
+	{
+		BootResult result;
+		result.error = std::move(error);
+		return result;
+	}
+	if (data.empty())
+	{
+		BootResult result;
+		result.error = "input file is empty: " + path;
+		return result;
+	}
+	if (loader::is_self_image(data.data(), data.size()))
+	{
+		const loader::SelfDecryptResult decrypted =
+			loader::decrypt_self(data.data(), data.size());
+		return boot_decrypted_self(decrypted, max_steps, devices);
+	}
+
+	return boot_elf(data.data(), data.size(), max_steps, devices);
 }
 
 } // namespace cellforge

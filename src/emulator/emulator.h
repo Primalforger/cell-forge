@@ -39,6 +39,11 @@ struct BootResult
 	std::uint64_t loaded_segments = 0;
 	std::uint64_t loaded_bytes = 0;
 	std::uint64_t imports = 0; // import stubs declared by PT_PS3_PRX_PARAM
+	bool was_self = false;     // input was a decrypted SELF image
+	bool was_iso = false;      // input was an ISO containing PS3_GAME/USRDIR/EBOOT.BIN
+	std::uint16_t self_revision = 0;
+	std::uint32_t self_program_type = 0;
+	std::uint64_t self_program_version = 0;
 
 	// CPU-specific termination detail (PPU: r11 syscall id; SPU: stop signal).
 	std::uint64_t cpu_signal = 0;
@@ -70,5 +75,11 @@ struct BootResult
 // attached to it here.
 BootResult boot_elf(const std::uint8_t* elf, std::size_t size,
                     std::uint64_t max_steps = 1ull << 22, EmulatedDevices* devices = nullptr);
+
+// Boot a file path. ISO9660 images are searched for PS3_GAME/USRDIR/EBOOT.BIN;
+// SELF images are decrypted to an ELF before loading. Plain ELF paths behave
+// like boot_elf. `was_self` / `was_iso` in the result report which path was used.
+BootResult boot_image(const std::string& path,
+                      std::uint64_t max_steps = 1ull << 22, EmulatedDevices* devices = nullptr);
 
 } // namespace cellforge
