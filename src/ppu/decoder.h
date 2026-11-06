@@ -99,6 +99,9 @@ enum class PpuOpcode : u16
 	FCMPU, FCMPO, FCTIW, FCTIWZ, FCTID, FCTIDZ, FCFID,
 	MFFS, MTFSB0, MTFSB1, MTFSF, MTFSFI, MCRFS,
 
+	// Vector
+	VXOR, LVX, STVX,
+
 	// System (primary 17)
 	SC,
 };

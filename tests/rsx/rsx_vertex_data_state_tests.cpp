@@ -1,3 +1,4 @@
+#include <bit>
 #include <gtest/gtest.h>
 
 #include "vertex_data_state.h"
@@ -99,7 +100,7 @@ TEST(VertexState, BaseIndexWriteReportsIndexBaseChanged)
 TEST(VertexState, ArrayOffsetWriteReportsVertexArraysChanged)
 {
 	VertexDataState s;
-	EXPECT_EQ(s.write_register(kRegVertexDataArrayOffset + 3, 0x8000abcdu),
+	EXPECT_EQ(s.write_register(kRegVertexDataArrayOffset + 3 * 4, 0x8000abcdu),
 	          vertex_arrays_changed);
 	EXPECT_EQ(s.arrays[3].offset, 0x8000abcdu);
 	// The top bit is the memory location, not address data.
@@ -110,11 +111,11 @@ TEST(VertexState, ArrayOffsetWriteReportsVertexArraysChanged)
 TEST(VertexState, AllSixteenArrayOffsetsAreAddressable)
 {
 	VertexDataState s;
-	const u32 last = kRegVertexDataArrayOffset + kVertexAttributeCount - 1;
+	const u32 last = kRegVertexDataArrayOffset + (kVertexAttributeCount - 1) * 4;
 	EXPECT_EQ(s.write_register(last, 0x100), vertex_arrays_changed);
 	EXPECT_EQ(s.arrays[15].offset, 0x100u);
 	// One past the last attribute is not ours.
-	EXPECT_EQ(s.write_register(last + 1, 0x100), 0u);
+	EXPECT_EQ(s.write_register(last + 4, 0x100), 0u);
 }
 
 TEST(VertexState, IndexArrayAddressMasksToTwentyNineBits)
@@ -457,7 +458,7 @@ TEST(VertexState, BlocksAndIndexBufferResolveTogether)
 TEST(VertexState, ArrayFormatWriteDecodesTheAttribute)
 {
 	VertexDataState s;
-	EXPECT_EQ(s.write_register(kRegVertexDataArrayFormat + 3, pack_format(VertexBaseType::float32, 4, 32, 0)), 0u);
+	EXPECT_EQ(s.write_register(kRegVertexDataArrayFormat + 3 * 4, pack_format(VertexBaseType::float32, 4, 32, 0)), 0u);
 	ASSERT_EQ(s.arrays[3].format.type, VertexBaseType::float32);
 	EXPECT_EQ(s.arrays[3].format.size, 4);
 	EXPECT_EQ(s.arrays[3].format.stride, 32);
@@ -475,9 +476,49 @@ TEST(VertexState, ArrayFormatWriteIsNotFlagged)
 TEST(VertexState, ArrayFormatOutOfRangeAttributeIsIgnored)
 {
 	VertexDataState s;
-	s.write_register(kRegVertexDataArrayFormat + kVertexAttributeCount, pack_format(VertexBaseType::float32, 4, 16, 0));
+	s.write_register(kRegVertexDataArrayFormat + kVertexAttributeCount * 4, pack_format(VertexBaseType::float32, 4, 16, 0));
 	// Nothing outside the 16 attributes was touched.
 	EXPECT_FALSE(s.arrays[0].format.enabled());
+}
+
+// ---- SET_VERTEX_DATA* ------------------------------------------------------
+
+TEST(VertexState, FourFloatRegistersPopulateTheConstantAttribute)
+{
+	VertexDataState s;
+	const u32 base = kRegVertexData4F + 3 * 4 * 4;
+	EXPECT_EQ(s.write_register(base + 0, std::bit_cast<u32>(0.2f)), 0u);
+	EXPECT_EQ(s.write_register(base + 4, std::bit_cast<u32>(0.4f)), 0u);
+	EXPECT_EQ(s.write_register(base + 8, std::bit_cast<u32>(0.6f)), 0u);
+	EXPECT_EQ(s.write_register(base + 12, std::bit_cast<u32>(0.8f)), 0u);
+
+	ASSERT_TRUE(s.register_attributes[3].present);
+	const auto floats = s.register_attributes[3].as_floats();
+	ASSERT_TRUE(floats.has_value());
+	EXPECT_FLOAT_EQ((*floats)[0], 0.2f);
+	EXPECT_FLOAT_EQ((*floats)[1], 0.4f);
+	EXPECT_FLOAT_EQ((*floats)[2], 0.6f);
+	EXPECT_FLOAT_EQ((*floats)[3], 0.8f);
+	// A constant attribute is not a modifier barrier.
+	EXPECT_FALSE(s.arrays[3].format.enabled());
+}
+
+TEST(VertexState, FourUbRegisterPopulatesTheConstantAttribute)
+{
+	VertexDataState s;
+	EXPECT_EQ(s.write_register(kRegVertexData4Ub + 3 * 4, 0x04030201u), 0u);
+	ASSERT_TRUE(s.register_attributes[3].present);
+	const auto floats = s.register_attributes[3].as_floats();
+	ASSERT_TRUE(floats.has_value());
+	EXPECT_FLOAT_EQ((*floats)[0], 1.0f / 255.0f);
+	EXPECT_FLOAT_EQ((*floats)[3], 4.0f / 255.0f);
+}
+
+TEST(VertexState, ThreeFloatPaddingWriteDoesNotCreateAnAttribute)
+{
+	VertexDataState s;
+	s.write_register(kRegVertexData3F + 3 * 4, 0xdeadbeefu);
+	EXPECT_FALSE(s.register_attributes[0].present);
 }
 
 TEST(VertexState, PackedFormatRoundTrips)

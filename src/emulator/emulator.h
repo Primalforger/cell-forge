@@ -27,6 +27,7 @@ struct BootResult
 	std::uint32_t illegal_pc = 0; // fetch address when `illegal`
 	bool step_limit = false; // step budget exhausted
 	std::uint64_t steps = 0;
+	std::uint32_t final_pc = 0; // PPU NIA of the active thread when the run stopped
 
 	// Process lifetime (PPU images under the kernel).
 	bool exited = false;          // process terminated via sys_process_exit
@@ -39,6 +40,11 @@ struct BootResult
 	std::uint64_t loaded_segments = 0;
 	std::uint64_t loaded_bytes = 0;
 	std::uint64_t imports = 0; // import stubs declared by PT_PS3_PRX_PARAM
+	std::uint64_t rsx_draw_calls = 0; // draw calls decoded from guest GCM submissions
+	std::uint64_t rsx_vertex_bytes = 0;
+	std::uint64_t rsx_index_values = 0;
+	std::string rsx_first_shader_capture_json;
+	std::string rsx_first_cpu_frame_ppm;
 	bool was_self = false;     // input was a decrypted SELF image
 	bool was_iso = false;      // input was an ISO containing PS3_GAME/USRDIR/EBOOT.BIN
 	std::uint16_t self_revision = 0;

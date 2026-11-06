@@ -7,6 +7,7 @@
 
 #include "interleaved_layout.h"
 #include "rsx_address.h"
+#include "vertex_data_registers.h"
 
 namespace cellforge::rsx {
 
@@ -68,7 +69,8 @@ inline constexpr u32 kRegVertexAttribInputMask = 0x1ff0u;
 inline bool is_modifier_register(u32 reg)
 {
 	return reg == kRegVertexDataBaseOffset || reg == kRegVertexDataBaseIndex ||
-	       (reg >= kRegVertexDataArrayOffset && reg < kRegVertexDataArrayOffset + kVertexAttributeCount);
+	       (reg >= kRegVertexDataArrayOffset &&
+	        reg < kRegVertexDataArrayOffset + kVertexAttributeCount * 4u);
 }
 
 inline constexpr u32 kIndexArrayOffsetMask = 0x1FFFFFFFu; // 29 bits
@@ -119,6 +121,10 @@ struct VertexDataState
 	// register write, so both routes are modelled.
 	u32 input_mask = 0;
 	std::array<VertexArrayInput, kVertexAttributeCount> arrays{};
+	// SET_VERTEX_DATA* constant attribute values. These are separate from the
+	// array path: the reference chooses them when the shader reads the
+	// attribute but no ARRAY_FORMAT stream supplies it.
+	std::array<RegisterVertexAttribute, kVertexAttributeCount> register_attributes{};
 
 	// Applies a register write and returns the change flags it implies.
 	// Returns 0 for registers this state does not own.

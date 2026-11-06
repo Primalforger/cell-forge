@@ -456,7 +456,7 @@ TEST(DrawPipelineTest, ArrayOffsetModifierTargetsItsOwnAttribute)
 	h.pipeline->submit(w(kRegSetBeginEnd, 5));
 	h.pipeline->submit(w(kRegDrawArrays, draw_arrays_word(0, 4)));
 	// Attribute 5, not attribute 0.
-	h.pipeline->submit(w(kRegVertexDataArrayOffset + 5, 0x9999));
+	h.pipeline->submit(w(kRegVertexDataArrayOffset + 5 * 4, 0x9999));
 	h.pipeline->submit(w(kRegSetBeginEnd, 0));
 
 	const auto draws = h.flush();

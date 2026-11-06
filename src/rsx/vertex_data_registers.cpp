@@ -1,8 +1,26 @@
 #include "vertex_data_registers.h"
 
+#include <bit>
+#include <cstdint>
+
+#include "interleaved_layout.h"
+
 namespace cellforge::rsx {
 
 namespace {
+
+u32 bswap32(u32 value)
+{
+	return ((value & 0x000000ffu) << 24) |
+	       ((value & 0x0000ff00u) << 8) |
+	       ((value & 0x00ff0000u) >> 8) |
+	       ((value & 0xff000000u) >> 24);
+}
+
+std::int32_t sext16(u32 value)
+{
+	return static_cast<std::int32_t>(static_cast<std::int16_t>(value & 0xffffu));
+}
 
 // nv4097.h `set_vertex_data_impl` converts the little-endian register value to
 // big-endian layout by byte-reversing within each element's own width, and
@@ -157,6 +175,84 @@ std::optional<DecodedVertexData> decode_vertex_data_register(VertexDataMethod me
 	out.components[0] = (stored >> 16) & 0xffffu;
 	out.components[1] = stored & 0xffffu;
 	out.components_delivered = 2;
+	return out;
+}
+
+std::optional<VertexDataRegisterRange> vertex_data_register_range(u32 reg)
+{
+	static constexpr VertexDataRegisterRange ranges[] = {
+		{ VertexDataMethod::data4ub, kRegVertexData4Ub, kVertexAttributeCount },
+		{ VertexDataMethod::data1f, kRegVertexData1F, kVertexAttributeCount },
+		{ VertexDataMethod::data2f, kRegVertexData2F, kVertexAttributeCount * 2u },
+		{ VertexDataMethod::data3f, kRegVertexData3F, kVertexAttributeCount * 4u },
+		{ VertexDataMethod::data4f, kRegVertexData4F, kVertexAttributeCount * 4u },
+		{ VertexDataMethod::data2s, kRegVertexData2S, kVertexAttributeCount },
+		{ VertexDataMethod::data4s, kRegVertexData4S, kVertexAttributeCount * 2u },
+		{ VertexDataMethod::scaled4s, kRegVertexDataScaled4S, kVertexAttributeCount * 2u },
+	};
+	for (const VertexDataRegisterRange& range : ranges)
+	{
+		if (reg >= range.base_register && reg < range.base_register + range.register_count * 4u)
+		{
+			return range;
+		}
+	}
+	return std::nullopt;
+}
+
+void RegisterVertexAttribute::apply(const DecodedVertexData& decoded)
+{
+	if (decoded.is_padding || decoded.components_delivered == 0)
+	{
+		return;
+	}
+
+	const u32 first = decoded.vertex_subreg * decoded.info.components_per_arg;
+	for (u32 i = 0; i < decoded.components_delivered; ++i)
+	{
+		if (first + i < components.size())
+		{
+			components[first + i] = decoded.components[i];
+		}
+	}
+	present = true;
+	method = decoded.method;
+	info = decoded.info;
+}
+
+std::optional<std::array<float, 4>> RegisterVertexAttribute::as_floats() const
+{
+	if (!present)
+	{
+		return std::nullopt;
+	}
+
+	std::array<float, 4> out{ 0.0f, 0.0f, 0.0f, 1.0f };
+	for (u32 i = 0; i < info.component_count && i < out.size(); ++i)
+	{
+		const u32 raw = components[i];
+		switch (info.type)
+		{
+		case VertexBaseType::float32:
+			out[i] = std::bit_cast<float>(bswap32(raw));
+			break;
+		case VertexBaseType::unorm8:
+			out[i] = static_cast<float>(raw & 0xffu) / 255.0f;
+			break;
+		case VertexBaseType::uint8:
+			out[i] = static_cast<float>(raw & 0xffu);
+			break;
+		case VertexBaseType::sint16:
+			out[i] = static_cast<float>(sext16(raw));
+			break;
+		case VertexBaseType::snorm16:
+			out[i] = (static_cast<float>(sext16(raw)) + 0.5f) / 32767.5f;
+			break;
+		default:
+			out[i] = 0.0f;
+			break;
+		}
+	}
 	return out;
 }
 

@@ -12,7 +12,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 1432 tests)
+- Unit testing (GoogleTest, 1471 tests)
 - Basic CLI executable
 
 Implemented so far:
@@ -24,11 +24,12 @@ Implemented so far:
   that starts, stops, and publishes `SPU_Status`/`SPU_NPC`
 - **Memory** â€” 256 MiB main RAM, heap allocator, memory containers, shared
   memory mapper
-- **Kernel** â€” 223 syscalls across threads, processes, synchronization,
+- **Kernel** â€” 224 syscalls across threads, processes, synchronization,
   events, timers, filesystem, PRX, and `sys_game`; a deterministic
   cooperative thread scheduler; and the first `sysPrxForUser` entry points
   (`sys_initialize_tls`, `sys_time_get_system_time`,
-  `sys_ppu_thread_get_id`) registered as a guest-visible module
+  `sys_ppu_thread_get_id`, `sys_lwmutex_create`, `sys_process_exit`)
+  registered as a guest-visible module
 - **RSX** â€” NV40 command FIFO and decoder, a 64 KiB register file with
   dirty-range snapshots, the draw-call state machine that turns
   `BEGIN`/`END`-bracketed register writes into coalesced draw calls, the
@@ -38,8 +39,14 @@ Implemented so far:
   together, and the draw pipeline that resolves a `DrawCall` to real
   addresses. The command processor now drains a FIFO packet sequence through
   that pipeline, so a guest stream reaches resolved array and indexed draws
-  without a test harness driving the register file by hand. No renderer is
-  attached yet.
+  without a test harness driving the register file by hand. Guest GCM callback
+  and flip submissions now copy commands from emulated memory into this FIFO
+  processor; the basic-triangle sample produces draw calls at runtime and now
+  reaches a deterministic CPU-reference frame from its captured vertex and
+  fragment state. A bounded CPU shader interpreter and triangle-list reference
+  rasterizer are connected to guest draw output, and an optional Vulkan backend
+  renders the same captured triangle offscreen for comparison; host
+  presentation is still absent.
 
   One behaviour here was wrong until it was checked against
   `push_draw_parameter_change`, and it is the kind of thing that is easy to get
@@ -212,6 +219,14 @@ something the unit tests had left implicit:
   pointer at `block + 0x7030`) and installs it in `r13`. Exports return
   `u64` because `sys_time_get_system_time` is microseconds, not an error code;
   the `u32&` overloads keep the older handlers unchanged.
+- **Lwmutex creation, the PPU exception-handler stub, and process exit.** The
+  `sysPrxForUser` surface now includes `sys_lwmutex_create`, which validates the
+  recursive/protocol attributes, fills the `sys_lwmutex` control block in the
+  reference order (`owner = 0xFFFFFFFF`, zero waiter/recursive count, attribute
+  `recursive | protocol`, `sleep_queue = id`) and registers the kernel object.
+  Syscall 988 (`sys_dbg_ppu_exception_handler`) is a `CELL_OK` stub. The
+  `sys_process_exit` export stages the Lv2 exit syscall and lets the scheduler
+  observe it, so a guest exit is a governed halt rather than a missing import.
 - **ISO9660 + SELF boot.** `src/loader` now resolves a path through ISO9660
   directory records (case-insensitive, `;1` and `\` accepted), then parses the
   SELF container, selects the APP key by `se_flags`, decrypts metadata with
@@ -234,17 +249,17 @@ something the unit tests had left implicit:
 
 The import code was mutated in three places -- disabling the `LR` resume, dropping
 the far-jump propagation, and gating off process-parameter parsing -- and every
-mutant failed at least one test. Debug and Release both pass all 1432 tests.
-On `gs_gcm_basic_triangle.elf` the CLI now reports 36 imports and stops after
-86 steps at `0x2cee8` with `sysPrxForUser:0x2f85c0ef` (`sys_lwmutex_create`),
-the next import the registry does not implement; `homebrew.elf` still exits 42
-in five steps.
+mutant failed at least one test. Debug and Release both pass all 1439 tests.
 
-The retail `BLUS31405` ISO now boots through the same path: the Debug CLI reports
-ISO9660, SELF revision `0x001c`, program type 4, 5 segments, 16,753,276 loaded
-bytes, and 431 imports, then stops after 90 steps at `0x00dc8c28` with
-`sysPrxForUser:0x2f85c0ef`. That is the same runtime blocker as the sample, now
-reached from the real game image without a host-side decrypt step.
+With `sys_lwmutex_create` and `sys_process_exit` in place, the sample no longer
+stops on an unresolved import. `gs_gcm_basic_triangle.elf` reports 36 imports
+and runs 886 steps, then exits with code 1 through the guest's own
+`sys_process_exit`; the retail `BLUS31405` ISO reports ISO9660, SELF revision
+`0x001c`, program type 4, 5 segments, 16,753,276 loaded bytes, and 431 imports,
+then exits with code 1 after 887 steps. Both are governed halts, not new
+unresolved imports: the sample's two `sys_process_exit` call sites both load
+`r3 = 1`, so the status is the guest's choice. `homebrew.elf` still exits 42 in
+five steps.
 
 Audio is modelled through its port lifecycle and mixdown rules but has no host
 output backend; networking is not started (RPCS3 gives nothing to check it
@@ -1102,24 +1117,54 @@ Run the CLI:
 build/windows-vs/src/emulator/Release/cellforge.exe --version
 ```
 
-# Next Slice: the first real guest module surface
+# Next Slice: RSX-12 - render-target and pipeline state
 
-- Status: twenty-five slices have landed. The last five pinned the RSX FIFO to
-  draw-pipeline seam, ELFv1 entry descriptors, import-stub boot, the first guest
-  module surface, and ISO9660/SELF boot. Suite is at 1432 tests, green in Debug
-  and Release. The retail game image now reaches the same
-  `sysPrxForUser:0x2f85c0ef` (`sys_lwmutex_create`) stop as the sample.
-- Goal: turn unresolved imports into a working narrow module surface. Use the
-  parsed `(library, fnid, stub)` list to walk the game's imports in order, take
-  the names and semantics from RPCS3's module tables, and implement the first
-  small set that can be tested without a renderer -- starting with
-  `sysPrxForUser` scalar/initialisation calls and adding the next module only when
-  the game actually reaches it. Do not implement a module from memory: an
-  unknown FNID is safer than a handler that returns a plausible wrong value.
-- Scope: tests first, one module entry point at a time; guest memory writes are
-  checked host-endianness and bounds. Keep the registry dispatch path unchanged
-  and do not special-case the game image.
-- Verification: all tests pass; `gs_gcm_basic_triangle.elf` and the retail ISO
-  advance past their current `sys_lwmutex_create` stop and report the next
-  unresolved import, or run to a governed halt. Record that new stop in the test
-  and README rather than claiming the title runs.
+- Status: RSX-03 captured the first draw, RSX-04 decoded its five vertex
+  instructions, and RSX-05 decoded the fragment program as `MOV R0.xyzw`.
+  Shader control `0x02000440` selects 32-bit exports, with no depth export;
+  there are no texture or control-flow instructions. The bounded capture is
+  [gs_gcm_basic_triangle_first_draw.json](captures/rsx/gs_gcm_basic_triangle_first_draw.json).
+  RSX-06 reconciled the constants: 16 uploaded words populate vector
+  registers 256-259 referenced by the vertex program. Input mask `0x9` maps to
+  `position` and `diffuse_color`; output mask `0x25` maps to `diffuse_color`,
+  `back_diffuse_color`, and `point_size`. The fragment program reads
+  interpolated `COL0`.
+- RSX-08 added a bounded CPU interpreter for the captured vertex `MOV`/`DP4`
+  and fragment `MOV` programs. It preserves write masks, reports unsupported
+  operations, and requires explicit shader-register inputs. The fragment
+  `MOV` reads `COL0`; an earlier reading of the decoded word as TEMP50 was a
+  byte-order mistake. Eight focused decoder/interpreter cases pass.
+- RSX-09 added a bounded triangle-list CPU rasterizer with homogeneous clipping,
+  top-left pixel coverage, perspective-correct color interpolation, optional
+  scissor, and logical RGBA8 output. Five focused rasterizer cases pass. The
+  sample's captured first draw is a 3-vertex triangle array targeting 1280x720
+  `A8R8G8B8`, with viewport scale `(640, -360, 0.5, 0)` and offset
+  `(640, 360, 0.5, 0)`; scissor registers were not explicitly written.
+- RSX-10 is complete. The sample now produces a deterministic CPU-reference
+  frame from observed guest state. Attribute 0 is float32x3 at `0xc0a8c400`;
+  attribute 3 is interleaved `unorm8`x4 at `0xc0a8c40c`, both with stride 16.
+  Array offset/format registers are indexed by attribute
+  (`(register - base) / 4`); that indexing bug had hidden attribute 3.
+  `SET_VERTEX_DATA*` register attributes are decoded for draws that use them.
+- The vertex program writes position and diffuse color; fragment `COL0` maps to
+  vertex output 1. The first draw covers 10,296 pixels in 1280x720 and renders
+  a red/green/blue gradient triangle. The capture reports `status=complete`,
+  `first_vertex_inputs.status=complete`, and
+  `cpu_frame.status=cpu_reference_frame`.
+- GCM tracing found 42,179 flips, 396 callbacks, and 42,575 consumes. Later
+  command buffers only swap the display target and reload the same transform
+  program; they do not change the captured vertex block or shader state.
+- RSX-11 is complete. `CELLFORGE_ENABLE_VULKAN` (default ON) adds optional
+  Vulkan headers/loader dependencies, enumerates physical devices, prefers a
+  discrete GPU or the device named/indexed by `CELLFORGE_VULKAN_DEVICE`, and
+  renders the captured triangle through an offscreen `R8G8B8A8_UNORM` pass.
+  Readback matches the CPU reference within a maximum channel delta of 2 and at
+  most 0.01% differing pixels. Configurations without Vulkan build against stubs
+  and skip the Vulkan tests.
+- The output is still an internal logical RGBA8 reference buffer, not
+  guest-packed render-target memory; host presentation remains out of scope.
+- RSX-12 is next: render target, depth/stencil, viewport, scissor, blend, and
+  clear state driven from guest traces. See
+  [SLICE_CHECKLIST.md](SLICE_CHECKLIST.md) for the active slice.
+- Capture command: `cellforge.exe --capture-rsx <output.json>
+  <path-to-gs_gcm_basic_triangle.elf>`.

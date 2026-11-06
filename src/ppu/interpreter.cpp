@@ -2871,6 +2871,33 @@ bool op_DCBZ(PpuState& s, const PpuInstruction& op)
 	return true;
 }
 
+bool op_VXOR(PpuState& s, const PpuInstruction& op)
+{
+	s.vr[op.rd][0] = s.vr[op.ra][0] ^ s.vr[op.rb][0];
+	s.vr[op.rd][1] = s.vr[op.ra][1] ^ s.vr[op.rb][1];
+	return true;
+}
+
+bool op_LVX(PpuState& s, const PpuInstruction& op)
+{
+	const u32 ea = static_cast<u32>((op.ra ? s.gpr[op.ra] : 0) + s.gpr[op.rb]) & ~0xfu;
+	u64 hi = 0;
+	u64 lo = 0;
+	if (!ld_be<u64>(s, ea, hi) || !ld_be<u64>(s, ea + 8, lo))
+	{
+		return false;
+	}
+	s.vr[op.rd][0] = hi;
+	s.vr[op.rd][1] = lo;
+	return true;
+}
+
+bool op_STVX(PpuState& s, const PpuInstruction& op)
+{
+	const u32 ea = static_cast<u32>((op.ra ? s.gpr[op.ra] : 0) + s.gpr[op.rb]) & ~0xfu;
+	return st_be<u64>(s, ea, s.vr[op.rs][0]) && st_be<u64>(s, ea + 8, s.vr[op.rs][1]);
+}
+
 bool invalid(PpuState& s, const PpuInstruction&)
 {
 	s.illegal = true;
@@ -2939,6 +2966,7 @@ bool dispatch(PpuState& s, const PpuInstruction& op)
 		CASE2(STFIWX, op_STFIWX);
 		CASE2(DCBZ, op_DCBZ); CASE2(DCBI, op_DC); CASE2(DCBF, op_DC); CASE2(DCBST, op_DC);
 		CASE2(DCBT, op_DC); CASE2(DCBTST, op_DC); CASE2(ICBI, op_DC);
+		CASE(VXOR); CASE(LVX); CASE(STVX);
 		CASE2(EIEIO, op_SYNC); CASE2(SYNC, op_SYNC); CASE2(SYNC_L, op_SYNC); CASE2(ISYNC_XL, op_SYNC); CASE2(ISYNC, op_SYNC);
 		CASE2(MFVSCR, op_NOOP); CASE2(MTVSCR, op_NOOP);
 		CASE(FADD); CASE(FADDS); CASE(FSUB); CASE(FSUBS);

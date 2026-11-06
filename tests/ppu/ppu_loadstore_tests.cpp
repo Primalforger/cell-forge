@@ -491,3 +491,39 @@ TEST(PpuLoadStore, FaultOnOutOfRange)
 	r = run_inst(s, d_form(0x20, 3, 4, 16)); // still within (0x0FFFFFF0+16 = 0x10000000) -> fault
 	EXPECT_TRUE(r.illegal);
 }
+
+TEST(PpuLoadStore, VectorLoadStore)
+{
+	MemorySpace mem;
+	PpuState s{mem};
+
+	u8* m = s.mem.ptr(0x200);
+	for (u32 i = 0; i < 16; i++)
+	{
+		m[i] = static_cast<u8>(i + 1);
+	}
+
+	s.gpr[4] = 0x203;
+	auto r = run_inst(s, 0x7c0020ce);
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.vr[0][0], 0x0102030405060708ull);
+	EXPECT_EQ(s.vr[0][1], 0x090a0b0c0d0e0f10ull);
+
+	s.vr[0] = {0x1122334455667788ull, 0x99aabbccddeeff00ull};
+	s.gpr[5] = 0x241;
+	r = run_inst(s, 0x7c0029ce);
+	EXPECT_TRUE(executed_ok(r));
+	const u8 expected[16] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+	                         0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00};
+	for (u32 i = 0; i < 16; i++)
+	{
+		EXPECT_EQ(s.mem.cptr(0x240)[i], expected[i]);
+	}
+
+	s.vr[2] = {0x0123456789abcdefull, 0xfedcba9876543210ull};
+	s.vr[3] = {0x1111111111111111ull, 0x2222222222222222ull};
+	r = run_inst(s, 0x10221cc4);
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.vr[1][0], 0x1032547698badcfeull);
+	EXPECT_EQ(s.vr[1][1], 0xdcfe98ba54761032ull);
+}

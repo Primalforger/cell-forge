@@ -70,6 +70,9 @@ add_executable(cellforge_tests
     rsx/rsx_index_span_tests.cpp
     rsx/rsx_guest_memory_bridge_tests.cpp
     rsx/rsx_pipeline_integration_tests.cpp
+    rsx/rsx_shader_decoder_tests.cpp
+    rsx/rsx_cpu_rasterizer_tests.cpp
+    rsx/rsx_vulkan_backend_tests.cpp
     pad/pad_tests.cpp
     pad/pad_device_tests.cpp
     input/convert_tests.cpp

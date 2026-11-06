@@ -5,7 +5,7 @@ namespace cellforge::rsx {
 std::optional<DecodedVertexStream> read_vertex_attribute_stream(const AddressContext& ctx, u32 block_ea, u32 vertex_count,
                                                                 const VertexAttribute& layout)
 {
-	if (vertex_count == 0 || layout.stride == 0)
+	if (vertex_count == 0 || layout.stride == 0 || !ctx.read_bytes)
 	{
 		return std::nullopt;
 	}

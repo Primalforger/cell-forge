@@ -57,6 +57,12 @@ struct RegisterPair
 {
 	u32 reg = 0;
 	u32 value = 0;
+	// FIFO upload context. Directly constructed register writes leave this
+	// unset; decoded entries retain the packet shape needed by shader uploads.
+	u32 packet_start_reg = 0;
+	u32 packet_index = 0;
+	u32 packet_count = 0;
+	bool packet_increment = true;
 
 	void set(u32 r, u32 v)
 	{
@@ -173,6 +179,10 @@ private:
 	u32 command_ = 0;    // command word being decoded
 	u32 command_reg_ = 0;// register the next argument belongs to
 	u32 command_inc_ = 4;// register stride (0 for a non-increment packet)
+	u32 packet_start_reg_ = 0;
+	u32 packet_count_ = 0;
+	u32 packet_index_ = 0;
+	bool packet_increment_ = true;
 	u32 remaining_ = 0;  // argument words still owed
 	u32 memwatch_addr_ = 0; // spin sentinel: the address being watched
 	u32 memwatch_cmp_ = 0;  // spin sentinel: the value being waited on

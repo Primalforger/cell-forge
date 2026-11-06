@@ -1,10 +1,12 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <vector>
 
 #include "command_processor.h"
+#include "shader_capture.h"
 #include "transform_rate.h"
 #include "vertex_data_state.h"
 
@@ -120,6 +122,7 @@ public:
 
 	const VertexDataState& vertex_state() const { return vertex_state_; }
 	const CommandProcessor& processor() const { return processor_; }
+	const ShaderCapture& shader_capture() const { return shader_capture_; }
 
 	// Change flags accumulated since the last take.
 	u32 pending_change_flags() const { return pending_flags_; }
@@ -140,10 +143,19 @@ private:
 	// `execute_pipeline_dependencies` calls `REGS(ctx)->decode`), so the next
 	// draw inherits it. `resolve` passes null because it is a query;
 	// `take_draws` passes the pipeline's own state.
-	ResolvedDraw resolve_internal(const DrawCall& draw, VertexDataState* post_state) const;
+	ResolvedDraw resolve_internal(const DrawCall& draw, VertexDataState* post_state,
+	                              bool capture_first_vertex_inputs = false,
+	                              bool scan_visible_candidates = false) const;
 
 	AddressContext ctx_;
 	CommandProcessor processor_;
+	mutable ShaderCapture shader_capture_;
+	std::unique_ptr<ShaderCapture> epoch_capture_;
+	u64 resolved_draw_index_ = 0;
+	u32 shader_epoch_snapshots_ = 0;
+	bool visible_draw_scan_enabled_ = true;
+	u64 visible_candidate_tests_ = 0;
+	u32 accounted_epoch_candidate_attempts_ = 0;
 	VertexDataState vertex_state_;
 	std::array<bool, kVertexAttributeCount> register_value_present_{};
 	u32 pending_flags_ = 0;

@@ -15,6 +15,9 @@ EmulatedDevices::EmulatedDevices() : far_jumps_(registry_)
 	// live PpuKernel through CallContext, so they can be registered here
 	// before any kernel exists and remain valid across boots.
 	kernel::register_sysprxforuser_exports(registry_);
+	kernel::register_sys_fs_exports(registry_);
+	kernel::register_cell_gcm_sys_exports(registry_);
+	kernel::register_cell_sysutil_exports(registry_);
 }
 
 void EmulatedDevices::attach_to(ppu::PpuState& state)

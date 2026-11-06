@@ -96,6 +96,8 @@ struct PpuState
 	// registry holding a pointer to a kernel that may outlive it or not exist.
 	kernel::PpuKernel* kernel = nullptr;
 
+	std::array<std::array<u64, 2>, 32> vr{};
+
 	// ---- Condition Register helpers ----------------------------------------
 
 	bool cr_bit(u32 i) const
@@ -228,6 +230,10 @@ struct PpuState
 		illegal = false;
 		trap = false;
 		illegal_pc = 0;
+		for (auto& reg : vr)
+		{
+			reg = {};
+		}
 	}
 };
 

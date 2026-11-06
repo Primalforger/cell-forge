@@ -1,6 +1,11 @@
 #include "kernel.h"
 
+#include "../rsx/draw_consumer.h"
+#include "../rsx/guest_memory_bridge.h"
+
+#include "../device/fnid.h"
 #include "../memory/memory_space.h"
+#include "../ppu/far_jump.h"
 #include "../ppu/interpreter.h"
 #include "../spu/interpreter.h"
 #include "../ppu/loader.h"
@@ -531,6 +536,7 @@ const SyscallEntry kSyscallTable[] = {
 	{822, "sys_fs_get_block_size", 4, true, "queries block size by path"},
 	{831, "sys_fs_truncate", 2, true, "truncates or extends a file by path"},
 	{832, "sys_fs_ftruncate", 2, true, "truncates or extends a file by descriptor"},
+	{988, "sys_dbg_ppu_exception_handler", 1, true, "debug PPU exception handler (stub: CELL_OK)"},
 };
 
 static_assert(std::size(kSyscallTable) > 0, "empty syscall table");
@@ -586,6 +592,7 @@ PpuKernel::PpuKernel()
 	reset_mmapper();
 	reset_fs();
 	reset_prx();
+	reset_gcm();
 }
 
 PpuKernel::~PpuKernel()
@@ -676,6 +683,13 @@ void PpuKernel::reset_run_state()
 	reset_memory();
 	reset_mmapper();
 	reset_prx();
+	reset_gcm();
+	video_out_resolution_id_ = kCellVideoOutResolution720;
+	video_out_aspect_ = kCellVideoOutAspect16x9;
+	video_out_format_ = 0;
+	video_out_pitch_ = 1280u * 4u;
+	std::fill(std::begin(sysutil_callbacks_), std::end(sysutil_callbacks_), 0u);
+	std::fill(std::begin(sysutil_userdata_), std::end(sysutil_userdata_), 0u);
 	next_sync_id_ = 1;
 	process_sdk_version_ = 0;
 	processes_.clear();
@@ -779,6 +793,7 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysTraceAllocateBuffer:    return {true, handle_trace_stub(state)};
 	case kSysTraceFreeBuffer:        return {true, handle_trace_stub(state)};
 	case kSysTraceCreate2:           return {true, handle_trace_stub(state)};
+	case kSysDbgPpuExceptionHandler: return {true, handle_dbg_stub(state)};
 	case kSysPpuThreadRename:          return {true, handle_ppu_thread_rename(state)};
 	case kSysPpuThreadRecoverPageFault:return {true, handle_ppu_thread_recover_page_fault(state)};
 	case kSysPpuThreadGetPageFaultContext: return {true, handle_ppu_thread_get_page_fault_context(state)};
@@ -4372,6 +4387,13 @@ DispatchResult PpuKernel::handle_trace_stub(ppu::PpuState& s)
 	// returning CELL_ENOSYS (the same "feature not implemented" rpcs3's
 	// `uns_func` yields). The current thread, if any, is left untouched.
 	s.gpr[3] = kCellEnosys;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_dbg_stub(ppu::PpuState& s)
+{
+	// Debug exception handler syscall (988/0x3DC): stubbed for retail compatibility.
+	s.gpr[3] = kCellOk;
 	return DispatchResult::Continue;
 }
 
@@ -8551,6 +8573,10 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 
 	// Reflect the primary thread's final context back into the caller's state.
 	copy_state(state, threads_[0].ctx);
+	if (current_ < threads_.size())
+	{
+		total.final_pc = threads_[current_].ctx.nia;
+	}
 	return total;
 }
 
@@ -9244,6 +9270,702 @@ u32 PpuKernel::initialize_process_tls(ppu::PpuState& s, u32 seg_ea, u32 seg_size
 	tls_mem_size_ = mem_size;
 
 	s.gpr[13] = static_cast<u64>(block) + tp_offset;
+	return kCellOk;
+}
+
+u32 PpuKernel::cell_fs_open_prx(ppu::PpuState& s, u32 path_ea, s32 flags,
+                                u32 fd_ea, u32 arg_ea, u64 size)
+{
+	// cellFsOpen(path, flags, fd*, arg, size) derives the mode that sys_fs_open
+	// takes as its fourth argument, then shifts arg/size to r7/r8.
+	const u32 mode = (flags & kFsOCreat) != 0
+	                     ? static_cast<u32>(kFsSIrusr | kFsSIwusr)
+	                     : 0;
+	s.gpr[3] = path_ea;
+	s.gpr[4] = static_cast<u32>(flags);
+	s.gpr[5] = fd_ea;
+	s.gpr[6] = mode;
+	s.gpr[7] = arg_ea;
+	s.gpr[8] = size;
+	(void)handle_fs_open(s);
+	return static_cast<u32>(s.gpr[3]);
+}
+
+u32 PpuKernel::cell_fs_read_prx(ppu::PpuState& s, u32 fd, u32 buf_ea, u64 nbytes,
+                                u32 nread_ea)
+{
+	s.gpr[3] = fd;
+	s.gpr[4] = buf_ea;
+	s.gpr[5] = nbytes;
+	s.gpr[6] = nread_ea;
+	(void)handle_fs_read(s);
+	return static_cast<u32>(s.gpr[3]);
+}
+
+u32 PpuKernel::cell_fs_write_prx(ppu::PpuState& s, u32 fd, u32 buf_ea, u64 nbytes,
+                                 u32 nwrite_ea)
+{
+	s.gpr[3] = fd;
+	s.gpr[4] = buf_ea;
+	s.gpr[5] = nbytes;
+	s.gpr[6] = nwrite_ea;
+	(void)handle_fs_write(s);
+	return static_cast<u32>(s.gpr[3]);
+}
+
+u32 PpuKernel::cell_fs_close_prx(ppu::PpuState& s, u32 fd)
+{
+	s.gpr[3] = fd;
+	(void)handle_fs_close(s);
+	return static_cast<u32>(s.gpr[3]);
+}
+
+u32 PpuKernel::cell_fs_lseek_prx(ppu::PpuState& s, u32 fd, s64 offset, u32 whence,
+                                 u32 pos_ea)
+{
+	s.gpr[3] = fd;
+	s.gpr[4] = static_cast<u64>(offset);
+	s.gpr[5] = whence;
+	s.gpr[6] = pos_ea;
+	(void)handle_fs_lseek(s);
+	return static_cast<u32>(s.gpr[3]);
+}
+
+u32 PpuKernel::cell_fs_fstat_prx(ppu::PpuState& s, u32 fd, u32 stat_ea)
+{
+	s.gpr[3] = fd;
+	s.gpr[4] = stat_ea;
+	(void)handle_fs_fstat(s);
+	return static_cast<u32>(s.gpr[3]);
+}
+
+u32 PpuKernel::process_atexitspawn_prx(u64 func)
+{
+	// RPCS3 stores the first function in g_ppu_atexitspawn and ignores later
+	// registrations; the export itself returns void.
+	if (process_atexitspawn_ == 0)
+	{
+		process_atexitspawn_ = func;
+	}
+	return kCellOk;
+}
+
+u32 PpuKernel::process_at_exitspawn_prx(u64 func)
+{
+	if (process_at_exitspawn_ == 0)
+	{
+		process_at_exitspawn_ = func;
+	}
+	return kCellOk;
+}
+
+void PpuKernel::reset_gcm()
+{
+	gcm_context_ea_ = 0;
+	gcm_control_ea_ = 0;
+	gcm_callback_stub_ea_ = 0;
+	gcm_callback_desc_ea_ = 0;
+	gcm_io_addr_ = 0;
+	gcm_io_size_ = 0;
+	gcm_cmd_begin_ = 0;
+	gcm_cmd_end_ = 0;
+	gcm_cmd_current_ = 0;
+	gcm_fifo_.reset();
+	gcm_iomap_.unmap_all();
+	gcm_pipeline_.reset();
+	gcm_draw_calls_ = 0;
+	gcm_vertex_bytes_ = 0;
+	gcm_index_values_ = 0;
+	gcm_flip_status_ = 0;
+	gcm_flip_mode_ = 0;
+	std::fill(std::begin(gcm_display_offset_), std::end(gcm_display_offset_), 0u);
+	std::fill(std::begin(gcm_display_pitch_), std::end(gcm_display_pitch_), 0u);
+	std::fill(std::begin(gcm_display_width_), std::end(gcm_display_width_), 0u);
+	std::fill(std::begin(gcm_display_height_), std::end(gcm_display_height_), 0u);
+}
+
+u32 PpuKernel::cell_gcm_init_body(ppu::PpuState& s, u32 context_ea, u32 cmd_size,
+                                  u32 io_size, u32 io_addr)
+{
+	// _cellGcmInitBody(context**, cmdSize, ioSize, ioAddress): create the
+	// guest-visible context/control blocks and point the caller's global at the
+	// context. RPCS3 maps `ioAddress` to IO offset 0; the same arithmetic is
+	// used by cellGcmAddressToOffset below.
+	if (context_ea == 0 || !s.mem.valid(context_ea, 4))
+	{
+		return kCellEfault;
+	}
+	if (gcm_context_ea_ == 0)
+	{
+		gcm_context_ea_ = alloc_mem(0x100, 0x100);
+	}
+	if (gcm_control_ea_ == 0)
+	{
+		gcm_control_ea_ = alloc_mem(0x100, 0x100);
+	}
+	if (gcm_callback_stub_ea_ == 0)
+	{
+		gcm_callback_stub_ea_ = alloc_mem(0x20, 0x10);
+	}
+	if (gcm_context_ea_ == 0 || gcm_control_ea_ == 0 ||
+	    gcm_callback_stub_ea_ == 0)
+	{
+		return kCellEnomem;
+	}
+
+	// The guest's libgcm calls CellGcmContextData.callback when the command
+	// buffer fills. RPCS3 exposes its HLE cellGcmCallback as a PPU function
+	// descriptor; reproduce that shape here. The callback descriptor points at
+	// a trampoline whose second word is `blr`, so a far-jump dispatch runs the
+	// HLE body and then returns through the guest's LR (the bctrl site).
+	const u32 stub = gcm_callback_stub_ea_;
+	gcm_callback_desc_ea_ = stub + 8;
+	write_be_u32(s, stub + 0, 0);
+	write_be_u32(s, stub + 4, 0x4e800020u); // blr
+	write_be_u32(s, stub + 8, stub);
+	write_be_u32(s, stub + 12, 0);
+	if (s.far_jumps != nullptr)
+	{
+		s.far_jumps->add_export(stub, "cellGcmSys",
+		                        device::generate_fnid("cellGcmCallback"));
+	}
+
+	const u32 size = cmd_size != 0 ? cmd_size : kGcmDefaultCommandSize;
+	const u32 reserve = size > kGcmCommandBufferReserve * 2
+	                        ? kGcmCommandBufferReserve
+	                        : 0;
+	gcm_io_addr_ = io_addr;
+	gcm_io_size_ = io_size;
+	gcm_iomap_.unmap_all();
+	const u32 io_pages = static_cast<u32>(
+	    (static_cast<u64>(io_size) + rsx::kIomapPageSize - 1) >> rsx::kIomapPageShift);
+	gcm_iomap_.map_pages(0, io_addr, io_pages);
+	auto address_context = rsx::make_memory_address_context(
+	    s.mem, kGcmLocalSize, static_cast<u32>(memory::MemorySpace::kRamSize),
+	    &gcm_iomap_);
+	address_context.host_range_valid = [&mem = s.mem](u32 ea, u32 size) {
+		return mem.valid(ea, size);
+	};
+	gcm_pipeline_ = std::make_unique<rsx::DrawPipeline>(address_context);
+	gcm_cmd_begin_ = io_addr + reserve;
+	gcm_cmd_end_ = io_addr + size - 4;
+	gcm_cmd_current_ = gcm_cmd_begin_;
+
+	write_be_u32(s, gcm_context_ea_ + 0, gcm_cmd_begin_);
+	write_be_u32(s, gcm_context_ea_ + 4, gcm_cmd_end_);
+	write_be_u32(s, gcm_context_ea_ + 8, gcm_cmd_current_);
+	write_be_u32(s, gcm_context_ea_ + 12, gcm_callback_desc_ea_);
+	write_be_u32(s, context_ea, gcm_context_ea_);
+
+	// CellGcmControl: put/get/ref are big-endian words. The sample waits for
+	// get == 0x1000 immediately after init.
+	write_be_u32(s, gcm_control_ea_ + 0, kGcmCommandBufferReserve);
+	write_be_u32(s, gcm_control_ea_ + 4, kGcmCommandBufferReserve);
+	write_be_u32(s, gcm_control_ea_ + 8, 0);
+
+	gcm_flip_status_ = 0;
+	return kCellOk;
+}
+
+u32 PpuKernel::cell_gcm_callback(ppu::PpuState& s, u32 context_ea, u32 /*count*/)
+{
+	// cellGcmCallback(context, count): the command buffer is full. Flush the
+	// current position through the RSX command processor, then restart at the
+	// reserved beginning of the IO buffer. There is no renderer attached yet.
+	if (context_ea == 0 || !s.mem.valid(context_ea, 16) ||
+	    gcm_control_ea_ == 0 || !s.mem.valid(gcm_control_ea_, 12))
+	{
+		return kCellEfault;
+	}
+	const u32 current = read_be_u32(s, context_ea + 8);
+	if (!consume_gcm_commands(s, current))
+	{
+		return kCellEfault;
+	}
+
+	write_be_u32(s, context_ea + 0, gcm_cmd_begin_);
+	write_be_u32(s, context_ea + 4, gcm_cmd_end_);
+	write_be_u32(s, context_ea + 8, gcm_cmd_begin_);
+	gcm_cmd_current_ = gcm_cmd_begin_;
+
+	const u32 new_offset = gcm_cmd_begin_ - gcm_io_addr_;
+	write_be_u32(s, gcm_control_ea_ + 0, new_offset);
+	write_be_u32(s, gcm_control_ea_ + 4, new_offset);
+	return kCellOk;
+}
+
+bool PpuKernel::consume_gcm_commands(ppu::PpuState& s, u32 current_ea)
+{
+	if (gcm_io_size_ == 0)
+	{
+		return true;
+	}
+	if (current_ea < gcm_cmd_current_ || current_ea < gcm_io_addr_ ||
+	    static_cast<u64>(current_ea) >
+	        static_cast<u64>(gcm_io_addr_) + gcm_io_size_)
+	{
+		return false;
+	}
+	const u32 size = current_ea - gcm_cmd_current_;
+	if ((size & 3u) != 0 || !s.mem.valid(gcm_cmd_current_, size))
+	{
+		return false;
+	}
+	if (size == 0)
+	{
+		return true;
+	}
+
+	const u32 begin_offset = gcm_cmd_current_ - gcm_io_addr_;
+	const u32 end_offset = current_ea - gcm_io_addr_;
+	const u32 window_mask = rsx::kDmaWindowSize - 1;
+	const u8* source = s.mem.cptr(gcm_cmd_current_);
+	if (source == nullptr)
+	{
+		return false;
+	}
+	gcm_fifo_.set_get(begin_offset & window_mask);
+	for (u32 i = 0; i < size; ++i)
+	{
+		gcm_fifo_.window_ptr((begin_offset + i) & window_mask)[0] = source[i];
+	}
+	gcm_fifo_.set_put(end_offset & window_mask);
+	if (gcm_pipeline_ == nullptr)
+	{
+		return false;
+	}
+	auto address_context = rsx::make_memory_address_context(
+	    s.mem, kGcmLocalSize, static_cast<u32>(memory::MemorySpace::kRamSize),
+	    &gcm_iomap_);
+	address_context.host_range_valid = [&mem = s.mem](u32 ea, u32 bytes) {
+		return mem.valid(ea, bytes);
+	};
+	const std::vector<rsx::ResolvedDraw> draws = gcm_pipeline_->run(gcm_fifo_);
+	const rsx::IndexArrayType index_type = gcm_pipeline_->vertex_state().index_type;
+	for (const rsx::ResolvedDraw& draw : draws)
+	{
+		++gcm_draw_calls_;
+		for (const rsx::ResolvedRange& range : draw.ranges)
+		{
+			for (const rsx::ResolvedBlock& block : range.blocks)
+			{
+				if (block.size != 0 && s.mem.valid(block.ea, block.size) &&
+				    s.mem.cptr(block.ea) != nullptr)
+				{
+					gcm_vertex_bytes_ += block.size;
+				}
+			}
+			gcm_index_values_ += rsx::read_range_indices(address_context, range,
+			                                               index_type).size();
+		}
+	}
+	gcm_cmd_current_ = current_ea;
+	return true;
+}
+
+u32 PpuKernel::cell_gcm_address_to_offset(ppu::PpuState& s, u32 address,
+                                          u32 offset_ea)
+{
+	if (offset_ea == 0 || !s.mem.valid(offset_ea, 4))
+	{
+		return kCellEfault;
+	}
+
+	u32 offset = 0;
+	if (address - kGcmLocalAddress < kGcmLocalSize)
+	{
+		offset = address - kGcmLocalAddress;
+	}
+	else if (address - gcm_io_addr_ < gcm_io_size_)
+	{
+		offset = address - gcm_io_addr_;
+	}
+	else
+	{
+		return kCellGcmErrorFailure;
+	}
+
+	write_be_u32(s, offset_ea, offset);
+	return kCellOk;
+}
+
+u32 PpuKernel::cell_gcm_get_configuration(ppu::PpuState& s, u32 config_ea)
+{
+	if (config_ea == 0 || !s.mem.valid(config_ea, 24))
+	{
+		return kCellEfault;
+	}
+	write_be_u32(s, config_ea + 0, kGcmLocalAddress);
+	write_be_u32(s, config_ea + 4, gcm_io_addr_);
+	write_be_u32(s, config_ea + 8, kGcmLocalSize);
+	write_be_u32(s, config_ea + 12, gcm_io_size_);
+	write_be_u32(s, config_ea + 16, 650000000);
+	write_be_u32(s, config_ea + 20, 500000000);
+	return kCellOk;
+}
+
+u32 PpuKernel::cell_gcm_get_control_register() const
+{
+	return gcm_control_ea_;
+}
+
+u32 PpuKernel::cell_gcm_get_default_command_word_size() const
+{
+	return kGcmDefaultCommandSize;
+}
+
+u32 PpuKernel::cell_gcm_get_default_segment_word_size() const
+{
+	return kGcmDefaultSegmentSize;
+}
+
+u32 PpuKernel::cell_gcm_set_default_fifo_size(u32 /*buffer_size*/,
+                                              u32 /*segment_size*/)
+{
+	return kCellOk;
+}
+
+u32 PpuKernel::cell_gcm_set_display_buffer(u32 id, u32 offset, u32 pitch,
+                                           u32 width, u32 height)
+{
+	if (id > 7)
+	{
+		return kCellGcmErrorFailure;
+	}
+	gcm_display_offset_[id] = offset;
+	gcm_display_pitch_[id] = pitch;
+	gcm_display_width_[id] = width;
+	gcm_display_height_[id] = height;
+	return kCellOk;
+}
+
+u32 PpuKernel::cell_gcm_get_flip_status() const
+{
+	return gcm_flip_status_;
+}
+
+u32 PpuKernel::cell_gcm_reset_flip_status()
+{
+	gcm_flip_status_ = 1; // CELL_GCM_DISPLAY_FLIP_STATUS_WAITING
+	return kCellOk;
+}
+
+u32 PpuKernel::cell_gcm_set_flip_mode(u32 mode)
+{
+	gcm_flip_mode_ = mode;
+	return kCellOk;
+}
+
+u32 PpuKernel::cell_gcm_set_flip_command(ppu::PpuState& s, u32 ctx_ea, u32 id)
+{
+	if (id > 7)
+	{
+		return kCellGcmErrorFailure;
+	}
+	if (gcm_io_size_ != 0 &&
+	    (ctx_ea == 0 || !s.mem.valid(ctx_ea, 16) ||
+	     !consume_gcm_commands(s, read_be_u32(s, ctx_ea + 8))))
+	{
+		return kCellEfault;
+	}
+	gcm_flip_status_ = 0; // completed immediately; no RSX consumer yet
+	return kCellOk;
+}
+
+u32 PpuKernel::cell_gcm_set_flip_command_with_wait_label(
+    ppu::PpuState& s, u32 ctx_ea, u32 id, u32 /*label_index*/, u32 /*label_value*/)
+{
+	if (id > 7)
+	{
+		return kCellGcmErrorFailure;
+	}
+	if (gcm_io_size_ != 0 &&
+	    (ctx_ea == 0 || !s.mem.valid(ctx_ea, 16) ||
+	     !consume_gcm_commands(s, read_be_u32(s, ctx_ea + 8))))
+	{
+		return kCellEfault;
+	}
+	gcm_flip_status_ = 0;
+	return kCellOk;
+}
+
+u32 PpuKernel::cell_gcm_func15(u32 /*ctx_ea*/)
+{
+	return kCellOk;
+}
+
+namespace {
+
+bool video_out_resolution_info(u32 id, u32& width, u32& height)
+{
+	switch (id)
+	{
+	case kCellVideoOutResolution1080:       width = 1920; height = 1080; return true;
+	case kCellVideoOutResolution720:        width = 1280; height = 720;  return true;
+	case kCellVideoOutResolution480:        width = 720;  height = 480;  return true;
+	case kCellVideoOutResolution576:        width = 720;  height = 576;  return true;
+	case kCellVideoOutResolution1600x1080:  width = 1600; height = 1080; return true;
+	case kCellVideoOutResolution1440x1080:  width = 1440; height = 1080; return true;
+	case kCellVideoOutResolution1280x1080:  width = 1280; height = 1080; return true;
+	case kCellVideoOutResolution960x1080:   width = 960;  height = 1080; return true;
+	case 0x64:                              width = 1360; height = 768;  return true;
+	case 0x81:                              width = 1280; height = 1470; return true;
+	case 0x82:                              width = 1920; height = 1080; return true;
+	case 0x83:                              width = 1920; height = 2205; return true;
+	case 0x88:                              width = 1024; height = 1470; return true;
+	case 0x89:                              width = 960;  height = 1470; return true;
+	case 0x8a:                              width = 800;  height = 1470; return true;
+	case 0x8b:                              width = 640;  height = 1470; return true;
+	case 0x91:                              width = 1280; height = 1470; return true;
+	case 0x92:                              width = 1920; height = 1080; return true;
+	case 0x98:                              width = 1024; height = 1470; return true;
+	case 0x99:                              width = 960;  height = 1470; return true;
+	case 0x9a:                              width = 800;  height = 1470; return true;
+	case 0x9b:                              width = 640;  height = 1470; return true;
+	case 0xa1:                              width = 1920; height = 1080; return true;
+	default:                                return false;
+	}
+}
+
+} // namespace
+
+u32 PpuKernel::cell_video_out_get_state(ppu::PpuState& s, u32 video_out,
+                                        u32 device_index, u32 state_ea)
+{
+	if (state_ea == 0 || !s.mem.valid(state_ea, 16))
+	{
+		return kCellEfault;
+	}
+	if (video_out == 1) // CELL_VIDEO_OUT_SECONDARY
+	{
+		write_be_u32(s, state_ea + 0, kCellVideoOutOutputStateDisabled << 24);
+		write_be_u32(s, state_ea + 4, 0);
+		write_be_u32(s, state_ea + 8, 0);
+		write_be_u32(s, state_ea + 12, 0);
+		return kCellOk;
+	}
+	if (video_out != 0) // CELL_VIDEO_OUT_PRIMARY
+	{
+		return kCellVideoOutErrorUnsupportedVideoOut;
+	}
+	if (device_index != 0)
+	{
+		return kCellVideoOutErrorDeviceNotFound;
+	}
+
+	write_be_u32(s, state_ea + 0,
+	             (kCellVideoOutOutputStateEnabled << 24) |
+	                 (kCellVideoOutColorSpaceRgb << 16));
+	write_be_u32(s, state_ea + 4, 0);
+	write_be_u32(s, state_ea + 8,
+	             (video_out_resolution_id_ << 24) |
+	                 (kCellVideoOutScanModeProgressive << 16) |
+	                 video_out_aspect_);
+	write_be_u32(s, state_ea + 12, kCellVideoOutRefreshRate5994Hz);
+	return kCellOk;
+}
+
+u32 PpuKernel::cell_video_out_get_resolution(ppu::PpuState& s, u32 resolution_id,
+                                             u32 resolution_ea)
+{
+	if (resolution_ea == 0 || !s.mem.valid(resolution_ea, 4))
+	{
+		return kCellEfault;
+	}
+	u32 width = 0;
+	u32 height = 0;
+	if (!video_out_resolution_info(resolution_id, width, height))
+	{
+		return kCellVideoOutErrorIllegalParameter;
+	}
+	write_be_u32(s, resolution_ea, (width << 16) | height);
+	return kCellOk;
+}
+
+u32 PpuKernel::cell_video_out_configure(ppu::PpuState& s, u32 /*video_out*/,
+                                        u32 config_ea, u32 /*option_ea*/,
+                                        u32 /*wait_for_event*/)
+{
+	if (config_ea == 0 || !s.mem.valid(config_ea, 16))
+	{
+		return kCellEfault;
+	}
+
+	const u32 pitch = read_be_u32(s, config_ea + 12);
+	if (pitch == 0)
+	{
+		return kCellVideoOutErrorParameterOutOfRange;
+	}
+
+	const u32 head = read_be_u32(s, config_ea);
+	const u32 resolution_id = (head >> 24) & 0xffu;
+	const u32 format = (head >> 16) & 0xffu;
+	u32 aspect = (head >> 8) & 0xffu;
+
+	if (resolution_id == 0x92 || resolution_id == 0xa1)
+	{
+		return kCellVideoOutErrorIllegalConfiguration;
+	}
+
+	u32 width = 0;
+	u32 height = 0;
+	if (!video_out_resolution_info(resolution_id, width, height) ||
+	    resolution_id >= 0x81)
+	{
+		return kCellVideoOutErrorUnsupportedDisplayMode;
+	}
+
+	if (aspect != kCellVideoOutAspect4x3 && aspect != kCellVideoOutAspect16x9)
+	{
+		aspect = kCellVideoOutAspect16x9; // resolve AUTO/unknown to 16:9
+	}
+
+	video_out_resolution_id_ = resolution_id;
+	video_out_aspect_ = aspect;
+	video_out_format_ = format;
+	video_out_pitch_ = pitch;
+	return kCellOk;
+}
+
+u32 PpuKernel::cell_sysutil_register_callback(u32 slot, u32 func, u32 userdata)
+{
+	if (slot >= 4)
+	{
+		return kCellSysutilErrorValue;
+	}
+	sysutil_callbacks_[slot] = func;
+	sysutil_userdata_[slot] = userdata;
+	return kCellOk;
+}
+
+u32 PpuKernel::video_out_resolution_id() const
+{
+	return video_out_resolution_id_;
+}
+
+u32 PpuKernel::video_out_aspect() const
+{
+	return video_out_aspect_;
+}
+
+u32 PpuKernel::video_out_pitch() const
+{
+	return video_out_pitch_;
+}
+
+u32 PpuKernel::sysutil_callback(u32 slot) const
+{
+	return slot < 4 ? sysutil_callbacks_[slot] : 0;
+}
+
+u32 PpuKernel::sysutil_callback_userdata(u32 slot) const
+{
+	return slot < 4 ? sysutil_userdata_[slot] : 0;
+}
+
+u32 PpuKernel::sys_lwmutex_create_prx(ppu::PpuState& s, u32 lwmutex_ea, u32 attr_ea)
+{
+	// sys_lwmutex_create(lwmutex, attr) in RPCS3
+	// (Emu/Cell/Modules/sys_lwmutex_.cpp): validate recursive/protocol, call
+	// _sys_lwmutex_create with has_name = 0x80000001 (name honored), then fill
+	// the guest control block. The reference writes through `sleep_queue` and
+	// leaves `pad` untouched.
+	if (lwmutex_ea == 0 || attr_ea == 0 ||
+	    !s.mem.valid(lwmutex_ea, 0x14) || !s.mem.valid(attr_ea, 0x10))
+	{
+		return kCellEfault;
+	}
+	const u32 protocol = read_be_u32(s, attr_ea + 0);
+	const u32 recursive = read_be_u32(s, attr_ea + 4);
+	if (recursive != kSyncRecursive && recursive != kSyncNotRecursive)
+	{
+		return kCellEinval;
+	}
+	if (protocol != kSyncProtocolFifo && protocol != kSyncProtocolRetry &&
+	    protocol != kSyncProtocolPriority)
+	{
+		return kCellEinval;
+	}
+	const u64 name = read_be_u64(s, attr_ea + 8);
+
+	KernelLwmutex m;
+	m.alive = true;
+	m.id = next_sync_id_++;
+	m.protocol = protocol;
+	m.name = name;
+	write_be_u32(s, lwmutex_ea + 0x00, 0xFFFFFFFFu); // owner = lwmutex_free
+	write_be_u32(s, lwmutex_ea + 0x04, 0u);          // waiter
+	write_be_u32(s, lwmutex_ea + 0x08, recursive | protocol);
+	write_be_u32(s, lwmutex_ea + 0x0C, 0u);          // recursive_count
+	write_be_u32(s, lwmutex_ea + 0x10, m.id);        // sleep_queue
+	lwmutexes_.push_back(std::move(m));
+	return kCellOk;
+}
+
+u32 PpuKernel::sys_lwmutex_lock_prx(ppu::PpuState& s, u32 lwmutex_ea, u64)
+{
+	if (lwmutex_ea == 0 || !s.mem.valid(lwmutex_ea, 0x14))
+	{
+		return kCellEfault;
+	}
+	const s32 i = find_lwmutex(read_be_u32(s, lwmutex_ea + 0x10));
+	if (i < 0)
+	{
+		return kCellEsrch;
+	}
+	KernelLwmutex& m = lwmutexes_[static_cast<std::size_t>(i)];
+	if (m.owner != kLwmutexNoOwner || !m.waiters.empty())
+	{
+		return kCellEbusy;
+	}
+	m.owner = static_cast<s32>(current_);
+	const u32 result = m.ebusy_pending ? kCellEbusy : kCellOk;
+	m.ebusy_pending = false;
+	return result;
+}
+
+u32 PpuKernel::sys_lwmutex_unlock_prx(ppu::PpuState& s, u32 lwmutex_ea)
+{
+	if (lwmutex_ea == 0 || !s.mem.valid(lwmutex_ea, 0x14))
+	{
+		return kCellEfault;
+	}
+	const s32 i = find_lwmutex(read_be_u32(s, lwmutex_ea + 0x10));
+	if (i < 0)
+	{
+		return kCellEsrch;
+	}
+	KernelLwmutex& m = lwmutexes_[static_cast<std::size_t>(i)];
+	if (!m.waiters.empty())
+	{
+		const u32 w = m.waiters.front().thread;
+		m.waiters.erase(m.waiters.begin());
+		m.owner = static_cast<s32>(w);
+		wake_thread(w);
+		return kCellOk;
+	}
+	m.owner = kLwmutexNoOwner;
+	m.ebusy_pending = false;
+	return kCellOk;
+}
+
+u32 PpuKernel::sys_lwmutex_destroy_prx(ppu::PpuState& s, u32 lwmutex_ea)
+{
+	if (lwmutex_ea == 0 || !s.mem.valid(lwmutex_ea, 0x14))
+	{
+		return kCellEfault;
+	}
+	const s32 i = find_lwmutex(read_be_u32(s, lwmutex_ea + 0x10));
+	if (i < 0)
+	{
+		return kCellEsrch;
+	}
+	KernelLwmutex& m = lwmutexes_[static_cast<std::size_t>(i)];
+	if (!m.waiters.empty())
+	{
+		return kCellEbusy;
+	}
+	m.alive = false;
 	return kCellOk;
 }
 

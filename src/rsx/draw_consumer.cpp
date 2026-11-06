@@ -12,6 +12,10 @@ std::vector<u32> read_range_indices(const AddressContext& ctx, const ResolvedRan
 
 	if (range.first_index_ea)
 	{
+		if (!ctx.read_bytes)
+		{
+			return values;
+		}
 		const u32 type_size = index_type_size(type);
 		values.reserve(range.count);
 		for (u32 i = 0; i < range.count; ++i)

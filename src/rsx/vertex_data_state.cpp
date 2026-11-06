@@ -24,6 +24,20 @@ bool index_dma_is_valid(u32 value)
 
 u32 VertexDataState::write_register(u32 reg, u32 value)
 {
+	if (const auto range = vertex_data_register_range(reg))
+	{
+		const u32 register_index = (reg - range->base_register) / 4u;
+		if (const auto decoded = decode_vertex_data_register(range->method, register_index, value))
+		{
+			if (decoded->attribute_index < kVertexAttributeCount)
+			{
+				register_attributes[decoded->attribute_index].apply(*decoded);
+			}
+		}
+		// SET_VERTEX_DATA* is a plain constant-attribute write, not a modifier
+		// barrier, so it reports no change flag.
+		return 0;
+	}
 	if (reg == kRegVertexDataBaseOffset)
 	{
 		base_offset = value;
@@ -42,19 +56,21 @@ u32 VertexDataState::write_register(u32 reg, u32 value)
 		// no change flag is claimed for it.
 		return 0;
 	}
-	if (reg >= kRegVertexDataArrayOffset && reg < kRegVertexDataArrayOffset + kVertexAttributeCount)
+	if (reg >= kRegVertexDataArrayOffset &&
+	    reg < kRegVertexDataArrayOffset + kVertexAttributeCount * 4u)
 	{
-		arrays[reg - kRegVertexDataArrayOffset].offset = value;
+		arrays[(reg - kRegVertexDataArrayOffset) / 4u].offset = value;
 		return vertex_arrays_changed;
 	}
-	if (reg >= kRegVertexDataArrayFormat && reg < kRegVertexDataArrayFormat + kVertexAttributeCount)
+	if (reg >= kRegVertexDataArrayFormat &&
+	    reg < kRegVertexDataArrayFormat + kVertexAttributeCount * 4u)
 	{
 		// The reference binds ARRAY_FORMAT to a plain register write, with no
 		// modifier barrier and therefore no change flag.
 		const auto format = decode_vertex_array_format(value);
 		if (format)
 		{
-			arrays[reg - kRegVertexDataArrayFormat].format = *format;
+			arrays[(reg - kRegVertexDataArrayFormat) / 4u].format = *format;
 		}
 		return 0;
 	}

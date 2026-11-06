@@ -90,8 +90,13 @@ PpuInstruction ppu_decode(u32 w)
 		break;
 
 	case 0x11: // SC
-		i.lev = (w >> 5) & 0x7f; // bits 20..26 (MSB) → LSB 5..11
+		i.lev = (w >> 5) & 0x7f; // bits 20..26 (MSB) �+' LSB 5..11
 		i.op = PpuOpcode::SC;
+		break;
+
+	case 0x04: // VX-form
+		i.xo = w & 0x7ff;
+		i.op = i.xo == 0x4c4 ? PpuOpcode::VXOR : PpuOpcode::UNK;
 		break;
 
 	case 0x12: // B
@@ -181,6 +186,7 @@ PpuInstruction ppu_decode(u32 w)
 		case 0x054: i.op = PpuOpcode::LDARX; break;
 		case 0x056: i.op = PpuOpcode::DCBF; break;
 		case 0x057: i.op = PpuOpcode::LBZX; break;
+		case 0x067: i.op = PpuOpcode::LVX; break;
 		case 0x068: i.op = PpuOpcode::NEG;  break;
 		case 0x077: i.op = PpuOpcode::LBZUX; break;
 		case 0x07c: i.op = PpuOpcode::NOR; break;
@@ -196,6 +202,7 @@ PpuInstruction ppu_decode(u32 w)
 		case 0x0ca: i.op = PpuOpcode::ADDZE;  break;
 		case 0x0d6: i.op = PpuOpcode::STDCX; break;
 		case 0x0d7: i.op = PpuOpcode::STBX; break;
+		case 0x0e7: i.op = PpuOpcode::STVX; break;
 		case 0x0e8: i.op = PpuOpcode::SUBFME;  break;
 		case 0x0e9: i.op = PpuOpcode::MULLD;  break;
 		case 0x0ea: i.op = PpuOpcode::ADDME;  break;

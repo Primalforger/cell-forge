@@ -56,6 +56,7 @@ public:
 
 	// Drains completed draw calls out of the processor.
 	std::vector<DrawCall> take_draws();
+	bool has_pending_draws() const { return !draws_.empty(); }
 
 	bool in_begin_end() const { return in_begin_end_; }
 	const DrawClause& clause() const { return clause_; }

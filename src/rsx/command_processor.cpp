@@ -25,10 +25,11 @@ bool CommandProcessor::push_modifier_change(u32 reg, u32 value)
 	{
 		type = CommandBarrierType::index_base_modifier;
 	}
-	else if (reg >= kRegVertexDataArrayOffset && reg < kRegVertexDataArrayOffset + kVertexAttributeCount)
+	else if (reg >= kRegVertexDataArrayOffset &&
+	         reg < kRegVertexDataArrayOffset + kVertexAttributeCount * 4u)
 	{
 		type = CommandBarrierType::vertex_array_offset_modifier;
-		index = reg - kRegVertexDataArrayOffset;
+		index = (reg - kRegVertexDataArrayOffset) / 4u;
 	}
 	else
 	{

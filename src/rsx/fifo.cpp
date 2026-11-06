@@ -56,6 +56,10 @@ void FifoControl::reset()
 	command_ = 0;
 	command_reg_ = 0;
 	command_inc_ = 4;
+	packet_start_reg_ = 0;
+	packet_count_ = 0;
+	packet_index_ = 0;
+	packet_increment_ = true;
 	remaining_ = 0;
 	memwatch_armed_ = false;
 	state_ = FifoState::running;
@@ -142,6 +146,10 @@ void FifoControl::read(RegisterPair& data)
 		}
 		get_ = (get_ + 4) & kDmaWindowMask;
 		data.set(command_reg_, arg);
+		data.packet_start_reg = packet_start_reg_;
+		data.packet_index = packet_index_++;
+		data.packet_count = packet_count_;
+		data.packet_increment = packet_increment_;
 		command_reg_ = (command_reg_ + command_inc_) & 0xfffc;
 		remaining_--;
 		return;
@@ -190,6 +198,10 @@ void FifoControl::read(RegisterPair& data)
 	{
 		command_reg_ = info.reg;
 		command_inc_ = info.increment ? 4u : 0u;
+		packet_start_reg_ = info.reg;
+		packet_count_ = info.count;
+		packet_index_ = 0;
+		packet_increment_ = info.increment;
 		remaining_ = info.count - 1;
 	}
 
@@ -205,6 +217,10 @@ void FifoControl::read(RegisterPair& data)
 		// Owe the whole packet and resume at the register it started on.
 		command_reg_ = info.reg;
 		command_inc_ = info.increment ? 4u : 0u;
+		packet_start_reg_ = info.reg;
+		packet_count_ = info.count;
+		packet_index_ = 0;
+		packet_increment_ = info.increment;
 		remaining_ = info.count;
 		data.reg = kFifoEmpty;
 		return;
@@ -212,6 +228,14 @@ void FifoControl::read(RegisterPair& data)
 
 	get_ = (get_ + 4) & kDmaWindowMask;
 	data.set(info.reg, arg);
+	data.packet_start_reg = info.reg;
+	data.packet_index = 0;
+	data.packet_count = info.count;
+	data.packet_increment = info.increment;
+	packet_start_reg_ = info.reg;
+	packet_count_ = info.count;
+	packet_index_ = 1;
+	packet_increment_ = info.increment;
 	command_reg_ = (info.reg + command_inc_) & 0xfffc;
 }
 
@@ -220,6 +244,7 @@ bool FifoControl::skip_methods(u32 count)
 	if (remaining_ > count)
 	{
 		command_reg_ = (command_reg_ + command_inc_ * count) & 0xfffc;
+		packet_index_ += count;
 		remaining_ -= count;
 		get_ = (get_ + 4 * count) & kDmaWindowMask;
 		return true;
@@ -228,6 +253,7 @@ bool FifoControl::skip_methods(u32 count)
 	// The batch runs past what is left: consume the remainder and report that
 	// the caller must fall back to reading words one at a time.
 	get_ = (get_ + 4 * remaining_) & kDmaWindowMask;
+	packet_index_ += remaining_;
 	remaining_ = 0;
 	return false;
 }

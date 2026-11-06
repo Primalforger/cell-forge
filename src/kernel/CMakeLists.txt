@@ -13,5 +13,5 @@ target_include_directories(cellforge_kernel PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 # cellforge_device is the module-export surface sysPrxForUser registers into;
 # the device library depends only on memory, so linking it here is a leaf edge,
 # not a kernel <-> emulator cycle.
-target_link_libraries(cellforge_kernel PUBLIC cellforge_memory cellforge_ppu cellforge_spu cellforge_device)
+target_link_libraries(cellforge_kernel PUBLIC cellforge_memory cellforge_ppu cellforge_spu cellforge_device cellforge_rsx)
 target_compile_features(cellforge_kernel PUBLIC cxx_std_20)

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../ppu/state.h"
+#include "../rsx/draw_pipeline.h"
 
 #include <array>
 #include <cstddef>
@@ -78,6 +79,7 @@ enum SyscallId : u32
 	kSysTraceAllocateBuffer     = 67, // DECR/DEX only: stub (ENOSYS)
 	kSysTraceFreeBuffer         = 68, // DECR/DEX only: stub (ENOSYS)
 	kSysTraceCreate2            = 69, // DECR/DEX only: stub (ENOSYS)
+	kSysDbgPpuExceptionHandler  = 988, // debug PPU exception handler (stub: CELL_OK)
 	kSysTimerCreate               = 70,
 	kSysTimerDestroy              = 71,
 	kSysTimerGetInformation       = 72,
@@ -268,6 +270,7 @@ constexpr u32 kCellEnosys   = 0x80010003; // feature not implemented
 constexpr u32 kCellEnomem   = 0x80010004; // out of memory / stack space
 constexpr u32 kCellEsrch    = 0x80010005; // no such thread/object
 constexpr u32 kCellEnoent   = 0x80010006; // file does not exist
+constexpr u32 kCellGcmErrorFailure = 0x802100ff; // cellGcmSys generic failure
 constexpr u32 kCellEdeadlk  = 0x80010008; // resource (join/lock) would deadlock
 constexpr u32 kCellEperm    = 0x80010009; // operation not permitted
 constexpr u32 kCellEbusy    = 0x8001000a; // resource is busy
@@ -301,8 +304,8 @@ constexpr u32 kSyncProtocolFifo          = 1;
 constexpr u32 kSyncProtocolPriority      = 2;
 constexpr u32 kSyncProtocolPriorityInherit = 3;
 constexpr u32 kSyncProtocolRetry         = 4; // SYS_SYNC_RETRY (accepted by _sys_lwmutex_create)
-constexpr u32 kSyncNotRecursive          = 0;
-constexpr u32 kSyncRecursive             = 1;
+constexpr u32 kSyncRecursive             = 0x10; // SYS_SYNC_RECURSIVE
+constexpr u32 kSyncNotRecursive          = 0x20; // SYS_SYNC_NOT_RECURSIVE
 constexpr s32 kLwmutexNoOwner            = -1; // sys_lwmutex_t free marker (guest fast path)
 
 // sys_event_queue_attribute_t field values (RPCS3 `sys_event.h`).
@@ -409,6 +412,39 @@ constexpr u64 kSysMemPageSize1M    = 0x400ull;
 constexpr u32 kUserAllocStart      = 0x00200000u; // first allocatable address
 constexpr u32 kUserAllocEnd        = kStackRegionStart; // heap ceiling
 
+// RSX/GCM address model. Local memory is the RSX's 256 MiB aperture; CellForge
+// keeps it as bookkeeping and maps offsets arithmetically.
+constexpr u32 kGcmLocalAddress     = 0xC0000000u;
+constexpr u32 kGcmLocalSize        = 0x0F900000u;
+constexpr u32 kGcmDefaultCommandSize = 0x400u;
+constexpr u32 kGcmDefaultSegmentSize = 0x100u;
+constexpr u32 kGcmCommandBufferReserve = 0x1000u;
+
+// cellSysutil / cellVideoOut (RPCS3 `Emu/Cell/Modules/cellVideoOut.h`).
+constexpr u32 kCellSysutilErrorValue = 0x8002b102;
+constexpr u32 kCellVideoOutErrorIllegalConfiguration = 0x8002b221;
+constexpr u32 kCellVideoOutErrorIllegalParameter     = 0x8002b222;
+constexpr u32 kCellVideoOutErrorParameterOutOfRange  = 0x8002b223;
+constexpr u32 kCellVideoOutErrorDeviceNotFound       = 0x8002b224;
+constexpr u32 kCellVideoOutErrorUnsupportedVideoOut  = 0x8002b225;
+constexpr u32 kCellVideoOutErrorUnsupportedDisplayMode = 0x8002b226;
+constexpr u32 kCellVideoOutOutputStateEnabled = 0;
+constexpr u32 kCellVideoOutOutputStateDisabled = 1;
+constexpr u32 kCellVideoOutColorSpaceRgb = 1;
+constexpr u32 kCellVideoOutScanModeProgressive = 1;
+constexpr u32 kCellVideoOutAspectAuto = 0;
+constexpr u32 kCellVideoOutAspect4x3 = 1;
+constexpr u32 kCellVideoOutAspect16x9 = 2;
+constexpr u32 kCellVideoOutRefreshRate5994Hz = 1;
+constexpr u32 kCellVideoOutResolution1080 = 1;
+constexpr u32 kCellVideoOutResolution720 = 2;
+constexpr u32 kCellVideoOutResolution480 = 4;
+constexpr u32 kCellVideoOutResolution576 = 5;
+constexpr u32 kCellVideoOutResolution1600x1080 = 0x0a;
+constexpr u32 kCellVideoOutResolution1440x1080 = 0x0b;
+constexpr u32 kCellVideoOutResolution1280x1080 = 0x0c;
+constexpr u32 kCellVideoOutResolution960x1080 = 0x0d;
+
 // sys_memory_get_page_attribute output constants (RPCS3 `sys_memory.h`): the
 // page attribute is the SYS_MEMORY_PROT_* protection and access_right is one
 // of SYS_MEMORY_ACCESS_RIGHT_* (a bitmask of permitted accessors).
@@ -501,6 +537,8 @@ constexpr u64 kFsMaxFileSize = 0x4000000; // 64 MiB in-memory growth cap -> EINV
 constexpr u32 kFsStatSize    = 52;        // sizeof(CellFsStat)
 constexpr s32 kFsSIfreg      = 0100000;   // CELL_FS_S_IFREG
 constexpr s32 kFsSIfdir      = 0040000;   // CELL_FS_S_IFDIR
+constexpr s32 kFsSIrusr      = 0000400;   // CELL_FS_S_IRUSR
+constexpr s32 kFsSIwusr      = 0000200;   // CELL_FS_S_IWUSR
 constexpr s32 kFsSeekSet     = 0;
 constexpr s32 kFsSeekCur     = 1;
 constexpr s32 kFsSeekEnd     = 2;
@@ -1024,6 +1062,7 @@ struct KernelRunResult
 	bool step_limit = false;
 	u32 syscall_id = 0;              // syscall id last attempted
 	s32 exit_code = 0;               // process exit status
+	u32 final_pc = 0;                 // NIA of the active thread when run() returns
 	u64 steps = 0;
 };
 
@@ -1191,6 +1230,83 @@ public:
 	// sys_ppu_thread_get_id. A bare kernel with no scheduler table reports 0.
 	u32 current_thread_id() const;
 
+	// sysPrxForUser wrapper for sys_lwmutex_create(lwmutex, attr). Validates the
+	// attribute block, registers the kernel lwmutex, and fills the guest control
+	// block the way the reference's PRX wrapper does.
+	u32 sys_lwmutex_create_prx(ppu::PpuState& s, u32 lwmutex_ea, u32 attr_ea);
+	u32 sys_lwmutex_lock_prx(ppu::PpuState& s, u32 lwmutex_ea, u64 timeout);
+	u32 sys_lwmutex_unlock_prx(ppu::PpuState& s, u32 lwmutex_ea);
+	u32 sys_lwmutex_destroy_prx(ppu::PpuState& s, u32 lwmutex_ea);
+
+	// sys_fs module wrappers (RPCS3 `Emu/Cell/Modules/cellFs.cpp`). The guest
+	// imports these as cellFs* but the module is named `sys_fs`; each wrapper
+	// translates the PRX argument layout to the matching sys_fs_* syscall.
+	u32 cell_fs_open_prx(ppu::PpuState& s, u32 path_ea, s32 flags, u32 fd_ea,
+	                     u32 arg_ea, u64 size);
+	u32 cell_fs_read_prx(ppu::PpuState& s, u32 fd, u32 buf_ea, u64 nbytes,
+	                     u32 nread_ea);
+	u32 cell_fs_write_prx(ppu::PpuState& s, u32 fd, u32 buf_ea, u64 nbytes,
+	                      u32 nwrite_ea);
+	u32 cell_fs_close_prx(ppu::PpuState& s, u32 fd);
+	u32 cell_fs_lseek_prx(ppu::PpuState& s, u32 fd, s64 offset, u32 whence,
+	                      u32 pos_ea);
+	u32 cell_fs_fstat_prx(ppu::PpuState& s, u32 fd, u32 stat_ea);
+
+	// sysPrxForUser process-exit hooks. Each is a one-shot global slot: the
+	// reference's `_sys_process_atexitspawn`/`_sys_process_at_Exitspawn` only
+	// store the first function they see.
+	u32 process_atexitspawn_prx(u64 func);
+	u32 process_at_exitspawn_prx(u64 func);
+
+	// cellGcmSys HLE. Guest command-buffer submissions are decoded by the RSX
+	// command processor; draw calls are counted until a renderer is attached.
+	u32 cell_gcm_init_body(ppu::PpuState& s, u32 context_ea, u32 cmd_size,
+	                       u32 io_size, u32 io_addr);
+	u32 cell_gcm_callback(ppu::PpuState& s, u32 context_ea, u32 count);
+	u32 cell_gcm_address_to_offset(ppu::PpuState& s, u32 address, u32 offset_ea);
+	u32 cell_gcm_get_configuration(ppu::PpuState& s, u32 config_ea);
+	u32 cell_gcm_get_control_register() const;
+	u32 cell_gcm_get_default_command_word_size() const;
+	u32 cell_gcm_get_default_segment_word_size() const;
+	u32 cell_gcm_set_default_fifo_size(u32 buffer_size, u32 segment_size);
+	u32 cell_gcm_set_display_buffer(u32 id, u32 offset, u32 pitch,
+	                                u32 width, u32 height);
+	u32 cell_gcm_get_flip_status() const;
+	u32 cell_gcm_reset_flip_status();
+	u32 cell_gcm_set_flip_mode(u32 mode);
+	u32 cell_gcm_set_flip_command(ppu::PpuState& s, u32 ctx_ea, u32 id);
+	u32 cell_gcm_set_flip_command_with_wait_label(ppu::PpuState& s, u32 ctx_ea, u32 id,
+	                                              u32 label_index, u32 label_value);
+	u32 cell_gcm_func15(u32 ctx_ea);
+	u64 cell_gcm_draw_calls() const { return gcm_draw_calls_; }
+	u64 cell_gcm_vertex_bytes() const { return gcm_vertex_bytes_; }
+	u64 cell_gcm_index_values() const { return gcm_index_values_; }
+	std::string cell_gcm_first_shader_capture() const
+	{
+		return gcm_pipeline_ && gcm_pipeline_->shader_capture().captured()
+			? gcm_pipeline_->shader_capture().json() : std::string{};
+	}
+	std::string cell_gcm_first_cpu_frame_ppm() const
+	{
+		return gcm_pipeline_ ? gcm_pipeline_->shader_capture().first_cpu_frame_ppm() : std::string{};
+	}
+
+	// cellSysutil HLE. cellVideoOut* exports are registered under cellSysutil
+	// (RPCS3 `cellVideoOut.cpp`); the sample only needs the primary output.
+	u32 cell_video_out_get_state(ppu::PpuState& s, u32 video_out,
+	                             u32 device_index, u32 state_ea);
+	u32 cell_video_out_get_resolution(ppu::PpuState& s, u32 resolution_id,
+	                                  u32 resolution_ea);
+	u32 cell_video_out_configure(ppu::PpuState& s, u32 video_out,
+	                             u32 config_ea, u32 option_ea,
+	                             u32 wait_for_event);
+	u32 cell_sysutil_register_callback(u32 slot, u32 func, u32 userdata);
+	u32 video_out_resolution_id() const;
+	u32 video_out_aspect() const;
+	u32 video_out_pitch() const;
+	u32 sysutil_callback(u32 slot) const;
+	u32 sysutil_callback_userdata(u32 slot) const;
+
 	// Process table (spawn model). `process_count`/`process_at` mirror the fs
 	// introspection accessors; `current_pid` is the pid of the executing thread
 	// (falling back to `pid_` when no scheduler table exists).
@@ -1234,6 +1350,7 @@ public:
 	void mark_process_exited(u32 pid, s32 status);
 
 private:
+	bool consume_gcm_commands(ppu::PpuState& s, u32 current_ea);
 	DispatchResult handle_ppu_thread_create(ppu::PpuState& s);
 	DispatchResult handle_ppu_thread_exit(ppu::PpuState& s);
 	DispatchResult handle_ppu_thread_yield(ppu::PpuState& s);
@@ -1445,6 +1562,7 @@ private:
 	DispatchResult handle_spu_thread_group_start_on_exit(ppu::PpuState& s);
 	DispatchResult handle_spu_unsupported(ppu::PpuState& s);
 	DispatchResult handle_trace_stub(ppu::PpuState& s);
+	DispatchResult handle_dbg_stub(ppu::PpuState& s);
 	DispatchResult handle_isolated_spu_create_interrupt_tag(ppu::PpuState& s);
 	DispatchResult handle_isolated_spu_set_int_mask(ppu::PpuState& s);
 	DispatchResult handle_vm_memory_map(ppu::PpuState& s);
@@ -1523,6 +1641,7 @@ private:
 
 	// PRX module helpers (slice T):
 	void reset_prx();                             // reset module registry (ctor + run)
+	void reset_gcm();                             // reset GCM context/config (ctor + run)
 
 	// PRX load core (slice V): validates `flags` (RPCS3 prx_load_module), then
 	// resolves `path` against the synthetic VFS and registers a module whose
@@ -1558,6 +1677,35 @@ private:
 	u32 pid_;
 	s32 exit_code_;
 	u32 process_sdk_version_ = 0; // SYS_PROCESS_PARAM sdk version (0 until a loader sets it)
+	u64 process_atexitspawn_ = 0; // sysPrxForUser global, set once
+	u64 process_at_exitspawn_ = 0; // sysPrxForUser global, set once
+	u32 gcm_context_ea_ = 0;      // guest CellGcmContextData
+	u32 gcm_control_ea_ = 0;      // guest CellGcmControl
+	u32 gcm_callback_stub_ea_ = 0; // guest trampoline for cellGcmCallback
+	u32 gcm_callback_desc_ea_ = 0; // guest function descriptor for the callback
+	u32 gcm_io_addr_ = 0;         // EA mapped to GCM IO offset 0
+	u32 gcm_io_size_ = 0;
+	u32 gcm_cmd_begin_ = 0;
+	u32 gcm_cmd_end_ = 0;
+	u32 gcm_cmd_current_ = 0;
+	rsx::FifoControl gcm_fifo_;
+	rsx::RsxIomapTable gcm_iomap_;
+	std::unique_ptr<rsx::DrawPipeline> gcm_pipeline_;
+	u64 gcm_vertex_bytes_ = 0;
+	u64 gcm_index_values_ = 0;
+	u64 gcm_draw_calls_ = 0;
+	u32 gcm_flip_status_ = 0;     // CELL_GCM_DISPLAY_FLIP_STATUS_DONE
+	u32 gcm_flip_mode_ = 0;
+	u32 gcm_display_offset_[8]{};
+	u32 gcm_display_pitch_[8]{};
+	u32 gcm_display_width_[8]{};
+	u32 gcm_display_height_[8]{};
+	u32 video_out_resolution_id_ = kCellVideoOutResolution720;
+	u32 video_out_aspect_ = kCellVideoOutAspect16x9;
+	u32 video_out_format_ = 0;
+	u32 video_out_pitch_ = 1280u * 4u;
+	u32 sysutil_callbacks_[4]{};
+	u32 sysutil_userdata_[4]{};
 	std::vector<PpuProcess> processes_; // spawn-model process records (root first)
 	u32 next_pid_ = 2;            // pid for the next spawned child (root is pid_)
 	std::vector<u8> spawn_image_; // host-registered child image (consumed on spawn)

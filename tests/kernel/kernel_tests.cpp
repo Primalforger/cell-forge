@@ -152,6 +152,28 @@ TEST(SyscallTable, ThreadSyscallsRegisteredAndImplemented)
 	EXPECT_EQ(syscall_lookup(58)->name, "sys_ppu_thread_get_page_fault_context");
 }
 
+TEST(SyscallTable, DebugPpuExceptionHandlerIsAStub)
+{
+	const SyscallEntry* e = syscall_lookup(988);
+	ASSERT_NE(e, nullptr);
+	EXPECT_EQ(e->name, "sys_dbg_ppu_exception_handler");
+	EXPECT_TRUE(e->implemented);
+}
+
+TEST(Dispatch, DebugPpuExceptionHandlerReturnsCellOk)
+{
+	MemorySpace mem;
+	PpuState st{mem};
+	PpuKernel k;
+	setup_syscall(st, kSysDbgPpuExceptionHandler);
+	st.gpr[3] = 0x1234;
+
+	const DispatchOutcome out = k.dispatch(st);
+	EXPECT_TRUE(out.handled);
+	EXPECT_EQ(out.result, DispatchResult::Continue);
+	EXPECT_EQ(st.gpr[3], kCellOk);
+}
+
 TEST(Dispatch, GetpidReturnsConfiguredPid)
 {
 	MemorySpace mem;

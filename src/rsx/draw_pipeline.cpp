@@ -1,6 +1,9 @@
 #include "draw_pipeline.h"
 
 namespace cellforge::rsx {
+namespace {
+constexpr u32 kMaximumShaderEpochSnapshots = 64;
+}
 
 void DrawPipeline::set_register_value_present(u32 index, bool present)
 {
@@ -16,7 +19,7 @@ void DrawPipeline::set_array_format(u32 index, const VertexArrayFormat& format)
 	{
 		// Routed through the register so the ARRAY_FORMAT decode is the thing
 		// under test, rather than a direct poke at the state.
-		submit(RegisterPair{ kRegVertexDataArrayFormat + index, pack_vertex_array_format(format) });
+		submit(RegisterPair{ kRegVertexDataArrayFormat + index * 4u, pack_vertex_array_format(format) });
 	}
 }
 
@@ -59,6 +62,13 @@ VertexArrayInputs DrawPipeline::build_inputs(const VertexDataState& state) const
 	inputs.input_mask = state.input_mask;
 	inputs.frequency_divider_mask = state.frequency_divider_mask;
 	inputs.has_register_value = register_value_present_;
+	for (u32 index = 0; index < kVertexAttributeCount; ++index)
+	{
+		if (state.register_attributes[index].present)
+		{
+			inputs.has_register_value[index] = true;
+		}
+	}
 	return inputs;
 }
 
@@ -90,7 +100,9 @@ ResolvedDraw DrawPipeline::resolve(const DrawCall& draw) const
 	return resolve_internal(draw, nullptr);
 }
 
-ResolvedDraw DrawPipeline::resolve_internal(const DrawCall& draw, VertexDataState* post_state) const
+ResolvedDraw DrawPipeline::resolve_internal(const DrawCall& draw, VertexDataState* post_state,
+                                            bool capture_first_vertex_inputs,
+                                            bool scan_visible_candidates) const
 {
 	ResolvedDraw out;
 	out.draw = draw;
@@ -135,6 +147,31 @@ ResolvedDraw DrawPipeline::resolve_internal(const DrawCall& draw, VertexDataStat
 
 		const auto layout = assemble_interleaved_blocks(build_inputs(state), false);
 		const auto addrs = resolve_draw_addresses(state, layout, range.count, range.first, indexed, ctx_);
+		if (capture_first_vertex_inputs && out.ranges.empty())
+		{
+			shader_capture_.capture_first_vertex_inputs(ctx_, state, layout, addrs.blocks,
+			                                             range.first, range.count, indexed);
+		}
+		if (scan_visible_candidates && out.ranges.empty())
+		{
+			if (epoch_capture_ && !epoch_capture_->attempted_first_vertex_inputs())
+			{
+				epoch_capture_->capture_first_vertex_inputs(ctx_, state, layout, addrs.blocks,
+				                                            range.first, range.count, indexed, false, true);
+			}
+			else if (epoch_capture_)
+			{
+				epoch_capture_->try_visible_draw_candidate(ctx_, state, layout, addrs.blocks,
+				                                         range.first, range.count, draw.primitive,
+				                                         draw.command, indexed);
+			}
+			if (epoch_capture_ && epoch_capture_->has_frame_coverage())
+			{
+				epoch_capture_->render_first_cpu_frame();
+				epoch_capture_->finish_visible_draw_scan();
+				shader_capture_.adopt_visible_candidate(*epoch_capture_, resolved_draw_index_);
+			}
+		}
 
 		resolved.blocks = addrs.blocks;
 		resolved.index_array_ea = addrs.index_array_ea;
@@ -207,11 +244,143 @@ std::vector<ResolvedDraw> DrawPipeline::run(FifoControl& fifo)
 	// decode the draw commands while silently leaving the vertex state at its
 	// defaults.
 	RegisterPair pair;
+	std::vector<ResolvedDraw> out;
+	bool capture_vertex_inputs = true;
 	while (processor_.next(fifo, pair))
 	{
+		shader_capture_.observe(pair);
+		if (epoch_capture_)
+		{
+			epoch_capture_->observe(pair);
+		}
 		submit(pair);
+		if (processor_.has_pending_draws())
+		{
+			auto completed = processor_.take_draws();
+			if (!completed.empty())
+			{
+				shader_capture_.capture_first_draw(ctx_, &completed.front());
+				// Resolve each completed draw before consuming later register
+				// writes. This preserves the vertex-array state that was active
+				// when the guest issued the draw.
+				for (const DrawCall& draw : completed)
+				{
+					bool epoch_started = false;
+					if (!epoch_capture_ && visible_draw_scan_enabled_)
+					{
+						epoch_capture_ = std::make_unique<ShaderCapture>(shader_capture_);
+						epoch_capture_->reset_draw_snapshot();
+						++shader_epoch_snapshots_;
+						epoch_started = true;
+					}
+					else if (epoch_capture_ && visible_draw_scan_enabled_ &&
+					         !epoch_capture_->shader_state_stable_after_first_draw())
+					{
+						if (epoch_capture_->shader_state_semantics_unchanged())
+						{
+							epoch_capture_->acknowledge_unchanged_shader_writes();
+						}
+						else if (shader_epoch_snapshots_ >= kMaximumShaderEpochSnapshots)
+						{
+							visible_draw_scan_enabled_ = false;
+						}
+						else
+						{
+							visible_candidate_tests_ += epoch_capture_->candidate_attempts() - accounted_epoch_candidate_attempts_;
+							accounted_epoch_candidate_attempts_ = 0;
+							epoch_capture_->reset_draw_snapshot();
+							++shader_epoch_snapshots_;
+							epoch_started = true;
+						}
+					}
+					if (visible_draw_scan_enabled_ && epoch_capture_)
+					{
+						epoch_capture_->capture_first_draw(ctx_, &draw, true);
+					}
+					out.push_back(resolve_internal(draw, &vertex_state_, capture_vertex_inputs,
+					                               visible_draw_scan_enabled_));
+					if (epoch_started && epoch_capture_)
+					{
+						const ResolvedRange* range = out.back().ranges.empty() ? nullptr : &out.back().ranges.front();
+						shader_capture_.record_shader_epoch(*epoch_capture_, resolved_draw_index_,
+						                                     range ? range->first : 0,
+						                                     range ? range->count : 0,
+						                                     range ? std::span<const ResolvedBlock>(range->blocks)
+						                                           : std::span<const ResolvedBlock>{});
+					}
+					if (shader_capture_.has_visible_candidate()) visible_draw_scan_enabled_ = false;
+					capture_vertex_inputs = false;
+					++resolved_draw_index_;
+				}
+				pending_flags_ = 0;
+			}
+		}
 	}
-	return take_draws();
+	auto completed = processor_.take_draws();
+	if (!completed.empty())
+	{
+		shader_capture_.capture_first_draw(ctx_, &completed.front());
+		for (const DrawCall& draw : completed)
+		{
+			bool epoch_started = false;
+			if (!epoch_capture_ && visible_draw_scan_enabled_)
+			{
+				epoch_capture_ = std::make_unique<ShaderCapture>(shader_capture_);
+				epoch_capture_->reset_draw_snapshot();
+				++shader_epoch_snapshots_;
+				epoch_started = true;
+			}
+			else if (epoch_capture_ && visible_draw_scan_enabled_ &&
+			         !epoch_capture_->shader_state_stable_after_first_draw())
+			{
+				if (epoch_capture_->shader_state_semantics_unchanged())
+				{
+					epoch_capture_->acknowledge_unchanged_shader_writes();
+				}
+				else if (shader_epoch_snapshots_ >= kMaximumShaderEpochSnapshots)
+				{
+					visible_draw_scan_enabled_ = false;
+				}
+				else
+				{
+					visible_candidate_tests_ += epoch_capture_->candidate_attempts() - accounted_epoch_candidate_attempts_;
+					accounted_epoch_candidate_attempts_ = 0;
+					epoch_capture_->reset_draw_snapshot();
+					++shader_epoch_snapshots_;
+					epoch_started = true;
+				}
+			}
+			if (visible_draw_scan_enabled_ && epoch_capture_)
+			{
+				epoch_capture_->capture_first_draw(ctx_, &draw, true);
+			}
+			out.push_back(resolve_internal(draw, &vertex_state_, capture_vertex_inputs,
+			                               visible_draw_scan_enabled_));
+			if (epoch_started && epoch_capture_)
+			{
+				const ResolvedRange* range = out.back().ranges.empty() ? nullptr : &out.back().ranges.front();
+				shader_capture_.record_shader_epoch(*epoch_capture_, resolved_draw_index_,
+				                                     range ? range->first : 0,
+				                                     range ? range->count : 0,
+				                                     range ? std::span<const ResolvedBlock>(range->blocks)
+				                                           : std::span<const ResolvedBlock>{});
+			}
+			if (shader_capture_.has_visible_candidate()) visible_draw_scan_enabled_ = false;
+			capture_vertex_inputs = false;
+			++resolved_draw_index_;
+		}
+		pending_flags_ = 0;
+	}
+	pending_flags_ = 0;
+	if (epoch_capture_)
+	{
+		visible_candidate_tests_ += epoch_capture_->candidate_attempts() - accounted_epoch_candidate_attempts_;
+		accounted_epoch_candidate_attempts_ = epoch_capture_->candidate_attempts();
+	}
+	shader_capture_.set_epoch_scan_summary(shader_epoch_snapshots_, visible_candidate_tests_,
+	                                      !visible_draw_scan_enabled_ && !shader_capture_.has_visible_candidate());
+	shader_capture_.finish_visible_draw_scan();
+	return out;
 }
 
 } // namespace cellforge::rsx

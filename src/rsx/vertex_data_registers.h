@@ -85,4 +85,43 @@ struct DecodedVertexData
 // index within the method's range; `arg` is the raw value as written.
 std::optional<DecodedVertexData> decode_vertex_data_register(VertexDataMethod method, u32 reg_index, u32 arg);
 
+// Byte offsets of the SET_VERTEX_DATA* method ranges. These are the pre-shift
+// values from nv4097.h; each range covers all sixteen attributes.
+inline constexpr u32 kRegVertexData4Ub = 0x1940u;
+inline constexpr u32 kRegVertexData1F = 0x1e40u;
+inline constexpr u32 kRegVertexData2F = 0x1880u;
+inline constexpr u32 kRegVertexData3F = 0x1500u;
+inline constexpr u32 kRegVertexData4F = 0x1c00u;
+inline constexpr u32 kRegVertexData2S = 0x1900u;
+inline constexpr u32 kRegVertexData4S = 0x1980u;
+inline constexpr u32 kRegVertexDataScaled4S = 0x0a80u;
+
+struct VertexDataRegisterRange
+{
+	VertexDataMethod method = VertexDataMethod::data1f;
+	u32 base_register = 0;
+	// Number of 32-bit registers the whole attribute range occupies.
+	u32 register_count = 0;
+};
+
+// Finds the SET_VERTEX_DATA* method whose range contains `reg`.
+std::optional<VertexDataRegisterRange> vertex_data_register_range(u32 reg);
+
+// Accumulates the register writes for one vertex attribute. A 3-float
+// attribute has a padding slot, so writes are keyed by sub-register and only
+// the data-bearing slots are stored.
+struct RegisterVertexAttribute
+{
+	bool present = false;
+	VertexDataMethod method = VertexDataMethod::data1f;
+	VertexDataMethodInfo info{};
+	// Components in the same stored big-endian form as DecodedVertexData.
+	std::array<u32, 4> components{};
+
+	void apply(const DecodedVertexData& decoded);
+	// Converts the stored components to shader floats. Missing components use
+	// the usual (0, 0, 0, 1) defaults.
+	std::optional<std::array<float, 4>> as_floats() const;
+};
+
 } // namespace cellforge::rsx

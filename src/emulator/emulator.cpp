@@ -172,6 +172,21 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 		r.loaded_bytes = load.loaded_bytes;
 		r.imports = load.imports.size();
 
+		// PS3 process-entry ABI: r3=argc, r4=argv, r5=envp, r6=envc,
+		// r7=thread id, r8..r10=TLS, r11=e_entry, r12=malloc page size.
+		// The CRT stores r12 into its malloc page-size global before libc starts;
+		// leaving it zero makes dlmalloc divide by zero.
+		state.gpr[3] = 0;
+		state.gpr[4] = 0;
+		state.gpr[5] = 0;
+		state.gpr[6] = 0;
+		state.gpr[7] = 0;
+		state.gpr[8] = 0;
+		state.gpr[9] = 0;
+		state.gpr[10] = 0;
+		state.gpr[11] = load.entry;
+		state.gpr[12] = 0x100000;
+
 		// A PS3 loader patches each `.sceStub.text` entry with the resolved
 		// function descriptor. CellForge has no PRX resolver, so it intercepts
 		// the stub address instead and reports an import the registry does not
@@ -191,6 +206,12 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 		r.illegal_pc = run.illegal_pc;
 		r.step_limit = run.step_limit;
 		r.steps = run.steps;
+		r.final_pc = run.final_pc;
+		r.rsx_draw_calls = kern.cell_gcm_draw_calls();
+		r.rsx_vertex_bytes = kern.cell_gcm_vertex_bytes();
+		r.rsx_index_values = kern.cell_gcm_index_values();
+		r.rsx_first_shader_capture_json = kern.cell_gcm_first_shader_capture();
+		r.rsx_first_cpu_frame_ppm = kern.cell_gcm_first_cpu_frame_ppm();
 		r.exited = run.exited;
 		r.exit_code = run.exit_code;
 		r.syscall_unhandled = run.unhandled_syscall;
