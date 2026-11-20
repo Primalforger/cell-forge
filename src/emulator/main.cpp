@@ -24,6 +24,74 @@
 
 namespace {
 
+bool parse_trace_u32(const std::string& text, std::uint32_t& value)
+{
+    if (text.empty()) {
+        return false;
+    }
+    try {
+        std::size_t used = 0;
+        const auto parsed = std::stoull(text, &used, 0);
+        if (used != text.size() || parsed > 0xffffffffull) {
+            return false;
+        }
+        value = static_cast<std::uint32_t>(parsed);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool parse_trace_filter(const std::string& text, cellforge::debug::TraceFilter& filter,
+                        std::string& error)
+{
+    const auto equals = text.find('=');
+    if (equals == std::string::npos || equals == 0 || equals + 1 == text.size()) {
+        error = "--trace-filter requires <field>=<value> (a, b, c, d, or detail)";
+        return false;
+    }
+    const std::string field = text.substr(0, equals);
+    const std::string value = text.substr(equals + 1);
+    if (field == "a") {
+        filter.field = cellforge::debug::TraceField::A;
+    } else if (field == "b") {
+        filter.field = cellforge::debug::TraceField::B;
+    } else if (field == "c") {
+        filter.field = cellforge::debug::TraceField::C;
+    } else if (field == "d") {
+        filter.field = cellforge::debug::TraceField::D;
+    } else if (field == "detail") {
+        filter.field = cellforge::debug::TraceField::Detail;
+        filter.text = value;
+        return true;
+    } else {
+        error = "--trace-filter field must be a, b, c, d, or detail";
+        return false;
+    }
+
+    std::uint32_t first = 0;
+    std::uint32_t second = 0;
+    const auto colon = value.find(':');
+    if (colon == std::string::npos) {
+        if (!parse_trace_u32(value, first)) {
+            error = "--trace-filter numeric value must be <u32> or <u32>:<u32>";
+            return false;
+        }
+        second = first;
+    } else {
+        if (!parse_trace_u32(value.substr(0, colon), first) ||
+            !parse_trace_u32(value.substr(colon + 1), second) || first > second) {
+            error = "--trace-filter numeric value must be <u32> or <u32>:<u32>";
+            return false;
+        }
+    }
+    filter.has_min = true;
+    filter.has_max = true;
+    filter.min = first;
+    filter.max = second;
+    return true;
+}
+
 struct Options
 {
     bool version = false;
@@ -52,6 +120,7 @@ struct Options
     bool trace_syscalls = false;
     bool trace_rsx = false;
     std::size_t trace_limit = cellforge::debug::kDefaultTraceEntries;
+    std::vector<cellforge::debug::TraceFilter> trace_filters;
     std::string trace_out;
     bool window = false;
     bool audio = false;
@@ -81,6 +150,8 @@ void print_banner() {
     fmt::print("  --trace-syscalls          record syscall dispatch\n");
     fmt::print("  --trace-rsx               include bounded RSX commands in --trace-out\n");
     fmt::print("  --trace-limit <n>         cap each trace stream (default 256)\n");
+    fmt::print("  --trace-filter <f>=<v>    filter records; repeatable (a,b,c,d,detail)\n");
+    fmt::print("      numeric <v> accepts <u32> or <u32>:<u32>; detail accepts a substring\n");
     fmt::print("  --trace-out <out.json>    write the combined debug trace\n");
     fmt::print("  --run-frames <n>          run a paced host loop for n completed frames\n");
     fmt::print("  --window                  present completed frames in an SDL window\n");
@@ -97,6 +168,7 @@ bool parse_options(int argc, char* argv[], Options& options, std::string& error)
     std::string spu_break_text;
     std::string watch_text;
     std::string trace_limit_text;
+    std::string trace_filter_text;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         if (arg == "--version") {
@@ -378,6 +450,18 @@ bool parse_options(int argc, char* argv[], Options& options, std::string& error)
         if (matched > 0) {
             continue;
         }
+        matched = take("--trace-filter", trace_filter_text);
+        if (matched < 0) {
+            return false;
+        }
+        if (matched > 0) {
+            cellforge::debug::TraceFilter filter;
+            if (!parse_trace_filter(trace_filter_text, filter, error)) {
+                return false;
+            }
+            options.trace_filters.push_back(filter);
+            continue;
+        }
         matched = take("--run-frames", frames_text);
         if (matched < 0) {
             return false;
@@ -628,10 +712,11 @@ int main(int argc, char* argv[]) {
     const bool debug_run = !options.capture_rsx.empty() || !options.dump_frame.empty() ||
                            !options.rsx_stats.empty() || !options.rsx_trace.empty() ||
                            !options.ppu_breakpoints.empty() || !options.spu_breakpoints.empty() ||
-                            options.watch_bytes != 0 || options.dump_threads ||
-                            options.trace_ppu || options.trace_spu || options.trace_dma ||
-                            options.trace_mailbox || options.trace_syscalls ||
-                            options.trace_rsx || !options.trace_out.empty();
+                           options.watch_bytes != 0 || options.dump_threads ||
+                           options.trace_ppu || options.trace_spu || options.trace_dma ||
+                           options.trace_mailbox || options.trace_syscalls ||
+                           options.trace_rsx || !options.trace_filters.empty() ||
+                           !options.trace_out.empty();
     const std::uint64_t max_steps =
         options.max_steps != 0
             ? options.max_steps
@@ -724,6 +809,7 @@ int main(int argc, char* argv[]) {
     debug.trace.syscall = options.trace_syscalls;
     debug.trace.rsx = options.trace_rsx;
     debug.trace.entries = options.trace_limit;
+    debug.trace.filters = options.trace_filters;
     const cellforge::BootResult r =
         cellforge::boot_image(options.image, max_steps, &devices,
                                options.ppu_dump_instructions,

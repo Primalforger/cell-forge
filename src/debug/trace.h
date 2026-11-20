@@ -25,6 +25,74 @@ enum class Stream : std::size_t
 	Count = 6,
 };
 
+enum class TraceField : std::uint8_t
+{
+	A,
+	B,
+	C,
+	D,
+	Detail,
+};
+
+inline const char* trace_field_name(TraceField field)
+{
+	switch (field)
+	{
+	case TraceField::A: return "a";
+	case TraceField::B: return "b";
+	case TraceField::C: return "c";
+	case TraceField::D: return "d";
+	case TraceField::Detail: return "detail";
+	default: return "unknown";
+	}
+}
+
+struct TraceFilter
+{
+	TraceField field = TraceField::A;
+	bool has_min = false;
+	bool has_max = false;
+	std::uint32_t min = 0;
+	std::uint32_t max = 0;
+	std::string text;
+
+	bool matches(std::uint32_t a, std::uint32_t b, std::uint32_t c,
+	             std::uint32_t d, const std::string& detail) const
+	{
+		if (field == TraceField::Detail)
+		{
+			return detail.find(text) != std::string::npos;
+		}
+		std::uint32_t value = 0;
+		switch (field)
+		{
+		case TraceField::A: value = a; break;
+		case TraceField::B: value = b; break;
+		case TraceField::C: value = c; break;
+		case TraceField::D: value = d; break;
+		default: value = d; break;
+		}
+		return (!has_min || value >= min) && (!has_max || value <= max);
+	}
+
+	std::string to_string() const
+	{
+		std::ostringstream out;
+		out << trace_field_name(field) << '=';
+		if (field == TraceField::Detail)
+		{
+			out << text;
+			return out.str();
+		}
+		out << "0x" << std::hex << min;
+		if (!has_min || !has_max || min != max)
+		{
+			out << ":0x" << max;
+		}
+		return out.str();
+	}
+};
+
 struct TraceConfig
 {
 	bool ppu = false;
@@ -34,10 +102,24 @@ struct TraceConfig
 	bool syscall = false;
 	bool rsx = false;
 	std::size_t entries = kDefaultTraceEntries;
+	std::vector<TraceFilter> filters;
 
 	bool any() const
 	{
 		return ppu || spu || dma || mailbox || syscall || rsx;
+	}
+
+	bool matches(std::uint32_t a, std::uint32_t b, std::uint32_t c,
+	             std::uint32_t d, const std::string& detail) const
+	{
+		for (const TraceFilter& filter : filters)
+		{
+			if (!filter.matches(a, b, c, d, detail))
+			{
+				return false;
+			}
+		}
+		return true;
 	}
 };
 
@@ -119,6 +201,7 @@ public:
 		entries_.clear();
 		total_ = 0;
 		dropped_ = 0;
+		filtered_ = 0;
 	}
 
 	void push(const TraceEntry& entry)
@@ -134,8 +217,14 @@ public:
 		entries_.push_back(entry);
 	}
 
+	void record_filtered()
+	{
+		++filtered_;
+	}
+
 	std::uint64_t total() const { return total_; }
 	std::uint64_t dropped() const { return dropped_; }
+	std::uint64_t filtered() const { return filtered_; }
 	std::size_t capacity() const { return capacity_; }
 	const std::vector<TraceEntry>& entries() const { return entries_; }
 
@@ -143,6 +232,7 @@ public:
 	{
 		std::ostringstream out;
 		out << "{\"total\":" << total_ << ",\"dropped\":" << dropped_
+		    << ",\"filtered\":" << filtered_
 		    << ",\"truncated\":" << (dropped_ != 0 ? "true" : "false") << ",\"entries\":[";
 		for (std::size_t i = 0; i < entries_.size(); ++i)
 		{
@@ -165,6 +255,7 @@ private:
 	std::size_t capacity_ = kDefaultTraceEntries;
 	std::uint64_t total_ = 0;
 	std::uint64_t dropped_ = 0;
+	std::uint64_t filtered_ = 0;
 };
 
 class TraceRecorder
@@ -201,6 +292,12 @@ public:
 		{
 			return;
 		}
+		const std::size_t index = static_cast<std::size_t>(stream);
+		if (!config_.matches(a, b, c, d, detail))
+		{
+			streams_[index].record_filtered();
+			return;
+		}
 		TraceEntry entry;
 		entry.seq = next_seq_++;
 		entry.a = a;
@@ -208,7 +305,7 @@ public:
 		entry.c = c;
 		entry.d = d;
 		entry.detail = std::move(detail);
-		streams_[static_cast<std::size_t>(stream)].push(entry);
+		streams_[index].push(entry);
 	}
 
 	const TraceBuffer& buffer(Stream stream) const
@@ -238,6 +335,16 @@ public:
 			out << '"' << stream_name(static_cast<Stream>(i)) << "\":";
 			out << streams_[i].to_json();
 		}
+		out << ",\"filters\":[";
+		for (std::size_t i = 0; i < config_.filters.size(); ++i)
+		{
+			if (i != 0)
+			{
+				out << ',';
+			}
+			append_json_string(out, config_.filters[i].to_string());
+		}
+		out << ']';
 		if (config_.rsx && !rsx_json.empty())
 		{
 			out << ",\"rsx\":" << rsx_json;

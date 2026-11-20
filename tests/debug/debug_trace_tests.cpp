@@ -22,6 +22,8 @@ namespace {
 
 using cellforge::debug::Stream;
 using cellforge::debug::TraceConfig;
+using cellforge::debug::TraceField;
+using cellforge::debug::TraceFilter;
 using cellforge::debug::TraceRecorder;
 
 std::uint32_t li(std::uint32_t rt, std::int16_t imm)
@@ -56,6 +58,25 @@ void program(cellforge::memory::MemorySpace& mem, std::uint32_t ea,
 bool contains(const std::string& text, const std::string& needle)
 {
 	return text.find(needle) != std::string::npos;
+}
+
+TraceFilter numeric_filter(TraceField field, std::uint32_t min, std::uint32_t max)
+{
+	TraceFilter filter;
+	filter.field = field;
+	filter.has_min = true;
+	filter.has_max = true;
+	filter.min = min;
+	filter.max = max;
+	return filter;
+}
+
+TraceFilter detail_filter(const std::string& text)
+{
+	TraceFilter filter;
+	filter.field = TraceField::Detail;
+	filter.text = text;
+	return filter;
 }
 
 std::vector<std::uint8_t> read_sample(const std::string& path)
@@ -270,4 +291,69 @@ TEST(DebugTrace, RsxJsonIsEmbeddedOnlyWhenEnabled)
 	TraceRecorder disabled(disabled_config);
 	EXPECT_FALSE(contains(disabled.to_json("{\"schema\":9}"),
 	                      "\"rsx\":{\"schema\":9}"));
+}
+
+TEST(DebugTrace, NumericFilterKeepsMatchingRecordsAndCountsSkips)
+{
+	TraceConfig config;
+	config.dma = true;
+	config.filters.push_back(numeric_filter(TraceField::B, 0x104, 0x108));
+	TraceRecorder trace(config);
+
+	trace.record(Stream::Dma, 1, 0x100, 0x200, 16, "first");
+	trace.record(Stream::Dma, 1, 0x104, 0x204, 16, "second");
+	trace.record(Stream::Dma, 1, 0x108, 0x208, 16, "third");
+	trace.record(Stream::Dma, 1, 0x10c, 0x20c, 16, "fourth");
+
+	const auto& entries = trace.buffer(Stream::Dma).entries();
+	ASSERT_EQ(entries.size(), 2u);
+	EXPECT_EQ(entries[0].detail, "second");
+	EXPECT_EQ(entries[1].detail, "third");
+	EXPECT_EQ(trace.buffer(Stream::Dma).filtered(), 2u);
+	EXPECT_TRUE(contains(trace.to_json(), "\"filtered\":2"));
+	EXPECT_TRUE(contains(trace.to_json(), "\"filters\":[\"b=0x104:0x108\"]"));
+}
+
+TEST(DebugTrace, FiltersAreAndedWithDetailSubstring)
+{
+	TraceConfig config;
+	config.dma = true;
+	config.filters.push_back(detail_filter("put"));
+	config.filters.push_back(numeric_filter(TraceField::D, 16, 16));
+	TraceRecorder trace(config);
+
+	trace.record(Stream::Dma, 1, 0x100, 0x200, 16, "put");
+	trace.record(Stream::Dma, 1, 0x104, 0x204, 16, "get");
+	trace.record(Stream::Dma, 1, 0x108, 0x208, 8, "put");
+	trace.record(Stream::Dma, 1, 0x10c, 0x20c, 16, "proxy put");
+
+	const auto& entries = trace.buffer(Stream::Dma).entries();
+	ASSERT_EQ(entries.size(), 2u);
+	EXPECT_EQ(entries[0].detail, "put");
+	EXPECT_EQ(entries[1].detail, "proxy put");
+	EXPECT_EQ(trace.buffer(Stream::Dma).filtered(), 2u);
+	EXPECT_TRUE(contains(trace.to_json(), "\"filters\":[\"detail=put\",\"d=0x10\"]"));
+}
+
+TEST(DebugTrace, PpuRangeFilterUsesPcField)
+{
+	using cellforge::ppu::PpuState;
+	cellforge::memory::MemorySpace mem;
+	program(mem, 0x100, {li(3, 1), li(4, 2), li(5, 3)});
+	PpuState state{mem};
+	state.nia = 0x100;
+
+	TraceConfig config;
+	config.ppu = true;
+	config.filters.push_back(numeric_filter(TraceField::A, 0x104, 0x108));
+	TraceRecorder trace(config);
+	cellforge::ppu::ppu_run(state, 3, &trace, 7);
+
+	const auto& entries = trace.buffer(Stream::Ppu).entries();
+	ASSERT_EQ(entries.size(), 2u);
+	EXPECT_EQ(entries[0].seq, 0u);
+	EXPECT_EQ(entries[0].a, 0x104u);
+	EXPECT_EQ(entries[1].seq, 1u);
+	EXPECT_EQ(entries[1].a, 0x108u);
+	EXPECT_EQ(trace.buffer(Stream::Ppu).filtered(), 1u);
 }
