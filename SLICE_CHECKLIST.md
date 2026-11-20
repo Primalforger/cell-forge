@@ -58,21 +58,63 @@ events, and explicit system-menu/exit producers are available to the host. All
 five local GCM samples now boot under a two-frame `SystemLoop` with assertions
 for import resolution, draws/flips, clean stop, and sysutil pending/dispatch
 state. PPU boots can now dump the active thread's next instructions, GPRs,
-LR/CTR/CR/XER/FPSCR, and key special registers through `--dump-ppu`. No local
-guest image imports networking,
+LR/CTR/CR/XER/FPSCR, and key special registers through `--dump-ppu`. SPU boots
+can now dump the active thread's next instructions, GPRs, status/PC/LR/SP,
+local store, channels, and DMA queue state through `--dump-spu`. Guest memory
+can now be dumped with address-space labels and side-effect-free MMIO
+annotations through `--dump-mem`. No local guest image imports networking,
 so SYS-08 preserves the unresolved-import boundary instead of exposing host
-sockets. This snapshot follows the repository state on 2026-11-20; some of the
-implementation is in the working tree and uncommitted.
+sockets. This snapshot follows the repository state on 2026-11-20; generated
+`captures/` artifacts remain untracked.
 
 ## Active slice
 
-DBG-02 - SPU disassembly/state diagnostics: add a deterministic dump of the
-active SPU thread's next instructions, GPRs, status/PC/LR/SP, channels, and DMA
-queues, expose it through a narrow kernel/CLI seam, and verify it on a synthetic
-SPU guest and one local SPU test image. A real-title run remains a separate
-candidate once a suitable local image is available.
+DBG-04 - Breakpoints, watchpoints where practical, and thread inspection.
 
 ## Last completed slice
+
+### DBG-03 - Memory viewer with address-space and MMIO annotations
+
+- [x] Added a bounded deterministic `memory_dump()` over guest RAM, RSX local
+  memory, RawSPU local stores, RawSPU register blocks, gaps, and unmapped local
+  stores with 16-byte rows, big-endian words, ASCII, and a 16-row cap.
+- [x] MMIO register rows identify attachment state and skip device reads, so
+  dumps cannot trigger register side effects.
+- [x] Exposed the dump through `boot_elf`/`boot_image` as opt-in start/byte
+  arguments and through `--dump-mem <start-ea>:<byte-count>` in the CLI; normal
+  boots remain unchanged.
+- [x] Added formatter tests for RAM, RSX memory, RawSPU local stores, register
+  rows, gaps, unmapped stores, truncation, and top-of-address-space wrap, plus
+  seam tests for default, synthetic, and local-image dumps.
+- [x] Added nine focused tests. The full 1,650-test suite passes.
+
+**Acceptance:** met for memory diagnostics. The dump is deterministic, bounded,
+side-effect-free, and verified on synthetic memory plus synthetic and local PPU
+images. It is a diagnostic surface, not a full debugger memory UI.
+
+## Previously completed slices
+
+### DBG-02 - SPU disassembly/state diagnostics
+
+- [x] Added a deterministic textual SPU disassembler over the existing
+  `SpuOpcode` decoder, covering branch, immediate, channel, SPR, local-store,
+  three/four-operand, and system instruction groups with raw words.
+- [x] Added `spu_state_dump()` and `PpuKernel::spu_state_dump()` to snapshot the
+  selected SPU's status/PC/NPC, GPRs, local store, event and MFC channels, tag
+  and mailbox state, synchronous DMA view, and a bounded instruction window.
+  SPU has no dedicated LR/SP state, so the dump reports `srr0` as LR and GPR r1
+  as the ABI stack pointer.
+- [x] Exposed the dump through `boot_elf`/`boot_image` as an opt-in instruction
+  count and through `--dump-spu <n>` in the CLI; normal runs remain unchanged.
+- [x] Added formatter tests, a synthetic state dump, a synthetic SPU guest with
+  exact register/state assertions, a local SPU image dump check on `prog1.elf`,
+  and a kernel test that verifies the last stepped RawSPU is selected.
+- [x] Added five focused tests. The full 1,641-test suite passes.
+
+**Acceptance:** met for SPU diagnostics. The dump is deterministic, reads the
+active direct SPU image or the kernel's last stepped SPU, and is verified on a
+synthetic guest, a kernel RawSPU, and one local SPU test image. It is a
+diagnostic surface, not a full source-level debugger.
 
 ### DBG-01 - PPU disassembly/state diagnostics
 
@@ -93,8 +135,6 @@ candidate once a suitable local image is available.
 live active thread rather than the caller-copied final state, and is verified on
 both a synthetic guest and a real local homebrew image. It is a diagnostic
 surface, not a full source-level debugger.
-
-## Previous completed slice
 
 ### VAL-06 - Local GCM homebrew regression sweep
 
@@ -716,9 +756,13 @@ matches the CPU reference within the documented tolerance, and a
 - [x] DBG-01 — PPU disassembly view with register and special-register state.
   Textual decoder-backed disassembly, live active-thread GPR/SPR dump, bounded
   instruction window, and opt-in `--dump-ppu` CLI output are complete.
-- [ ] DBG-02 — SPU disassembly/state view including local store, channels, and
-  DMA queues.
-- [ ] DBG-03 — Memory viewer with address-space and MMIO annotations.
+- [x] DBG-02 — SPU disassembly/state view including local store, channels, and
+  DMA queues. Decoder-backed disassembly, active-SPU GPR/status/local-store/
+  channel/DMA dump, bounded instruction window, and opt-in `--dump-spu` CLI
+  output are complete.
+- [x] DBG-03 — Memory viewer with address-space and MMIO annotations. Bounded
+  deterministic RAM/RSX/SPU dumps, address-space labels, side-effect-free MMIO
+  register rows, and opt-in `--dump-mem` output are complete.
 - [ ] DBG-04 — Breakpoints, watchpoints where practical, and thread inspection.
 - [ ] DBG-05 — Configurable PPU instruction, SPU instruction, DMA, mailbox,
   syscall, and RSX command traces.
@@ -881,4 +925,6 @@ The checklist above carries the full roadmap into actionable slices:
 | 2026-11-20 | SYS-11 sysutil event producers | Added idempotent host producers for drawing begin/end, system-menu open/close, and exit-game requests, with unobserved events skipped and state cleared on reset. Published flips emit `DRAWING_BEGIN`; host frame stops emit `DRAWING_END` without treating the frame cap as a user exit. Extended callback descriptor resolution to accept the caller TOC so real homebrew callbacks run. | Debug build; 4 new sysutil/GCM tests passed; full 1,626-test suite passed; `--run-frames 2 gs_gcm_handle_system_cmd.elf` stopped cleanly with no sysutil callback errors. |
 | 2026-11-20 | VAL-06 GCM homebrew sweep | Added a parameterized two-frame system-loop regression over basic-triangle, cube, handle-system-cmd, hello-world, and tetris, asserting resolved imports, draws/flips, clean host stop, frame callbacks, and sysutil callback registration/dispatch/pending state. `BootResult` and CLI now expose sysutil callback counts. | Debug build; 5 new sweep tests passed; full 1,631-test suite passed; all five samples stopped cleanly with `--run-frames 2`. |
 | 2026-11-20 | DBG-01 PPU state diagnostics | Added a decoder-backed textual PPU disassembler, `PpuKernel::ppu_state_dump()`, opt-in `boot_elf`/`boot_image` dump counts, and CLI `--dump-ppu <n>` output with GPRs, LR/CTR/CR/XER/FPSCR, special registers, and next instructions. | Debug build; 5 focused formatter/dump tests passed; full 1,636-test suite passed; `--dump-ppu 6 --run-frames 2 gs_gcm_handle_system_cmd.elf` produced a stable live-thread dump. |
+| 2026-11-20 | DBG-02 SPU state diagnostics | Added a decoder-backed textual SPU disassembler, `spu_state_dump()`, `PpuKernel::spu_state_dump()` with last-stepped RawSPU tracking, opt-in `boot_elf`/`boot_image` dump counts, and CLI `--dump-spu <n>` output with GPRs, status/PC/LR/SP, local store, channels, tag/mailbox state, synchronous DMA view, and next instructions. | Debug build; 5 focused formatter/dump/kernel tests passed; full 1,641-test suite passed; `--dump-spu 4 tests/spu/data/prog1.elf` produced a stable local-image dump. |
+| 2026-11-20 | DBG-03 memory viewer | Added bounded deterministic `memory_dump()` over RAM, RSX local memory, RawSPU local stores/registers, gaps, and unmapped stores, with big-endian words, ASCII, address-space labels, a 16-row cap, and side-effect-free MMIO register rows. Extended `boot_elf`/`boot_image` with opt-in start/byte arguments and CLI `--dump-mem <ea>:<bytes>` output. | Debug build; 9 focused formatter/seam tests passed; full 1,650-test suite passed; `--dump-mem 0x100:32 tests/ppu/data/homebrew.elf` produced a stable annotated dump. |
 

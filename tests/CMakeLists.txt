@@ -3,7 +3,10 @@ add_executable(cellforge_tests
     emulator/system_loop_tests.cpp
     emulator/gcm_sample_tests.cpp
     emulator/ppu_dump_tests.cpp
+    emulator/spu_dump_tests.cpp
+    emulator/memory_dump_tests.cpp
     spu/spu_decoder_tests.cpp
+    spu/spu_disassembler_tests.cpp
 
     spu/spu_arithmetic_tests.cpp
     spu/spu_branch_tests.cpp
@@ -29,6 +32,7 @@ add_executable(cellforge_tests
 
     memory/mmio_tests.cpp
     memory/local_memory_tests.cpp
+    memory/memory_dump_tests.cpp
 
     kernel/kernel_tests.cpp
     kernel/kernel_thread_introspection_tests.cpp

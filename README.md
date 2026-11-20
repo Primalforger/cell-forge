@@ -12,7 +12,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 1560 tests)
+- Unit testing (GoogleTest, 1650 tests)
 - Basic CLI executable
 
 Implemented so far:
@@ -23,7 +23,8 @@ Implemented so far:
   control registers with their real proxy transfers, and a run-control lifecycle
   that starts, stops, and publishes `SPU_Status`/`SPU_NPC`
 - **Memory** â€” 256 MiB main RAM, heap allocator, memory containers, shared
-  memory mapper
+  memory mapper, and a bounded annotated guest-memory dump with address-space
+  labels and side-effect-free MMIO register rows
 - **Kernel** â€” 224 syscalls across threads, processes, synchronization,
   events, timers, filesystem, PRX, and `sys_game`; a deterministic
   cooperative thread scheduler; and the first `sysPrxForUser` entry points
@@ -1389,11 +1390,25 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   DEC/timebase/VRSAVE, and the next `n` instructions with raw words and decoded
   operands; normal boots do not pay for the dump. Five focused formatter/dump
   tests and the full 1,636-test suite pass.
+- DBG-02 adds decoder-backed SPU disassembly and a live active-SPU state dump.
+  `--dump-spu <n>` prints all 128 GPRs, status/PC/NPC, `lr` from `srr0`, `sp`
+  from GPR r1, a local-store window, event/MFC channels, tag/mailbox state, the
+  synchronous DMA view, and the next `n` instructions with raw words and decoded
+  operands. Kernel boots dump the last stepped RawSPU; normal boots do not pay
+  for the dump. Five focused formatter/dump/kernel tests and the full
+  1,641-test suite pass.
+- DBG-03 adds a bounded deterministic guest-memory dump.
+  `--dump-mem <start-ea>:<byte-count>` prints 16-byte rows with big-endian words
+  and ASCII, labels RAM/RSX local memory/RawSPU local stores/registers/gaps, and
+  skips MMIO register reads so the dump has no device side effects. Requests over
+  16 rows are truncated in the output; normal boots do not pay for the dump.
+  Nine focused formatter/seam tests and the full 1,650-test suite pass.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
   <output.json> <path-to-gs_gcm_cube.elf>`.
 - Diagnostics commands: `cellforge.exe --dump-frame <frame.ppm> --rsx-stats
-  <stats.json> --rsx-trace <trace.json> --dump-ppu 16 <image>`.
+  <stats.json> --rsx-trace <trace.json> --dump-ppu 16 --dump-spu 16
+  --dump-mem 0x100:32 <image>`.
 - Audio probe: `cellforge.exe --audio-probe <audio.json>` opens the default
   playback device, pushes 128 stereo blocks, drains, shuts down, and writes the
   buffer/lifecycle statistics as JSON.

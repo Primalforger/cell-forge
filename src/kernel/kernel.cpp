@@ -8,6 +8,7 @@
 #include "../ppu/disassembler.h"
 #include "../ppu/far_jump.h"
 #include "../ppu/interpreter.h"
+#include "../spu/disassembler.h"
 #include "../spu/interpreter.h"
 #include "../ppu/loader.h"
 #include "../ppu/state.h"
@@ -9561,8 +9562,9 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 			// RunCntl stop is synchronous, would resurrect an SPU the stop had just
 			// stopped. RUNNING is the reference's own gate: the SPU thread only runs
 			// while the control register holds a RUN request.
-			for (auto& spu : spus_)
+			for (std::size_t index = 0; index < spus_.size(); ++index)
 			{
+				KernelSpu& spu = spus_[index];
 				if (spu.alive && spu.state != nullptr && !spu.state->halted &&
 				    (spu.state->status & spu::kSpuStatusRunning))
 				{
@@ -9571,6 +9573,7 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 					// quantum sees time advance with it.
 					spu.state->dec_now = guest_time_ns_;
 					spu::spu_run(*spu.state, budget);
+					active_spu_ = index;
 				}
 			}
 		}
@@ -10151,6 +10154,42 @@ std::string PpuKernel::ppu_state_dump(std::size_t instruction_count) const
 		}
 		out << '\n';
 	}
+	return out.str();
+}
+
+std::string PpuKernel::spu_state_dump(std::size_t instruction_count) const
+{
+	std::ostringstream out;
+	if (spus_.empty())
+	{
+		out << "spu: no active thread\n";
+		return out.str();
+	}
+
+	const auto usable = [this](std::size_t index) {
+		return index < spus_.size() && spus_[index].alive && spus_[index].state != nullptr;
+	};
+	std::size_t index = active_spu_;
+	if (!usable(index))
+	{
+		for (index = 0; index < spus_.size(); ++index)
+		{
+			if (usable(index))
+			{
+				break;
+			}
+		}
+	}
+	if (!usable(index))
+	{
+		out << "spu: no active thread\n";
+		return out.str();
+	}
+
+	const KernelSpu& spu = spus_[index];
+	out << "spu thread: id=" << std::dec << spu.id << " alive=" << (spu.alive ? 1 : 0)
+	    << " isolated=" << (spu.isolated ? 1 : 0) << '\n';
+	out << spu::spu_state_dump(*spu.state, instruction_count);
 	return out.str();
 }
 

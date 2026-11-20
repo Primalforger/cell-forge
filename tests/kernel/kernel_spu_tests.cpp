@@ -1,6 +1,7 @@
 #include <cstdint>
 #include <cstring>
 #include <iostream>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -900,6 +901,48 @@ TEST(SpuSlotWiring, SpuProgramExecutesAfterMmioStart)
 	ASSERT_EQ(mem.write_u32(reg_ea(0, reg::kSpuRunCntl), 1u), AccessResult::ok);
 	spu::spu_run(*k.spu_at(0).state, 16);
 	ASSERT_TRUE(k.spu_at(0).state->halted);
+}
+
+TEST(SpuSlotWiring, StateDumpReportsTheLastSteppedSpu)
+{
+	MemorySpace mem;
+	PpuKernel k;
+
+	std::vector<std::uint32_t> words{
+		li(3, 6), li(4, 5), li(11, kSysSpuInitialize), sc_inst(),
+		li(3, 0x2000), li(11, kSysRawSpuCreate), sc_inst(),
+		lis(4, 0xE004), ori(4, 4, 0x401C), li(3, 1), stw(3, 4, 0),
+	};
+	for (int i = 0; i < 8192; ++i)
+	{
+		words.push_back(ori(0, 0, 0));
+	}
+	words.push_back(li(3, 0));
+	words.push_back(li(11, kSysProcessExit));
+	words.push_back(sc_inst());
+
+	std::uint32_t at = 0x3000;
+	for (std::uint32_t word : words)
+	{
+		put32(mem.raw() + at, word);
+		at += 4;
+	}
+	PpuState st{mem};
+	st.nia = 0x3000;
+	const KernelRunResult r = k.run(st, 20000);
+	ASSERT_TRUE(r.exited) << "illegal=" << r.illegal << " pc=0x" << std::hex << r.illegal_pc
+	                      << " word=0x" << r.illegal_word << " deadlock=" << r.deadlock;
+	ASSERT_EQ(k.spu_count(), 1u);
+	ASSERT_TRUE(k.spu_at(0).state != nullptr);
+	ASSERT_TRUE(k.spu_at(0).state->halted);
+
+	const std::string dump = k.spu_state_dump(2);
+	const auto contains = [&dump](const char* needle) {
+		return dump.find(needle) != std::string::npos;
+	};
+	EXPECT_TRUE(contains("spu thread: id=0 alive=1 isolated=0"));
+	EXPECT_TRUE(contains("instructions:"));
+	EXPECT_TRUE(contains("STOP signal=0x0000"));
 }
 
 TEST(SpuSlotWiring, AnUnstartedSpuIsNotScheduled)

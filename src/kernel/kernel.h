@@ -1292,6 +1292,7 @@ public:
 	// Human-readable scheduler/thread snapshot used by deadlock diagnostics.
 	std::string thread_state_summary() const;
 	std::string ppu_state_dump(std::size_t instruction_count = 8) const;
+	std::string spu_state_dump(std::size_t instruction_count = 8) const;
 	const PpuVirtualThread& thread_at(std::size_t i) const;
 
 	std::size_t mutex_count() const;
@@ -2144,6 +2145,7 @@ private:
 	std::vector<KernelIntTag> int_tags_;
 	std::vector<KernelIntServ> int_servs_;
 	std::vector<KernelSpu> spus_;         // raw/isolated spu slots (id == index)
+	std::size_t active_spu_ = 0;          // last stepped raw spu slot
 	bool spu_initialized_ = false;        // sys_spu_initialize has run
 	u32 spu_max_raw_ = 0;                 // max_raw limit from sys_spu_initialize
 	std::vector<KernelMemAlloc> mem_allocs_;     // live sys_memory_allocate blocks

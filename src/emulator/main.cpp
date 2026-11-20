@@ -37,6 +37,9 @@ struct Options
     std::uint64_t run_frames = 0;
     std::uint64_t max_steps = 0;
     std::size_t ppu_dump_instructions = 0;
+    std::size_t spu_dump_instructions = 0;
+    std::uint32_t memory_dump_ea = 0;
+    std::size_t memory_dump_bytes = 0;
     bool window = false;
     bool audio = false;
 };
@@ -52,6 +55,8 @@ void print_banner() {
     fmt::print("  --audio-probe <out.json>  open the host audio device and write probe stats\n");
     fmt::print("  --max-steps <n>           cap the PPU step budget for a diagnostic run\n");
     fmt::print("  --dump-ppu <n>            dump PPU registers and n next instructions\n");
+    fmt::print("  --dump-spu <n>            dump SPU registers and n next instructions\n");
+    fmt::print("  --dump-mem <ea>:<bytes>   dump guest memory with address-space annotations\n");
     fmt::print("  --run-frames <n>          run a paced host loop for n completed frames\n");
     fmt::print("  --window                  present completed frames in an SDL window\n");
     fmt::print("  --audio                   pump host audio from the system loop\n");
@@ -61,6 +66,8 @@ bool parse_options(int argc, char* argv[], Options& options, std::string& error)
     std::string frames_text;
     std::string max_steps_text;
     std::string ppu_dump_text;
+    std::string spu_dump_text;
+    std::string dump_mem_text;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         if (arg == "--version") {
@@ -160,6 +167,58 @@ bool parse_options(int argc, char* argv[], Options& options, std::string& error)
                 options.ppu_dump_instructions = static_cast<std::size_t>(count);
             } catch (...) {
                 error = "--dump-ppu requires a positive instruction count";
+                return false;
+            }
+            continue;
+        }
+        matched = take("--dump-spu", spu_dump_text);
+        if (matched < 0) {
+            return false;
+        }
+        if (matched > 0) {
+            try {
+                std::size_t used = 0;
+                const auto count = std::stoull(spu_dump_text, &used);
+                if (used != spu_dump_text.size() || count == 0) {
+                    error = "--dump-spu requires a positive instruction count";
+                    return false;
+                }
+                options.spu_dump_instructions = static_cast<std::size_t>(count);
+            } catch (...) {
+                error = "--dump-spu requires a positive instruction count";
+                return false;
+            }
+            continue;
+        }
+        matched = take("--dump-mem", dump_mem_text);
+        if (matched < 0) {
+            return false;
+        }
+        if (matched > 0) {
+            const std::size_t colon = dump_mem_text.find(':');
+            if (colon == std::string::npos || colon == 0 || colon + 1 == dump_mem_text.size()) {
+                error = "--dump-mem requires <start-ea>:<byte-count>";
+                return false;
+            }
+            const std::string start_text = dump_mem_text.substr(0, colon);
+            const std::string bytes_text = dump_mem_text.substr(colon + 1);
+            try {
+                std::size_t used = 0;
+                const auto start = std::stoull(start_text, &used, 0);
+                if (used != start_text.size() || start > 0xffffffffull) {
+                    error = "--dump-mem requires a 32-bit start address";
+                    return false;
+                }
+                used = 0;
+                const auto bytes = std::stoull(bytes_text, &used, 0);
+                if (used != bytes_text.size() || bytes == 0 || bytes > 0xffffffffull) {
+                    error = "--dump-mem requires a positive byte count";
+                    return false;
+                }
+                options.memory_dump_ea = static_cast<std::uint32_t>(start);
+                options.memory_dump_bytes = static_cast<std::size_t>(bytes);
+            } catch (...) {
+                error = "--dump-mem requires <start-ea>:<byte-count>";
                 return false;
             }
             continue;
@@ -325,6 +384,12 @@ void print_result(const cellforge::BootResult& r) {
     if (!r.ppu_state_dump.empty()) {
         fmt::print("ppu state:\n{}", r.ppu_state_dump);
     }
+    if (!r.spu_state_dump.empty()) {
+        fmt::print("spu state:\n{}", r.spu_state_dump);
+    }
+    if (!r.memory_dump.empty()) {
+        fmt::print("{}", r.memory_dump);
+    }
     fmt::print("steps        : {}\n", r.steps);
     if (r.watch_present) {
         fmt::print("watch        : 0x{:08x} 0x{:08x} -> 0x{:08x}\n", r.watch_ea,
@@ -473,7 +538,10 @@ int main(int argc, char* argv[]) {
 
     const cellforge::BootResult r =
         cellforge::boot_image(options.image, max_steps, &devices,
-                              options.ppu_dump_instructions);
+                               options.ppu_dump_instructions,
+                               options.spu_dump_instructions,
+                               options.memory_dump_ea,
+                               options.memory_dump_bytes);
     if (options.run_frames != 0)
         loop.shutdown();
     print_result(r);

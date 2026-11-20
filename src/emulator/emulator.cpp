@@ -9,10 +9,12 @@
 
 #include "../loader/iso9660.h"
 #include "../loader/self.h"
+#include "../memory/memory_dump.h"
 #include "../memory/memory_space.h"
 #include "../kernel/kernel.h"
 #include "../ppu/interpreter.h"
 #include "../ppu/loader.h"
+#include "../spu/disassembler.h"
 #include "../spu/interpreter.h"
 #include "../spu/loader.h"
 
@@ -242,8 +244,11 @@ bool seed_disc_storage(const std::shared_ptr<loader::IsoImage>& iso, kernel::Sto
 }
 
 BootResult boot_decrypted_self(const loader::SelfDecryptResult& decrypted,
-                               std::uint64_t max_steps, EmulatedDevices* devices,
-                               std::size_t ppu_dump_instructions)
+                                std::uint64_t max_steps, EmulatedDevices* devices,
+                                std::size_t ppu_dump_instructions,
+                                std::size_t spu_dump_instructions,
+                                std::uint32_t memory_dump_ea,
+                                std::size_t memory_dump_bytes)
 {
 	BootResult result;
 	result.was_self = true;
@@ -263,7 +268,8 @@ BootResult boot_decrypted_self(const loader::SelfDecryptResult& decrypted,
 		          static_cast<std::streamsize>(decrypted.elf.size()));
 	}
 	BootResult booted = boot_elf(decrypted.elf.data(), decrypted.elf.size(), max_steps, devices,
-	                             ppu_dump_instructions);
+	                             ppu_dump_instructions, spu_dump_instructions, memory_dump_ea,
+	                             memory_dump_bytes);
 	booted.was_self = true;
 	booted.self_revision = result.self_revision;
 	booted.self_program_type = result.self_program_type;
@@ -274,7 +280,9 @@ BootResult boot_decrypted_self(const loader::SelfDecryptResult& decrypted,
 } // namespace
 
 BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max_steps,
-                    EmulatedDevices* devices, std::size_t ppu_dump_instructions)
+                     EmulatedDevices* devices, std::size_t ppu_dump_instructions,
+                     std::size_t spu_dump_instructions, std::uint32_t memory_dump_ea,
+                     std::size_t memory_dump_bytes)
 {
 	BootResult r = probe_first(elf, size);
 	if (!r.error.empty())
@@ -462,6 +470,17 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 		{
 			r.ppu_state_dump = kern.ppu_state_dump(ppu_dump_instructions);
 		}
+		if (spu_dump_instructions != 0)
+		{
+			r.spu_state_dump = kern.spu_state_dump(spu_dump_instructions);
+		}
+		if (memory_dump_bytes != 0)
+		{
+			const std::uint32_t dump_bytes = memory_dump_bytes > 0xffffffffull
+			                                     ? 0xffffffffu
+			                                     : static_cast<std::uint32_t>(memory_dump_bytes);
+			r.memory_dump = memory::memory_dump(mem, memory_dump_ea, dump_bytes);
+		}
 		r.exited = run.exited;
 		r.exit_code = run.exit_code;
 		r.syscall_unhandled = run.unhandled_syscall;
@@ -557,6 +576,20 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 		r.step_limit = run.step_limit;
 		r.steps = run.steps;
 		r.cpu_signal = run.signal;
+		if (spu_dump_instructions != 0)
+		{
+			std::ostringstream dump;
+			dump << "spu thread: direct image\n";
+			dump << spu::spu_state_dump(state, spu_dump_instructions);
+			r.spu_state_dump = dump.str();
+		}
+		if (memory_dump_bytes != 0)
+		{
+			const std::uint32_t dump_bytes = memory_dump_bytes > 0xffffffffull
+			                                     ? 0xffffffffu
+			                                     : static_cast<std::uint32_t>(memory_dump_bytes);
+			r.memory_dump = memory::memory_dump(mem, memory_dump_ea, dump_bytes);
+		}
 		r.ok = true;
 		return r;
 	}
@@ -566,7 +599,9 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 }
 
 BootResult boot_image(const std::string& path, std::uint64_t max_steps,
-                      EmulatedDevices* devices, std::size_t ppu_dump_instructions)
+                       EmulatedDevices* devices, std::size_t ppu_dump_instructions,
+                       std::size_t spu_dump_instructions, std::uint32_t memory_dump_ea,
+                       std::size_t memory_dump_bytes)
 {
 	auto iso = std::make_shared<loader::IsoImage>();
 	std::string error;
@@ -601,7 +636,8 @@ BootResult boot_image(const std::string& path, std::uint64_t max_steps,
 		}
 		const loader::SelfDecryptResult decrypted =
 			loader::decrypt_self(eboot.data(), eboot.size());
-		result = boot_decrypted_self(decrypted, max_steps, &devs, ppu_dump_instructions);
+		result = boot_decrypted_self(decrypted, max_steps, &devs, ppu_dump_instructions,
+		                             spu_dump_instructions, memory_dump_ea, memory_dump_bytes);
 		result.was_iso = true;
 		return result;
 	}
@@ -623,10 +659,12 @@ BootResult boot_image(const std::string& path, std::uint64_t max_steps,
 	{
 		const loader::SelfDecryptResult decrypted =
 			loader::decrypt_self(data.data(), data.size());
-		return boot_decrypted_self(decrypted, max_steps, devices, ppu_dump_instructions);
+		return boot_decrypted_self(decrypted, max_steps, devices, ppu_dump_instructions,
+		                           spu_dump_instructions, memory_dump_ea, memory_dump_bytes);
 	}
 
-	return boot_elf(data.data(), data.size(), max_steps, devices, ppu_dump_instructions);
+	return boot_elf(data.data(), data.size(), max_steps, devices, ppu_dump_instructions,
+	                spu_dump_instructions, memory_dump_ea, memory_dump_bytes);
 }
 
 } // namespace cellforge

@@ -1,4 +1,5 @@
 add_library(cellforge_spu
+    disassembler.cpp
     interpreter.cpp
     jit/jit.cpp
     loader.cpp

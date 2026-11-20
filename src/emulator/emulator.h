@@ -69,6 +69,8 @@ struct BootResult
 	std::uint64_t sysutil_callback_read_count = 0;
 	std::size_t sysutil_pending_callbacks = 0;
 	std::string ppu_state_dump;
+	std::string spu_state_dump;
+	std::string memory_dump;
 
 	bool was_self = false;
      // input was a decrypted SELF image
@@ -107,14 +109,20 @@ struct BootResult
 // guest address; the MMIO window is a separate mechanism and no device is
 // attached to it here.
 BootResult boot_elf(const std::uint8_t* elf, std::size_t size,
-                    std::uint64_t max_steps = 1ull << 22, EmulatedDevices* devices = nullptr,
-                    std::size_t ppu_dump_instructions = 0);
+                     std::uint64_t max_steps = 1ull << 22, EmulatedDevices* devices = nullptr,
+                     std::size_t ppu_dump_instructions = 0,
+                     std::size_t spu_dump_instructions = 0,
+                     std::uint32_t memory_dump_ea = 0,
+                     std::size_t memory_dump_bytes = 0);
 
 // Boot a file path. ISO9660 images are searched for PS3_GAME/USRDIR/EBOOT.BIN;
 // SELF images are decrypted to an ELF before loading. Plain ELF paths behave
 // like boot_elf. `was_self` / `was_iso` in the result report which path was used.
 BootResult boot_image(const std::string& path,
-                      std::uint64_t max_steps = 1ull << 22, EmulatedDevices* devices = nullptr,
-                      std::size_t ppu_dump_instructions = 0);
+                       std::uint64_t max_steps = 1ull << 22, EmulatedDevices* devices = nullptr,
+                       std::size_t ppu_dump_instructions = 0,
+                       std::size_t spu_dump_instructions = 0,
+                       std::uint32_t memory_dump_ea = 0,
+                       std::size_t memory_dump_bytes = 0);
 
 } // namespace cellforge
