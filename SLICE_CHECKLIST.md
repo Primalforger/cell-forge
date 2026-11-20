@@ -62,35 +62,41 @@ LR/CTR/CR/XER/FPSCR, and key special registers through `--dump-ppu`. SPU boots
 can now dump the active thread's next instructions, GPRs, status/PC/LR/SP,
 local store, channels, and DMA queue state through `--dump-spu`. Guest memory
 can now be dumped with address-space labels and side-effect-free MMIO
-annotations through `--dump-mem`. No local guest image imports networking,
+annotations through `--dump-mem`. Runs can now stop at configured PPU/SPU
+breakpoints or main-RAM write watchpoints and print a bounded scheduler/thread
+snapshot through `--debug-threads`. No local guest image imports networking,
 so SYS-08 preserves the unresolved-import boundary instead of exposing host
 sockets. This snapshot follows the repository state on 2026-11-20; generated
 `captures/` artifacts remain untracked.
 
 ## Active slice
 
-DBG-04 - Breakpoints, watchpoints where practical, and thread inspection.
+DBG-05 - Configurable PPU instruction, SPU instruction, DMA, mailbox, syscall,
+and RSX command traces.
 
 ## Last completed slice
 
-### DBG-03 - Memory viewer with address-space and MMIO annotations
+### DBG-04 - Breakpoints, watchpoints where practical, and thread inspection
 
-- [x] Added a bounded deterministic `memory_dump()` over guest RAM, RSX local
-  memory, RawSPU local stores, RawSPU register blocks, gaps, and unmapped local
-  stores with 16-byte rows, big-endian words, ASCII, and a 16-row cap.
-- [x] MMIO register rows identify attachment state and skip device reads, so
-  dumps cannot trigger register side effects.
-- [x] Exposed the dump through `boot_elf`/`boot_image` as opt-in start/byte
-  arguments and through `--dump-mem <start-ea>:<byte-count>` in the CLI; normal
-  boots remain unchanged.
-- [x] Added formatter tests for RAM, RSX memory, RawSPU local stores, register
-  rows, gaps, unmapped stores, truncation, and top-of-address-space wrap, plus
-  seam tests for default, synthetic, and local-image dumps.
-- [x] Added nine focused tests. The full 1,650-test suite passes.
+- [x] Added repeatable pre-instruction PPU breakpoints for kernel boots and SPU
+  breakpoints for kernel RawSPUs and direct SPU images. Configured breakpoints
+  switch the scheduler to one-instruction slices; unconfigured boots keep the
+  normal quantum.
+- [x] Added 1-4 byte main-RAM write watchpoints with before/after values and the
+  stopping PC/thread. Read watchpoints, MMIO, and SPU local-store writes are
+  deliberately out of scope.
+- [x] Added a bounded thread/scheduler dump covering PPU thread id, pid, name,
+  priority, state, PC/LR, r3, and syscall plus live RawSPU slots.
+- [x] Extended `BootResult` and the CLI with debug stop details and opt-in
+  `--debug-break-ppu`, `--debug-break-spu`, `--debug-watch`, and
+  `--debug-threads` output; normal boots remain unchanged.
+- [x] Added seven focused kernel/emulator tests. The full 1,657-test suite
+  passes.
 
-**Acceptance:** met for memory diagnostics. The dump is deterministic, bounded,
-side-effect-free, and verified on synthetic memory plus synthetic and local PPU
-images. It is a diagnostic surface, not a full debugger memory UI.
+**Acceptance:** met for practical debugger entry points. Breakpoints are exact
+pre-instruction stops, write watchpoints are deterministic over main RAM, and
+thread inspection is bounded and side-effect-free. This is a diagnostic surface,
+not a full debugger protocol or UI.
 
 ## Previously completed slices
 
@@ -763,7 +769,9 @@ matches the CPU reference within the documented tolerance, and a
 - [x] DBG-03 — Memory viewer with address-space and MMIO annotations. Bounded
   deterministic RAM/RSX/SPU dumps, address-space labels, side-effect-free MMIO
   register rows, and opt-in `--dump-mem` output are complete.
-- [ ] DBG-04 — Breakpoints, watchpoints where practical, and thread inspection.
+- [x] DBG-04 — Breakpoints, watchpoints where practical, and thread inspection.
+  Repeatable PPU/SPU breakpoints, main-RAM write watchpoints, bounded scheduler
+  dumps, and opt-in CLI debug stop output are complete.
 - [ ] DBG-05 — Configurable PPU instruction, SPU instruction, DMA, mailbox,
   syscall, and RSX command traces.
 - [ ] DBG-06 — Trace filtering, bounded buffers, export, and performance-safe
@@ -927,4 +935,5 @@ The checklist above carries the full roadmap into actionable slices:
 | 2026-11-20 | DBG-01 PPU state diagnostics | Added a decoder-backed textual PPU disassembler, `PpuKernel::ppu_state_dump()`, opt-in `boot_elf`/`boot_image` dump counts, and CLI `--dump-ppu <n>` output with GPRs, LR/CTR/CR/XER/FPSCR, special registers, and next instructions. | Debug build; 5 focused formatter/dump tests passed; full 1,636-test suite passed; `--dump-ppu 6 --run-frames 2 gs_gcm_handle_system_cmd.elf` produced a stable live-thread dump. |
 | 2026-11-20 | DBG-02 SPU state diagnostics | Added a decoder-backed textual SPU disassembler, `spu_state_dump()`, `PpuKernel::spu_state_dump()` with last-stepped RawSPU tracking, opt-in `boot_elf`/`boot_image` dump counts, and CLI `--dump-spu <n>` output with GPRs, status/PC/LR/SP, local store, channels, tag/mailbox state, synchronous DMA view, and next instructions. | Debug build; 5 focused formatter/dump/kernel tests passed; full 1,641-test suite passed; `--dump-spu 4 tests/spu/data/prog1.elf` produced a stable local-image dump. |
 | 2026-11-20 | DBG-03 memory viewer | Added bounded deterministic `memory_dump()` over RAM, RSX local memory, RawSPU local stores/registers, gaps, and unmapped stores, with big-endian words, ASCII, address-space labels, a 16-row cap, and side-effect-free MMIO register rows. Extended `boot_elf`/`boot_image` with opt-in start/byte arguments and CLI `--dump-mem <ea>:<bytes>` output. | Debug build; 9 focused formatter/seam tests passed; full 1,650-test suite passed; `--dump-mem 0x100:32 tests/ppu/data/homebrew.elf` produced a stable annotated dump. |
+| 2026-11-20 | DBG-04 debugger entry points | Added repeatable pre-instruction PPU/SPU breakpoints, 1-4 byte main-RAM write watchpoints, bounded PPU/RawSPU thread dumps, and opt-in `DebugOptions` plumbing through `boot_elf`/`boot_image`, `BootResult`, and CLI flags. Configured breakpoints/watchpoints use one-instruction scheduler slices; normal runs keep the standard quantum. | Debug build; 7 focused kernel/emulator tests passed; full 1,657-test suite passed; `--debug-threads --max-steps 8 tests/ppu/data/homebrew.elf` printed a stable thread snapshot and `--debug-break-spu 0x0 tests/spu/data/prog1.elf` stopped before entry. |
 

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace cellforge {
 
@@ -14,6 +15,15 @@ std::string_view version();
 
 // Initialize logging sinks (console and rotating file under the working dir).
 void init_logging();
+
+struct DebugOptions
+{
+	std::vector<std::uint32_t> ppu_breakpoints;
+	std::vector<std::uint32_t> spu_breakpoints;
+	std::uint32_t watch_ea = 0;
+	std::uint32_t watch_bytes = 0;
+	bool dump_threads = false;
+};
 
 // Result of booting an ELF image through the emulator.
 struct BootResult
@@ -71,6 +81,18 @@ struct BootResult
 	std::string ppu_state_dump;
 	std::string spu_state_dump;
 	std::string memory_dump;
+	bool debug_breakpoint_hit = false;
+	bool debug_breakpoint_is_spu = false;
+	std::uint32_t debug_breakpoint_pc = 0;
+	std::uint32_t debug_breakpoint_word = 0;
+	std::size_t debug_breakpoint_thread = 0;
+	bool debug_watchpoint_hit = false;
+	std::uint32_t debug_watchpoint_ea = 0;
+	std::uint32_t debug_watchpoint_before = 0;
+	std::uint32_t debug_watchpoint_after = 0;
+	std::uint32_t debug_watchpoint_pc = 0;
+	std::size_t debug_watchpoint_thread = 0;
+	std::string thread_dump;
 
 	bool was_self = false;
      // input was a decrypted SELF image
@@ -112,8 +134,9 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size,
                      std::uint64_t max_steps = 1ull << 22, EmulatedDevices* devices = nullptr,
                      std::size_t ppu_dump_instructions = 0,
                      std::size_t spu_dump_instructions = 0,
-                     std::uint32_t memory_dump_ea = 0,
-                     std::size_t memory_dump_bytes = 0);
+                      std::uint32_t memory_dump_ea = 0,
+                      std::size_t memory_dump_bytes = 0,
+                      const DebugOptions& debug = {});
 
 // Boot a file path. ISO9660 images are searched for PS3_GAME/USRDIR/EBOOT.BIN;
 // SELF images are decrypted to an ELF before loading. Plain ELF paths behave
@@ -122,7 +145,8 @@ BootResult boot_image(const std::string& path,
                        std::uint64_t max_steps = 1ull << 22, EmulatedDevices* devices = nullptr,
                        std::size_t ppu_dump_instructions = 0,
                        std::size_t spu_dump_instructions = 0,
-                       std::uint32_t memory_dump_ea = 0,
-                       std::size_t memory_dump_bytes = 0);
+                        std::uint32_t memory_dump_ea = 0,
+                        std::size_t memory_dump_bytes = 0,
+                        const DebugOptions& debug = {});
 
 } // namespace cellforge

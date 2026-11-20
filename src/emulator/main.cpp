@@ -40,6 +40,11 @@ struct Options
     std::size_t spu_dump_instructions = 0;
     std::uint32_t memory_dump_ea = 0;
     std::size_t memory_dump_bytes = 0;
+    std::vector<std::uint32_t> ppu_breakpoints;
+    std::vector<std::uint32_t> spu_breakpoints;
+    std::uint32_t watch_ea = 0;
+    std::uint32_t watch_bytes = 0;
+    bool dump_threads = false;
     bool window = false;
     bool audio = false;
 };
@@ -57,6 +62,10 @@ void print_banner() {
     fmt::print("  --dump-ppu <n>            dump PPU registers and n next instructions\n");
     fmt::print("  --dump-spu <n>            dump SPU registers and n next instructions\n");
     fmt::print("  --dump-mem <ea>:<bytes>   dump guest memory with address-space annotations\n");
+    fmt::print("  --debug-break-ppu <ea>    stop before the PPU instruction at ea (repeatable)\n");
+    fmt::print("  --debug-break-spu <ea>    stop before the SPU instruction at ea (repeatable)\n");
+    fmt::print("  --debug-watch <ea>:<bytes> stop after a 1-4 byte main-RAM write at ea\n");
+    fmt::print("  --debug-threads           dump PPU and SPU scheduler state after the run\n");
     fmt::print("  --run-frames <n>          run a paced host loop for n completed frames\n");
     fmt::print("  --window                  present completed frames in an SDL window\n");
     fmt::print("  --audio                   pump host audio from the system loop\n");
@@ -68,6 +77,9 @@ bool parse_options(int argc, char* argv[], Options& options, std::string& error)
     std::string ppu_dump_text;
     std::string spu_dump_text;
     std::string dump_mem_text;
+    std::string ppu_break_text;
+    std::string spu_break_text;
+    std::string watch_text;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         if (arg == "--version") {
@@ -84,6 +96,10 @@ bool parse_options(int argc, char* argv[], Options& options, std::string& error)
         }
         if (arg == "--audio") {
             options.audio = true;
+            continue;
+        }
+        if (arg == "--debug-threads") {
+            options.dump_threads = true;
             continue;
         }
 
@@ -219,6 +235,77 @@ bool parse_options(int argc, char* argv[], Options& options, std::string& error)
                 options.memory_dump_bytes = static_cast<std::size_t>(bytes);
             } catch (...) {
                 error = "--dump-mem requires <start-ea>:<byte-count>";
+                return false;
+            }
+            continue;
+        }
+        matched = take("--debug-break-ppu", ppu_break_text);
+        if (matched < 0) {
+            return false;
+        }
+        if (matched > 0) {
+            try {
+                std::size_t used = 0;
+                const auto ea = std::stoull(ppu_break_text, &used, 0);
+                if (used != ppu_break_text.size() || ea > 0xffffffffull) {
+                    error = "--debug-break-ppu requires a 32-bit address";
+                    return false;
+                }
+                options.ppu_breakpoints.push_back(static_cast<std::uint32_t>(ea));
+            } catch (...) {
+                error = "--debug-break-ppu requires a 32-bit address";
+                return false;
+            }
+            continue;
+        }
+        matched = take("--debug-break-spu", spu_break_text);
+        if (matched < 0) {
+            return false;
+        }
+        if (matched > 0) {
+            try {
+                std::size_t used = 0;
+                const auto ea = std::stoull(spu_break_text, &used, 0);
+                if (used != spu_break_text.size() || ea > 0xffffffffull) {
+                    error = "--debug-break-spu requires a 32-bit address";
+                    return false;
+                }
+                options.spu_breakpoints.push_back(static_cast<std::uint32_t>(ea));
+            } catch (...) {
+                error = "--debug-break-spu requires a 32-bit address";
+                return false;
+            }
+            continue;
+        }
+        matched = take("--debug-watch", watch_text);
+        if (matched < 0) {
+            return false;
+        }
+        if (matched > 0) {
+            const std::size_t colon = watch_text.find(':');
+            if (colon == std::string::npos || colon == 0 || colon + 1 == watch_text.size()) {
+                error = "--debug-watch requires <ea>:<bytes>";
+                return false;
+            }
+            const std::string ea_text = watch_text.substr(0, colon);
+            const std::string bytes_text = watch_text.substr(colon + 1);
+            try {
+                std::size_t used = 0;
+                const auto ea = std::stoull(ea_text, &used, 0);
+                if (used != ea_text.size() || ea > 0xffffffffull) {
+                    error = "--debug-watch requires a 32-bit address";
+                    return false;
+                }
+                used = 0;
+                const auto bytes = std::stoull(bytes_text, &used, 0);
+                if (used != bytes_text.size() || bytes == 0 || bytes > 4) {
+                    error = "--debug-watch requires a byte count from 1 to 4";
+                    return false;
+                }
+                options.watch_ea = static_cast<std::uint32_t>(ea);
+                options.watch_bytes = static_cast<std::uint32_t>(bytes);
+            } catch (...) {
+                error = "--debug-watch requires <ea>:<bytes>";
                 return false;
             }
             continue;
@@ -398,7 +485,22 @@ void print_result(const cellforge::BootResult& r) {
     if (!r.watched_import.empty()) {
         fmt::print("import       : {}\n", r.watched_import);
     }
-    if (r.exited) {
+    if (r.debug_breakpoint_hit) {
+        fmt::print("debug stop   : {} breakpoint pc=0x{:08x} word=0x{:08x} thread={}\n",
+                   r.debug_breakpoint_is_spu ? "spu" : "ppu", r.debug_breakpoint_pc,
+                   r.debug_breakpoint_word, r.debug_breakpoint_thread);
+    }
+    if (r.debug_watchpoint_hit) {
+        fmt::print("debug stop   : watchpoint ea=0x{:08x} 0x{:08x} -> 0x{:08x} pc=0x{:08x} thread={}\n",
+                   r.debug_watchpoint_ea, r.debug_watchpoint_before, r.debug_watchpoint_after,
+                   r.debug_watchpoint_pc, r.debug_watchpoint_thread);
+    }
+    if (!r.thread_dump.empty()) {
+        fmt::print("threads:\n{}", r.thread_dump);
+    }
+    if (r.debug_breakpoint_hit || r.debug_watchpoint_hit) {
+        fmt::print("result       : debug stop\n");
+    } else if (r.exited) {
         fmt::print("result       : exited with code {}\n", r.exit_code);
     } else if (r.illegal) {
         fmt::print("result       : illegal instruction at 0x{:08x}\n", r.illegal_pc);
@@ -456,7 +558,9 @@ int main(int argc, char* argv[]) {
     }
 
     const bool debug_run = !options.capture_rsx.empty() || !options.dump_frame.empty() ||
-                           !options.rsx_stats.empty() || !options.rsx_trace.empty();
+                           !options.rsx_stats.empty() || !options.rsx_trace.empty() ||
+                           !options.ppu_breakpoints.empty() || !options.spu_breakpoints.empty() ||
+                           options.watch_bytes != 0 || options.dump_threads;
     const std::uint64_t max_steps =
         options.max_steps != 0
             ? options.max_steps
@@ -536,12 +640,19 @@ int main(int argc, char* argv[]) {
         devices.set_host_tick([&input] { input.poll(); });
     }
 
+    cellforge::DebugOptions debug;
+    debug.ppu_breakpoints = options.ppu_breakpoints;
+    debug.spu_breakpoints = options.spu_breakpoints;
+    debug.watch_ea = options.watch_ea;
+    debug.watch_bytes = options.watch_bytes;
+    debug.dump_threads = options.dump_threads;
     const cellforge::BootResult r =
         cellforge::boot_image(options.image, max_steps, &devices,
                                options.ppu_dump_instructions,
                                options.spu_dump_instructions,
                                options.memory_dump_ea,
-                               options.memory_dump_bytes);
+                               options.memory_dump_bytes,
+                               debug);
     if (options.run_frames != 0)
         loop.shutdown();
     print_result(r);

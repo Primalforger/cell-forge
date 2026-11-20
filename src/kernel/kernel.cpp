@@ -5,6 +5,7 @@
 
 #include "../device/fnid.h"
 #include "../memory/memory_space.h"
+#include "../memory/watchpoint.h"
 #include "../ppu/disassembler.h"
 #include "../ppu/far_jump.h"
 #include "../ppu/interpreter.h"
@@ -9461,6 +9462,32 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 	threads_.push_back(std::move(primary));
 	ready_.push_back(0);
 
+	std::array<u8, memory::kMaxWatchBytes> watch_before{};
+	const bool watch_active = memory::capture_watch(state.mem, watch_ea_, watch_bytes_, watch_before);
+	const u64 slice_steps = (!ppu_breakpoints_.empty() || !spu_breakpoints_.empty() || watch_active)
+	                            ? 1ull
+	                            : quantum_;
+
+	auto ram_word = [&](u32 ea) {
+		std::array<u8, memory::kMaxWatchBytes> bytes{};
+		return memory::capture_watch(state.mem, ea, 4, bytes) ? memory::watch_word(bytes) : 0u;
+	};
+	auto report_watchpoint = [&](u32 pc, std::size_t thread_id) {
+		if (!watch_active || !memory::watchpoint_changed(state.mem, watch_ea_, watch_bytes_, watch_before))
+		{
+			return false;
+		}
+		std::array<u8, memory::kMaxWatchBytes> watch_after{};
+		memory::capture_watch(state.mem, watch_ea_, watch_bytes_, watch_after);
+		total.debug_watchpoint_hit = true;
+		total.debug_watchpoint_ea = watch_ea_;
+		total.debug_watchpoint_before = memory::watch_word(watch_before);
+		total.debug_watchpoint_after = memory::watch_word(watch_after);
+		total.debug_watchpoint_pc = pc;
+		total.debug_watchpoint_thread = thread_id;
+		return true;
+	};
+
 	while (total.steps < max_steps)
 	{
 		if (stop_requested_)
@@ -9549,7 +9576,42 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 		// with none and `current_` changes as the scheduler rotates.
 		tctx.kernel = this;
 
-		const u64 budget = std::min(quantum_, max_steps - total.steps);
+		const u64 budget = std::min(slice_steps, max_steps - total.steps);
+
+		if (!ppu_breakpoints_.empty() &&
+		    std::find(ppu_breakpoints_.begin(), ppu_breakpoints_.end(), tctx.nia) != ppu_breakpoints_.end())
+		{
+			total.debug_breakpoint_hit = true;
+			total.debug_breakpoint_is_spu = false;
+			total.debug_breakpoint_pc = tctx.nia;
+			total.debug_breakpoint_word = ram_word(tctx.nia);
+			total.debug_breakpoint_thread = threads_[current_].id;
+			total.final_pc = tctx.nia;
+			break;
+		}
+		bool spu_breakpoint_hit = false;
+		for (std::size_t index = 0; index < spus_.size(); ++index)
+		{
+			KernelSpu& spu = spus_[index];
+			if (spu.alive && spu.state != nullptr && !spu.state->halted &&
+			    (spu.state->status & spu::kSpuStatusRunning) && !spu_breakpoints_.empty() &&
+			    std::find(spu_breakpoints_.begin(), spu_breakpoints_.end(), spu.state->pc) !=
+			        spu_breakpoints_.end())
+			{
+				total.debug_breakpoint_hit = true;
+				total.debug_breakpoint_is_spu = true;
+				total.debug_breakpoint_pc = spu.state->pc;
+				total.debug_breakpoint_word = spu.state->ls.read_word(spu.state->pc);
+				total.debug_breakpoint_thread = index;
+				spu_breakpoint_hit = true;
+				break;
+			}
+		}
+		if (spu_breakpoint_hit)
+		{
+			total.final_pc = tctx.nia;
+			break;
+		}
 
 		// Step all running SPUs for this quantum slice. Do not create threads;
 		// a batch stepper is the correct minimal model for the existing tests.
@@ -9586,9 +9648,15 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 		tctx.timebase = (guest_time_ns_ * kTimebaseFrequency) / 1'000'000'000ull +
 		                total.steps;
 
+		const u32 slice_pc = tctx.nia;
 		const ppu::PpuRunResult part = ppu::ppu_run(tctx, budget);
 		total.steps += part.steps;
 		total.illegal = part.illegal;
+
+		if (report_watchpoint(slice_pc, threads_[current_].id))
+		{
+			break;
+		}
 
 		if (step_time_ns_ != 0 && part.steps != 0)
 		{
@@ -9637,6 +9705,8 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 		}
 
 		total.syscall_id = static_cast<u32>(tctx.syscall);
+		const u32 syscall_pc = tctx.nia;
+		const std::size_t syscall_thread = threads_[current_].id;
 		const DispatchOutcome out = dispatch(tctx);
 		if (!out.handled)
 		{
@@ -9682,12 +9752,17 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 			// fall through -- the old program's sc must not be advanced.)
 			break;
 		}
+		if (report_watchpoint(syscall_pc, syscall_thread))
+		{
+			break;
+		}
 		if (total.exited)
 		{
 			break;
 		}
 	}
-	if (total.steps >= max_steps && !total.exited && !total.halted && !total.unhandled_syscall)
+	if (total.steps >= max_steps && !total.exited && !total.halted && !total.unhandled_syscall &&
+	    !total.debug_breakpoint_hit && !total.debug_watchpoint_hit)
 	{
 		total.step_limit = true;
 	}
@@ -10082,6 +10157,79 @@ std::string PpuKernel::thread_state_summary() const
 		    << " waiters=" << cond.waiters.size() << '\n';
 	}
 	return out.str();
+}
+
+std::string PpuKernel::thread_dump() const
+{
+	constexpr std::size_t kMaxPpuThreads = 32;
+	constexpr std::size_t kMaxSpus = 8;
+	std::ostringstream out;
+	out << "threads: total=" << std::dec << threads_.size() << " ready=" << ready_.size()
+	    << " current=" << current_ << '\n';
+	const std::size_t ppu_count = std::min(threads_.size(), kMaxPpuThreads);
+	for (std::size_t i = 0; i < ppu_count; ++i)
+	{
+		const PpuVirtualThread& t = threads_[i];
+		std::string name;
+		for (const char c : t.name)
+		{
+			if (c == '\0')
+			{
+				break;
+			}
+			name.push_back(c);
+		}
+		out << "ppu " << i << ": id=" << std::dec << t.id << " pid=" << t.pid
+		    << " name=\"" << name << "\" primary=" << (t.primary ? 1 : 0)
+		    << " exited=" << (t.exited ? 1 : 0) << " started=" << (t.started ? 1 : 0)
+		    << " blocked=" << (t.ctx.halted ? 1 : 0) << " priority=" << t.priority
+		    << " pc=0x" << std::hex << std::setw(8) << std::setfill('0') << t.ctx.nia
+		    << " lr=0x" << std::setw(8) << t.ctx.lr
+		    << " r3=0x" << std::setw(8) << t.ctx.gpr[3]
+		    << " syscall=" << std::dec << t.ctx.syscall << '\n';
+	}
+	if (threads_.size() > ppu_count)
+	{
+		out << "ppu: " << (threads_.size() - ppu_count) << " more thread(s) omitted\n";
+	}
+
+	std::size_t live_spus = 0;
+	for (const KernelSpu& spu : spus_)
+	{
+		if (spu.alive && spu.state != nullptr)
+		{
+			++live_spus;
+		}
+	}
+	out << "spus: total=" << std::dec << spus_.size() << " live=" << live_spus << '\n';
+	const std::size_t spu_count = std::min(spus_.size(), kMaxSpus);
+	for (std::size_t i = 0; i < spu_count; ++i)
+	{
+		const KernelSpu& spu = spus_[i];
+		out << "spu " << i << ": id=" << std::dec << spu.id << " alive=" << (spu.alive ? 1 : 0)
+		    << " isolated=" << (spu.isolated ? 1 : 0);
+		if (spu.alive && spu.state != nullptr)
+		{
+			out << " pc=0x" << std::hex << std::setw(8) << std::setfill('0') << spu.state->pc
+			    << " halted=" << std::dec << (spu.state->halted ? 1 : 0)
+			    << " running=" << ((spu.state->status & spu::kSpuStatusRunning) ? 1 : 0)
+			    << " signal=" << spu.state->signal_code;
+		}
+		out << '\n';
+	}
+	if (spus_.size() > spu_count)
+	{
+		out << "spu: " << (spus_.size() - spu_count) << " more slot(s) omitted\n";
+	}
+	return out.str();
+}
+
+void PpuKernel::set_debug_options(const KernelDebugOptions& options)
+{
+	ppu_breakpoints_ = options.ppu_breakpoints;
+	spu_breakpoints_ = options.spu_breakpoints;
+	watch_ea_ = options.watch_ea;
+	watch_bytes_ = options.watch_bytes;
 }
 
 std::string PpuKernel::ppu_state_dump(std::size_t instruction_count) const

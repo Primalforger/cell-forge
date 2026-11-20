@@ -12,7 +12,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 1650 tests)
+- Unit testing (GoogleTest, 1657 tests)
 - Basic CLI executable
 
 Implemented so far:
@@ -1403,12 +1403,22 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   skips MMIO register reads so the dump has no device side effects. Requests over
   16 rows are truncated in the output; normal boots do not pay for the dump.
   Nine focused formatter/seam tests and the full 1,650-test suite pass.
+- DBG-04 adds pre-instruction breakpoints, practical write watchpoints, and thread
+  inspection. `--debug-break-ppu <ea>` and `--debug-break-spu <ea>` are repeatable
+  and stop before the matching instruction on kernel and direct-SPU boots.
+  `--debug-watch <ea>:<bytes>` stops after a 1-4 byte main-RAM write; it does not
+  instrument reads, MMIO, or guest-local-store accesses. `--debug-threads` prints
+  a bounded PPU and SPU scheduler snapshot after the run. Configured breakpoints
+  and watchpoints switch the run to one-instruction slices; unconfigured boots
+  keep the normal scheduler quantum. Seven focused debug tests and the full
+  1,657-test suite pass.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
   <output.json> <path-to-gs_gcm_cube.elf>`.
 - Diagnostics commands: `cellforge.exe --dump-frame <frame.ppm> --rsx-stats
   <stats.json> --rsx-trace <trace.json> --dump-ppu 16 --dump-spu 16
-  --dump-mem 0x100:32 <image>`.
+  --dump-mem 0x100:32 --debug-break-ppu 0x104 --debug-watch 0x2000:4
+  --debug-threads <image>`.
 - Audio probe: `cellforge.exe --audio-probe <audio.json>` opens the default
   playback device, pushes 128 stereo blocks, drains, shuts down, and writes the
   buffer/lifecycle statistics as JSON.

@@ -5,6 +5,7 @@ add_executable(cellforge_tests
     emulator/ppu_dump_tests.cpp
     emulator/spu_dump_tests.cpp
     emulator/memory_dump_tests.cpp
+    emulator/debug_tests.cpp
     spu/spu_decoder_tests.cpp
     spu/spu_disassembler_tests.cpp
 
@@ -35,6 +36,7 @@ add_executable(cellforge_tests
     memory/memory_dump_tests.cpp
 
     kernel/kernel_tests.cpp
+    kernel/kernel_debug_tests.cpp
     kernel/kernel_thread_introspection_tests.cpp
     kernel/kernel_thread_tests.cpp
     kernel/kernel_sync_tests.cpp

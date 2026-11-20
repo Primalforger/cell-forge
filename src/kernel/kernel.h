@@ -1117,6 +1117,14 @@ struct KernelPrxModule
 	bool alive = true;
 };
 
+struct KernelDebugOptions
+{
+	std::vector<u32> ppu_breakpoints;
+	std::vector<u32> spu_breakpoints;
+	u32 watch_ea = 0;
+	u32 watch_bytes = 0;
+};
+
 // Summary of a kernel-driven PPU run (wraps ppu::PpuRunResult).
 struct KernelRunResult
 {
@@ -1137,6 +1145,17 @@ struct KernelRunResult
 	s32 exit_code = 0;               // process exit status
 	u32 final_pc = 0;                 // NIA of the active thread when run() returns
 	u64 steps = 0;
+	bool debug_breakpoint_hit = false;
+	bool debug_breakpoint_is_spu = false;
+	u32 debug_breakpoint_pc = 0;
+	u32 debug_breakpoint_word = 0;
+	std::size_t debug_breakpoint_thread = 0;
+	bool debug_watchpoint_hit = false;
+	u32 debug_watchpoint_ea = 0;
+	u32 debug_watchpoint_before = 0;
+	u32 debug_watchpoint_after = 0;
+	u32 debug_watchpoint_pc = 0;
+	std::size_t debug_watchpoint_thread = 0;
 };
 
 // Registry entries (reused by `PpuKernel::lookup`); sorted ascending by id.
@@ -1291,6 +1310,8 @@ public:
 
 	// Human-readable scheduler/thread snapshot used by deadlock diagnostics.
 	std::string thread_state_summary() const;
+	std::string thread_dump() const;
+	void set_debug_options(const KernelDebugOptions& options);
 	std::string ppu_state_dump(std::size_t instruction_count = 8) const;
 	std::string spu_state_dump(std::size_t instruction_count = 8) const;
 	const PpuVirtualThread& thread_at(std::size_t i) const;
@@ -2130,6 +2151,10 @@ private:
 	u32 tls_seg_ea_ = 0;                  // PT_TLS image address (sys 60)
 	u32 tls_seg_size_ = 0;                // PT_TLS image bytes (set_process_tls)
 	u32 tls_mem_size_ = 0;                // PT_TLS mem size incl. BSS (0 = unset)
+	std::vector<u32> ppu_breakpoints_;
+	std::vector<u32> spu_breakpoints_;
+	u32 watch_ea_ = 0;
+	u32 watch_bytes_ = 0;
 
 	// ---- LV2 sync objects (sys_mutex_* / sys_cond_* / sys_semaphore_* / rwlock)
 	std::vector<KernelMutex> mutexes_;

@@ -11,6 +11,7 @@
 #include "../loader/self.h"
 #include "../memory/memory_dump.h"
 #include "../memory/memory_space.h"
+#include "../memory/watchpoint.h"
 #include "../kernel/kernel.h"
 #include "../ppu/interpreter.h"
 #include "../ppu/loader.h"
@@ -18,6 +19,8 @@
 #include "../spu/interpreter.h"
 #include "../spu/loader.h"
 
+#include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
@@ -243,12 +246,99 @@ bool seed_disc_storage(const std::shared_ptr<loader::IsoImage>& iso, kernel::Sto
 	return true;
 }
 
+bool contains_address(const std::vector<std::uint32_t>& addresses, std::uint32_t value)
+{
+	return std::find(addresses.begin(), addresses.end(), value) != addresses.end();
+}
+
+void apply_debug_result(BootResult& r, const kernel::KernelRunResult& run)
+{
+	r.debug_breakpoint_hit = run.debug_breakpoint_hit;
+	r.debug_breakpoint_is_spu = run.debug_breakpoint_is_spu;
+	r.debug_breakpoint_pc = run.debug_breakpoint_pc;
+	r.debug_breakpoint_word = run.debug_breakpoint_word;
+	r.debug_breakpoint_thread = run.debug_breakpoint_thread;
+	r.debug_watchpoint_hit = run.debug_watchpoint_hit;
+	r.debug_watchpoint_ea = run.debug_watchpoint_ea;
+	r.debug_watchpoint_before = run.debug_watchpoint_before;
+	r.debug_watchpoint_after = run.debug_watchpoint_after;
+	r.debug_watchpoint_pc = run.debug_watchpoint_pc;
+	r.debug_watchpoint_thread = run.debug_watchpoint_thread;
+}
+
+spu::SpuRunResult run_spu_with_debug(spu::SpuState& state, std::uint64_t max_steps,
+                                     const DebugOptions& debug, BootResult& r)
+{
+	std::array<std::uint8_t, memory::kMaxWatchBytes> watch_before{};
+	bool watch_active = false;
+	if (state.memory != nullptr)
+	{
+		watch_active = memory::capture_watch(*state.memory, debug.watch_ea, debug.watch_bytes,
+		                                     watch_before);
+	}
+	if (debug.spu_breakpoints.empty() && !watch_active)
+	{
+		return spu::spu_run(state, max_steps);
+	}
+	spu::SpuRunResult total;
+	if (state.stop_requested || state.halted)
+	{
+		return spu::spu_run(state, 0);
+	}
+	spu::spu_try_start(state);
+	for (;;)
+	{
+		if (total.steps >= max_steps)
+		{
+			total.step_limit = true;
+			break;
+		}
+		if (!debug.spu_breakpoints.empty() && contains_address(debug.spu_breakpoints, state.pc))
+		{
+			r.debug_breakpoint_hit = true;
+			r.debug_breakpoint_is_spu = true;
+			r.debug_breakpoint_pc = state.pc;
+			r.debug_breakpoint_word = state.ls.read_word(state.pc);
+			break;
+		}
+		const std::uint32_t step_pc = state.pc;
+		if (!spu::spu_step(state))
+		{
+			continue;
+		}
+		++total.steps;
+		if (watch_active && memory::watchpoint_changed(*state.memory, debug.watch_ea,
+		                                               debug.watch_bytes, watch_before))
+		{
+			std::array<std::uint8_t, memory::kMaxWatchBytes> watch_after{};
+			memory::capture_watch(*state.memory, debug.watch_ea, debug.watch_bytes, watch_after);
+			r.debug_watchpoint_hit = true;
+			r.debug_watchpoint_ea = debug.watch_ea;
+			r.debug_watchpoint_before = memory::watch_word(watch_before);
+			r.debug_watchpoint_after = memory::watch_word(watch_after);
+			r.debug_watchpoint_pc = step_pc;
+			break;
+		}
+		if (state.halted || state.illegal)
+		{
+			spu::SpuRunResult final = spu::spu_run(state, 0);
+			final.steps = total.steps;
+			return final;
+		}
+	}
+	total.illegal = state.illegal;
+	total.illegal_pc = state.illegal_pc;
+	total.signal = state.signal_code;
+	return total;
+}
+
 BootResult boot_decrypted_self(const loader::SelfDecryptResult& decrypted,
                                 std::uint64_t max_steps, EmulatedDevices* devices,
                                 std::size_t ppu_dump_instructions,
                                 std::size_t spu_dump_instructions,
-                                std::uint32_t memory_dump_ea,
-                                std::size_t memory_dump_bytes)
+                                 std::uint32_t memory_dump_ea,
+                                 std::size_t memory_dump_bytes,
+                                 const DebugOptions& debug)
 {
 	BootResult result;
 	result.was_self = true;
@@ -269,7 +359,7 @@ BootResult boot_decrypted_self(const loader::SelfDecryptResult& decrypted,
 	}
 	BootResult booted = boot_elf(decrypted.elf.data(), decrypted.elf.size(), max_steps, devices,
 	                             ppu_dump_instructions, spu_dump_instructions, memory_dump_ea,
-	                             memory_dump_bytes);
+	                             memory_dump_bytes, debug);
 	booted.was_self = true;
 	booted.self_revision = result.self_revision;
 	booted.self_program_type = result.self_program_type;
@@ -281,8 +371,8 @@ BootResult boot_decrypted_self(const loader::SelfDecryptResult& decrypted,
 
 BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max_steps,
                      EmulatedDevices* devices, std::size_t ppu_dump_instructions,
-                     std::size_t spu_dump_instructions, std::uint32_t memory_dump_ea,
-                     std::size_t memory_dump_bytes)
+                      std::size_t spu_dump_instructions, std::uint32_t memory_dump_ea,
+                      std::size_t memory_dump_bytes, const DebugOptions& debug)
 {
 	BootResult r = probe_first(elf, size);
 	if (!r.error.empty())
@@ -425,7 +515,18 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 		{
 			kern.set_title_id(devs.title_id());
 		}
+		kernel::KernelDebugOptions kernel_debug;
+		kernel_debug.ppu_breakpoints = debug.ppu_breakpoints;
+		kernel_debug.spu_breakpoints = debug.spu_breakpoints;
+		kernel_debug.watch_ea = debug.watch_ea;
+		kernel_debug.watch_bytes = debug.watch_bytes;
+		kern.set_debug_options(kernel_debug);
 		const kernel::KernelRunResult run = kern.run(state, max_steps);
+		apply_debug_result(r, run);
+		if (debug.dump_threads)
+		{
+			r.thread_dump = kern.thread_dump();
+		}
 		if ((run.deadlock || run.step_limit) &&
 		    (std::getenv("CELLFORGE_DUMP_DEADLOCK") != nullptr ||
 		     std::getenv("CELLFORGE_DUMP_STATE") != nullptr))
@@ -570,12 +671,22 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 		r.loaded_segments = load.loaded_segments;
 		r.loaded_bytes = load.loaded_bytes;
 
-		const spu::SpuRunResult run = spu::spu_run(state, max_steps);
+		const spu::SpuRunResult run = run_spu_with_debug(state, max_steps, debug, r);
 		r.halted = run.halted;
 		r.illegal = run.illegal;
 		r.step_limit = run.step_limit;
 		r.steps = run.steps;
 		r.cpu_signal = run.signal;
+		if (debug.dump_threads)
+		{
+			std::ostringstream dump;
+			dump << "threads: total=0 ready=0 current=0\n"
+			     << "spus: total=1 live=1\n"
+			     << "spu 0: id=0 alive=1 isolated=0 pc=0x" << std::hex << std::setw(8)
+			     << std::setfill('0') << state.pc << " halted=" << std::dec
+			     << (state.halted ? 1 : 0) << " signal=" << state.signal_code << '\n';
+			r.thread_dump = dump.str();
+		}
 		if (spu_dump_instructions != 0)
 		{
 			std::ostringstream dump;
@@ -600,8 +711,8 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 
 BootResult boot_image(const std::string& path, std::uint64_t max_steps,
                        EmulatedDevices* devices, std::size_t ppu_dump_instructions,
-                       std::size_t spu_dump_instructions, std::uint32_t memory_dump_ea,
-                       std::size_t memory_dump_bytes)
+                        std::size_t spu_dump_instructions, std::uint32_t memory_dump_ea,
+                        std::size_t memory_dump_bytes, const DebugOptions& debug)
 {
 	auto iso = std::make_shared<loader::IsoImage>();
 	std::string error;
@@ -637,7 +748,8 @@ BootResult boot_image(const std::string& path, std::uint64_t max_steps,
 		const loader::SelfDecryptResult decrypted =
 			loader::decrypt_self(eboot.data(), eboot.size());
 		result = boot_decrypted_self(decrypted, max_steps, &devs, ppu_dump_instructions,
-		                             spu_dump_instructions, memory_dump_ea, memory_dump_bytes);
+		                             spu_dump_instructions, memory_dump_ea, memory_dump_bytes,
+		                             debug);
 		result.was_iso = true;
 		return result;
 	}
@@ -660,11 +772,11 @@ BootResult boot_image(const std::string& path, std::uint64_t max_steps,
 		const loader::SelfDecryptResult decrypted =
 			loader::decrypt_self(data.data(), data.size());
 		return boot_decrypted_self(decrypted, max_steps, devices, ppu_dump_instructions,
-		                           spu_dump_instructions, memory_dump_ea, memory_dump_bytes);
+		                           spu_dump_instructions, memory_dump_ea, memory_dump_bytes, debug);
 	}
 
 	return boot_elf(data.data(), data.size(), max_steps, devices, ppu_dump_instructions,
-	                spu_dump_instructions, memory_dump_ea, memory_dump_bytes);
+	                spu_dump_instructions, memory_dump_ea, memory_dump_bytes, debug);
 }
 
 } // namespace cellforge
