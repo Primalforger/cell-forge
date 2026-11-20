@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../debug/trace.h"
 #include "../ppu/state.h"
 #include "../rsx/draw_pipeline.h"
 #include "gcm_frame.h"
@@ -1123,6 +1124,7 @@ struct KernelDebugOptions
 	std::vector<u32> spu_breakpoints;
 	u32 watch_ea = 0;
 	u32 watch_bytes = 0;
+	debug::TraceConfig trace;
 };
 
 // Summary of a kernel-driven PPU run (wraps ppu::PpuRunResult).
@@ -1312,6 +1314,7 @@ public:
 	std::string thread_state_summary() const;
 	std::string thread_dump() const;
 	void set_debug_options(const KernelDebugOptions& options);
+	const debug::TraceRecorder& debug_trace() const;
 	std::string ppu_state_dump(std::size_t instruction_count = 8) const;
 	std::string spu_state_dump(std::size_t instruction_count = 8) const;
 	const PpuVirtualThread& thread_at(std::size_t i) const;
@@ -2155,6 +2158,7 @@ private:
 	std::vector<u32> spu_breakpoints_;
 	u32 watch_ea_ = 0;
 	u32 watch_bytes_ = 0;
+	debug::TraceRecorder trace_;
 
 	// ---- LV2 sync objects (sys_mutex_* / sys_cond_* / sys_semaphore_* / rwlock)
 	std::vector<KernelMutex> mutexes_;

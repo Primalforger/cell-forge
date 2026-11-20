@@ -9634,7 +9634,9 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 					// same timebase the PPU timers use, so an SPU that runs for a
 					// quantum sees time advance with it.
 					spu.state->dec_now = guest_time_ns_;
-					spu::spu_run(*spu.state, budget);
+					spu.state->trace = &trace_;
+					spu.state->trace_slot = static_cast<u32>(index);
+					spu::spu_run(*spu.state, budget, &trace_, static_cast<u32>(index));
 					active_spu_ = index;
 				}
 			}
@@ -9649,7 +9651,8 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 		                total.steps;
 
 		const u32 slice_pc = tctx.nia;
-		const ppu::PpuRunResult part = ppu::ppu_run(tctx, budget);
+		const u32 ppu_trace_id = static_cast<u32>(threads_[current_].id);
+		const ppu::PpuRunResult part = ppu::ppu_run(tctx, budget, &trace_, ppu_trace_id);
 		total.steps += part.steps;
 		total.illegal = part.illegal;
 
@@ -9708,6 +9711,20 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 		const u32 syscall_pc = tctx.nia;
 		const std::size_t syscall_thread = threads_[current_].id;
 		const DispatchOutcome out = dispatch(tctx);
+		std::ostringstream syscall_detail;
+		if (const SyscallEntry* entry = lookup(total.syscall_id))
+		{
+			syscall_detail << entry->name;
+		}
+		else
+		{
+			syscall_detail << "unknown";
+		}
+		syscall_detail << " r3=0x" << std::hex << tctx.gpr[3] << " r4=0x" << tctx.gpr[4]
+		               << " r5=0x" << tctx.gpr[5] << " r6=0x" << tctx.gpr[6];
+		trace_.record(debug::Stream::Syscall, total.syscall_id, syscall_pc,
+		              static_cast<u32>(syscall_thread), out.handled ? 1 : 0,
+		              syscall_detail.str());
 		if (!out.handled)
 		{
 			total.unhandled_syscall = true;
@@ -10230,6 +10247,12 @@ void PpuKernel::set_debug_options(const KernelDebugOptions& options)
 	spu_breakpoints_ = options.spu_breakpoints;
 	watch_ea_ = options.watch_ea;
 	watch_bytes_ = options.watch_bytes;
+	trace_ = debug::TraceRecorder(options.trace);
+}
+
+const debug::TraceRecorder& PpuKernel::debug_trace() const
+{
+	return trace_;
 }
 
 std::string PpuKernel::ppu_state_dump(std::size_t instruction_count) const
@@ -12921,7 +12944,7 @@ bool PpuKernel::run_guest_callback(ppu::PpuState& caller, u32 func, u64 arg0,
 			break;
 		}
 		const ppu::PpuRunResult part =
-		    ppu::ppu_run(cb, std::min<u64>(10000, kStepLimit - steps));
+		    ppu::ppu_run(cb, std::min<u64>(10000, kStepLimit - steps), &trace_, 0);
 		steps += part.steps;
 		if (cb.nia == kReturnSentinel ||
 		    static_cast<u64>(cb.illegal_pc) == kReturnSentinel)

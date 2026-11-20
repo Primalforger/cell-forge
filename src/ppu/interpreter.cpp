@@ -3389,7 +3389,7 @@ bool dispatch(PpuState& s, const PpuInstruction& op)
 } // namespace cellforge::ppu
 namespace cellforge::ppu {
 
-bool ppu_step(PpuState& state)
+bool ppu_step(PpuState& state, debug::TraceRecorder* trace, u32 trace_id)
 {
 	if (state.halted)
 	{
@@ -3452,6 +3452,10 @@ bool ppu_step(PpuState& state)
 	const u32 word = (u32{p[0]} << 24) | (u32{p[1]} << 16) | (u32{p[2]} << 8) | u32{p[3]};
 	state.illegal_word = word;
 	const PpuInstruction inst = ppu_decode(word);
+	if (trace != nullptr)
+	{
+		trace->record(debug::Stream::Ppu, ea, word, trace_id, 0);
+	}
 
 	// A step is consumed even when the handler faults the thread (SC, traps):
 	// the caller is responsible for counting. Only fetch-side faults and an
@@ -3464,7 +3468,8 @@ bool ppu_step(PpuState& state)
 	return true;
 }
 
-PpuRunResult ppu_run(PpuState& state, u64 max_steps)
+PpuRunResult ppu_run(PpuState& state, u64 max_steps, debug::TraceRecorder* trace,
+                     u32 trace_id)
 {
 	PpuRunResult result;
 	while (true)
@@ -3484,7 +3489,7 @@ PpuRunResult ppu_run(PpuState& state, u64 max_steps)
 			result.step_limit = true;
 			break;
 		}
-		if (!ppu_step(state))
+		if (!ppu_step(state, trace, trace_id))
 		{
 			continue;
 		}

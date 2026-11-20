@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../debug/trace.h"
 #include "local_store.h"
 #include "spu_types.h"
 
@@ -272,6 +273,9 @@ struct SpuState
 	//   bit 0 lsa   bit 1 eal   bit 2 eah   bit 3 tag_size   bit 4 cmd
 	u8 mfc_prxy_write_state = 0;
 
+	debug::TraceRecorder* trace = nullptr;
+	u32 trace_slot = 0;
+
 	// Note on `status`/`npc`: the reference publishes these from the SPU thread, and
 	// reads `SPU_NPC_offs` as zero while `SPU_STATUS_RUNNING` is set. `spu_run` is
 	// that publisher here -- it sets RUNNING for the duration of the batch and clears
@@ -292,9 +296,17 @@ struct SpuState
 	{
 		if (in_mbox_count == in_mbox.size())
 		{
+			if (trace != nullptr)
+			{
+				trace->record(debug::Stream::Mailbox, 0, value, trace_slot, 0, "drop");
+			}
 			return false;
 		}
 		in_mbox[in_mbox_count++] = value;
+		if (trace != nullptr)
+		{
+			trace->record(debug::Stream::Mailbox, 0, value, trace_slot, 1, "push");
+		}
 		return true;
 	}
 
@@ -307,10 +319,18 @@ struct SpuState
 	{
 		if (out_mbox_count != 0)
 		{
+			if (trace != nullptr)
+			{
+				trace->record(debug::Stream::Mailbox, 1, value, trace_slot, 0, "drop");
+			}
 			return false;
 		}
 		out_mbox[0] = value;
 		out_mbox_count = 1;
+		if (trace != nullptr)
+		{
+			trace->record(debug::Stream::Mailbox, 1, value, trace_slot, 1, "push");
+		}
 		return true;
 	}
 
@@ -318,10 +338,18 @@ struct SpuState
 	{
 		if (out_intr_mbox_count != 0)
 		{
+			if (trace != nullptr)
+			{
+				trace->record(debug::Stream::Mailbox, 2, value, trace_slot, 0, "drop");
+			}
 			return false;
 		}
 		out_intr_mbox[0] = value;
 		out_intr_mbox_count = 1;
+		if (trace != nullptr)
+		{
+			trace->record(debug::Stream::Mailbox, 2, value, trace_slot, 1, "push");
+		}
 		return true;
 	}
 
@@ -329,6 +357,10 @@ struct SpuState
 	{
 		if (out_mbox_count == 0)
 		{
+			if (trace != nullptr)
+			{
+				trace->record(debug::Stream::Mailbox, 3, 0, trace_slot, 0, "empty");
+			}
 			return false;
 		}
 		value = out_mbox[0];
@@ -337,6 +369,10 @@ struct SpuState
 			out_mbox[i - 1] = out_mbox[i];
 		}
 		out_mbox_count--;
+		if (trace != nullptr)
+		{
+			trace->record(debug::Stream::Mailbox, 3, value, trace_slot, 1, "pop");
+		}
 		return true;
 	}
 
@@ -344,6 +380,10 @@ struct SpuState
 	{
 		if (out_intr_mbox_count == 0)
 		{
+			if (trace != nullptr)
+			{
+				trace->record(debug::Stream::Mailbox, 4, 0, trace_slot, 0, "empty");
+			}
 			return false;
 		}
 		value = out_intr_mbox[0];
@@ -352,6 +392,10 @@ struct SpuState
 			out_intr_mbox[i - 1] = out_intr_mbox[i];
 		}
 		out_intr_mbox_count--;
+		if (trace != nullptr)
+		{
+			trace->record(debug::Stream::Mailbox, 4, value, trace_slot, 1, "pop");
+		}
 		return true;
 	}
 

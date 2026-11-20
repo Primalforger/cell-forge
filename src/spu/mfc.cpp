@@ -160,6 +160,11 @@ bool spu_dma_transfer(SpuState& s, bool is_get, u32 lsa, u32 eal, u32 size)
 	{
 		std::memcpy(ram, ls, size);
 	}
+	if (s.trace != nullptr)
+	{
+		s.trace->record(debug::Stream::Dma, is_get ? 1 : 0, eal, lsa, size,
+		                is_get ? "get" : "put");
+	}
 	return true;
 }
 
@@ -269,6 +274,10 @@ void complete_command(SpuState& s, const MfcCommand& cmd)
 
 void spu_execute_mfc(SpuState& s, const MfcCommand& cmd)
 {
+	if (s.trace != nullptr)
+	{
+		s.trace->record(debug::Stream::Dma, cmd.cmd, cmd.eal, cmd.lsa, cmd.size, "issue");
+	}
 	switch (classify(cmd.cmd))
 	{
 	case MfcKind::Put:
@@ -437,6 +446,10 @@ u32 spu_read_channel(SpuState& s, u32 ch)
 	{
 		if (s.in_mbox_count == 0)
 		{
+			if (s.trace != nullptr)
+			{
+				s.trace->record(debug::Stream::Mailbox, 5, 0, s.trace_slot, 0, "empty");
+			}
 			return 0;
 		}
 		const u32 v = s.in_mbox[0];
@@ -445,6 +458,10 @@ u32 spu_read_channel(SpuState& s, u32 ch)
 			s.in_mbox[i - 1] = s.in_mbox[i];
 		}
 		s.in_mbox_count--;
+		if (s.trace != nullptr)
+		{
+			s.trace->record(debug::Stream::Mailbox, 5, v, s.trace_slot, 1, "pop");
+		}
 		return v;
 	}
 	default:

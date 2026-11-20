@@ -267,7 +267,8 @@ void apply_debug_result(BootResult& r, const kernel::KernelRunResult& run)
 }
 
 spu::SpuRunResult run_spu_with_debug(spu::SpuState& state, std::uint64_t max_steps,
-                                     const DebugOptions& debug, BootResult& r)
+                                      const DebugOptions& debug,
+                                      ::cellforge::debug::TraceRecorder& trace, BootResult& r)
 {
 	std::array<std::uint8_t, memory::kMaxWatchBytes> watch_before{};
 	bool watch_active = false;
@@ -278,12 +279,12 @@ spu::SpuRunResult run_spu_with_debug(spu::SpuState& state, std::uint64_t max_ste
 	}
 	if (debug.spu_breakpoints.empty() && !watch_active)
 	{
-		return spu::spu_run(state, max_steps);
+		return spu::spu_run(state, max_steps, &trace, 0);
 	}
 	spu::SpuRunResult total;
 	if (state.stop_requested || state.halted)
 	{
-		return spu::spu_run(state, 0);
+		return spu::spu_run(state, 0, &trace, 0);
 	}
 	spu::spu_try_start(state);
 	for (;;)
@@ -302,7 +303,7 @@ spu::SpuRunResult run_spu_with_debug(spu::SpuState& state, std::uint64_t max_ste
 			break;
 		}
 		const std::uint32_t step_pc = state.pc;
-		if (!spu::spu_step(state))
+		if (!spu::spu_step(state, &trace, 0))
 		{
 			continue;
 		}
@@ -321,7 +322,7 @@ spu::SpuRunResult run_spu_with_debug(spu::SpuState& state, std::uint64_t max_ste
 		}
 		if (state.halted || state.illegal)
 		{
-			spu::SpuRunResult final = spu::spu_run(state, 0);
+			spu::SpuRunResult final = spu::spu_run(state, 0, &trace, 0);
 			final.steps = total.steps;
 			return final;
 		}
@@ -520,6 +521,7 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 		kernel_debug.spu_breakpoints = debug.spu_breakpoints;
 		kernel_debug.watch_ea = debug.watch_ea;
 		kernel_debug.watch_bytes = debug.watch_bytes;
+		kernel_debug.trace = debug.trace;
 		kern.set_debug_options(kernel_debug);
 		const kernel::KernelRunResult run = kern.run(state, max_steps);
 		apply_debug_result(r, run);
@@ -560,6 +562,11 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 		r.rsx_first_cpu_frame_ppm = kern.cell_gcm_first_cpu_frame_ppm();
 		r.rsx_stats_json = kern.cell_gcm_stats_json();
 		r.rsx_command_trace_json = kern.cell_gcm_command_trace_json();
+		if (debug.trace.any())
+		{
+			r.debug_trace_json = kern.debug_trace().to_json(
+			    debug.trace.rsx ? r.rsx_command_trace_json : std::string{});
+		}
 		for (std::uint32_t slot = 0; slot < 4; ++slot)
 		{
 			if (kern.sysutil_callback(slot) != 0)
@@ -655,6 +662,7 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 
 	if (is_spu)
 	{
+		::cellforge::debug::TraceRecorder trace(debug.trace);
 		memory::MemorySpace mem;
 		spu::SpuState state;
 		state.attach_memory(&mem);
@@ -671,7 +679,13 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 		r.loaded_segments = load.loaded_segments;
 		r.loaded_bytes = load.loaded_bytes;
 
-		const spu::SpuRunResult run = run_spu_with_debug(state, max_steps, debug, r);
+		state.trace = &trace;
+		state.trace_slot = 0;
+		const spu::SpuRunResult run = run_spu_with_debug(state, max_steps, debug, trace, r);
+		if (debug.trace.any())
+		{
+			r.debug_trace_json = trace.to_json();
+		}
 		r.halted = run.halted;
 		r.illegal = run.illegal;
 		r.step_limit = run.step_limit;

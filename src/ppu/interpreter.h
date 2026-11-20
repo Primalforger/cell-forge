@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../debug/trace.h"
 #include "decoder.h"
 #include "state.h"
 
@@ -29,13 +30,14 @@ struct PpuRunResult
 // returns false if the thread was already halted or the fetch faulted (the
 // fault flags/`halted` are set in `state` in that case). Used by `ppu_run`
 // and as the interpreter single-step fallback for the PPU JIT.
-bool ppu_step(PpuState& state);
+bool ppu_step(PpuState& state, debug::TraceRecorder* trace = nullptr, u32 trace_id = 0);
 
 // Executes instructions starting at `state.nia`. Instructions are fetched
 // big-endian from main memory at the 32-bit EA. Stops when the thread halts
 // (SC system call, TDI/TWI/TD/TW trap), hits an unknown/unimplemented
 // instruction, faults on an out-of-range memory access, or exceeds
 // `max_steps`.
-PpuRunResult ppu_run(PpuState& state, u64 max_steps = 1ull << 22);
+PpuRunResult ppu_run(PpuState& state, u64 max_steps = 1ull << 22,
+                     debug::TraceRecorder* trace = nullptr, u32 trace_id = 0);
 
 } // namespace cellforge::ppu

@@ -64,17 +64,42 @@ local store, channels, and DMA queue state through `--dump-spu`. Guest memory
 can now be dumped with address-space labels and side-effect-free MMIO
 annotations through `--dump-mem`. Runs can now stop at configured PPU/SPU
 breakpoints or main-RAM write watchpoints and print a bounded scheduler/thread
-snapshot through `--debug-threads`. No local guest image imports networking,
-so SYS-08 preserves the unresolved-import boundary instead of exposing host
-sockets. This snapshot follows the repository state on 2026-11-20; generated
-`captures/` artifacts remain untracked.
+snapshot through `--debug-threads`. Runs can now record bounded opt-in debug
+traces for PPU/SPU instructions, SPU DMA/mailbox activity, syscalls, and RSX
+commands through `--trace-*` flags; normal boots remain unchanged. No local
+guest image imports networking, so SYS-08 preserves the unresolved-import
+boundary instead of exposing host sockets. This snapshot follows the repository
+state on 2026-11-20; generated `captures/` artifacts remain untracked.
 
 ## Active slice
 
-DBG-05 - Configurable PPU instruction, SPU instruction, DMA, mailbox, syscall,
-and RSX command traces.
+DBG-06 - Trace filtering, bounded buffers, export, and performance-safe
+disabled defaults.
 
 ## Last completed slice
+
+### DBG-05 - Configurable PPU instruction, SPU instruction, DMA, mailbox,
+syscall, and RSX command traces.
+
+- [x] Added per-stream bounded trace recorders with a shared 1-65,536 entry
+  cap, drop counters, deterministic sequence numbers, and JSON export.
+- [x] Added opt-in PPU and SPU instruction traces with PC, raw instruction
+  word, and thread/slot identity at the interpreter seams.
+- [x] Added SPU DMA command/transfer and mailbox push/pop/drop traces plus
+  syscall dispatch traces with id, PC, thread, name, arguments, and handled
+  result.
+- [x] Added `--trace-ppu`, `--trace-spu`, `--trace-dma`, `--trace-mailbox`,
+  `--trace-syscalls`, `--trace-rsx`, `--trace-limit <n>`, and `--trace-out
+  <out.json>`; `--trace-rsx` embeds the existing bounded RSX command trace in
+  the combined JSON and normal boots remain unchanged.
+- [x] Added nine focused debug trace tests. The full 1,666-test suite passes.
+
+**Acceptance:** met for configurable execution traces. Every stream is opt-in,
+bounded, deterministic, and exported without changing scheduling, syscalls,
+DMA, mailbox, or RSX behavior. Filtering and deeper export ergonomics remain
+in DBG-06.
+
+## Previously completed slices
 
 ### DBG-04 - Breakpoints, watchpoints where practical, and thread inspection
 
@@ -97,8 +122,6 @@ and RSX command traces.
 pre-instruction stops, write watchpoints are deterministic over main RAM, and
 thread inspection is bounded and side-effect-free. This is a diagnostic surface,
 not a full debugger protocol or UI.
-
-## Previously completed slices
 
 ### DBG-02 - SPU disassembly/state diagnostics
 
@@ -772,8 +795,9 @@ matches the CPU reference within the documented tolerance, and a
 - [x] DBG-04 — Breakpoints, watchpoints where practical, and thread inspection.
   Repeatable PPU/SPU breakpoints, main-RAM write watchpoints, bounded scheduler
   dumps, and opt-in CLI debug stop output are complete.
-- [ ] DBG-05 — Configurable PPU instruction, SPU instruction, DMA, mailbox,
-  syscall, and RSX command traces.
+- [x] DBG-05 — Configurable PPU instruction, SPU instruction, DMA, mailbox,
+  syscall, and RSX command traces. Bounded opt-in recorders and CLI trace JSON
+  export are complete.
 - [ ] DBG-06 — Trace filtering, bounded buffers, export, and performance-safe
   disabled defaults.
 - [ ] DBG-07 — Deterministic record/replay of inputs, syscalls, DMA, scheduler
@@ -936,4 +960,5 @@ The checklist above carries the full roadmap into actionable slices:
 | 2026-11-20 | DBG-02 SPU state diagnostics | Added a decoder-backed textual SPU disassembler, `spu_state_dump()`, `PpuKernel::spu_state_dump()` with last-stepped RawSPU tracking, opt-in `boot_elf`/`boot_image` dump counts, and CLI `--dump-spu <n>` output with GPRs, status/PC/LR/SP, local store, channels, tag/mailbox state, synchronous DMA view, and next instructions. | Debug build; 5 focused formatter/dump/kernel tests passed; full 1,641-test suite passed; `--dump-spu 4 tests/spu/data/prog1.elf` produced a stable local-image dump. |
 | 2026-11-20 | DBG-03 memory viewer | Added bounded deterministic `memory_dump()` over RAM, RSX local memory, RawSPU local stores/registers, gaps, and unmapped stores, with big-endian words, ASCII, address-space labels, a 16-row cap, and side-effect-free MMIO register rows. Extended `boot_elf`/`boot_image` with opt-in start/byte arguments and CLI `--dump-mem <ea>:<bytes>` output. | Debug build; 9 focused formatter/seam tests passed; full 1,650-test suite passed; `--dump-mem 0x100:32 tests/ppu/data/homebrew.elf` produced a stable annotated dump. |
 | 2026-11-20 | DBG-04 debugger entry points | Added repeatable pre-instruction PPU/SPU breakpoints, 1-4 byte main-RAM write watchpoints, bounded PPU/RawSPU thread dumps, and opt-in `DebugOptions` plumbing through `boot_elf`/`boot_image`, `BootResult`, and CLI flags. Configured breakpoints/watchpoints use one-instruction scheduler slices; normal runs keep the standard quantum. | Debug build; 7 focused kernel/emulator tests passed; full 1,657-test suite passed; `--debug-threads --max-steps 8 tests/ppu/data/homebrew.elf` printed a stable thread snapshot and `--debug-break-spu 0x0 tests/spu/data/prog1.elf` stopped before entry. |
+| 2026-11-20 | DBG-05 execution traces | Added `src/debug/trace.h` with bounded per-stream recorders, drop counters, deterministic JSON, and a 1-65,536 entry cap; wired opt-in PPU/SPU instruction, SPU DMA/mailbox, syscall, and RSX command traces through `DebugOptions`, `KernelDebugOptions`, `BootResult`, and CLI `--trace-*` flags. Normal boots remain unchanged. | Debug build; 9 focused debug trace tests passed; full 1,666-test suite passed; `--trace-ppu --trace-limit 4 --max-steps 4 --trace-out <out.json> tests/ppu/data/homebrew.elf` produced a bounded PPU trace JSON. |
 

@@ -288,6 +288,11 @@ bool SpuControlRegisters::commit_mfc_command(std::uint32_t& out)
 
 	const MfcCommand cmd = state_->mfc_prxy_cmd;
 	state_->mfc_prxy_write_state = 0;
+	if (state_->trace != nullptr)
+	{
+		state_->trace->record(debug::Stream::Dma, cmd.cmd, cmd.eal, cmd.lsa, cmd.size,
+		                      "proxy");
+	}
 
 	switch (cmd.cmd)
 	{

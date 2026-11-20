@@ -1,0 +1,273 @@
+#include <gtest/gtest.h>
+
+#include <cstdint>
+#include <fstream>
+#include <initializer_list>
+#include <iterator>
+#include <string>
+#include <vector>
+
+#include "../../src/debug/trace.h"
+#include "../../src/emulator/emulator.h"
+#include "../../src/kernel/kernel.h"
+#include "../../src/memory/memory_space.h"
+#include "../../src/ppu/interpreter.h"
+#include "../../src/ppu/state.h"
+#include "../../src/spu/interpreter.h"
+#include "../../src/spu/mfc.h"
+#include "../../src/spu/state.h"
+#include "../spu/test_helpers.h"
+
+namespace {
+
+using cellforge::debug::Stream;
+using cellforge::debug::TraceConfig;
+using cellforge::debug::TraceRecorder;
+
+std::uint32_t li(std::uint32_t rt, std::int16_t imm)
+{
+	return (14u << 26) | (rt << 21) | (static_cast<std::uint32_t>(imm) & 0xffffu);
+}
+
+std::uint32_t sc_inst()
+{
+	return 17u << 26;
+}
+
+void put32(std::uint8_t* p, std::uint32_t v)
+{
+	p[0] = static_cast<std::uint8_t>(v >> 24);
+	p[1] = static_cast<std::uint8_t>(v >> 16);
+	p[2] = static_cast<std::uint8_t>(v >> 8);
+	p[3] = static_cast<std::uint8_t>(v);
+}
+
+void program(cellforge::memory::MemorySpace& mem, std::uint32_t ea,
+             std::initializer_list<std::uint32_t> words)
+{
+	std::uint32_t at = ea;
+	for (std::uint32_t word : words)
+	{
+		put32(mem.raw() + at, word);
+		at += 4;
+	}
+}
+
+bool contains(const std::string& text, const std::string& needle)
+{
+	return text.find(needle) != std::string::npos;
+}
+
+std::vector<std::uint8_t> read_sample(const std::string& path)
+{
+	std::ifstream file(path, std::ios::binary);
+	return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+
+}
+
+TEST(DebugTrace, BufferIsBoundedAndCountsDrops)
+{
+	TraceConfig config;
+	config.dma = true;
+	config.entries = 2;
+	TraceRecorder trace(config);
+
+	trace.record(Stream::Dma, 1, 0x100, 0x200, 16, "first");
+	trace.record(Stream::Dma, 1, 0x104, 0x204, 16, "second");
+	trace.record(Stream::Dma, 1, 0x108, 0x208, 16, "third");
+
+	const auto& entries = trace.buffer(Stream::Dma).entries();
+	ASSERT_EQ(entries.size(), 2u);
+	EXPECT_EQ(trace.buffer(Stream::Dma).total(), 3u);
+	EXPECT_EQ(trace.buffer(Stream::Dma).dropped(), 1u);
+	EXPECT_EQ(entries[0].seq, 1u);
+	EXPECT_EQ(entries[1].seq, 2u);
+	EXPECT_EQ(entries[1].detail, "third");
+	EXPECT_TRUE(contains(trace.to_json(), "\"dropped\":1"));
+}
+
+TEST(DebugTrace, DisabledStreamsIgnoreRecords)
+{
+	TraceRecorder trace;
+	trace.record(Stream::Ppu, 0x100, 1, 0, 0);
+	trace.record(Stream::Spu, 0x100, 2, 0, 0);
+	trace.record(Stream::Dma, 1, 0x100, 0x200, 16);
+	trace.record(Stream::Mailbox, 1, 7, 0, 1);
+	trace.record(Stream::Syscall, 1, 0x100, 0, 1);
+
+	EXPECT_TRUE(trace.buffer(Stream::Ppu).entries().empty());
+	EXPECT_TRUE(trace.buffer(Stream::Spu).entries().empty());
+	EXPECT_TRUE(trace.buffer(Stream::Dma).entries().empty());
+	EXPECT_TRUE(trace.buffer(Stream::Mailbox).entries().empty());
+	EXPECT_TRUE(trace.buffer(Stream::Syscall).entries().empty());
+	EXPECT_FALSE(trace.config().any());
+}
+
+TEST(DebugTrace, PpuInstructionRecordsPcAndWord)
+{
+	using cellforge::ppu::PpuState;
+	cellforge::memory::MemorySpace mem;
+	const std::uint32_t first = li(3, 1);
+	const std::uint32_t second = li(4, 2);
+	program(mem, 0x100, {first, second});
+	PpuState state{mem};
+	state.nia = 0x100;
+
+	TraceConfig config;
+	config.ppu = true;
+	TraceRecorder trace(config);
+	cellforge::ppu::ppu_run(state, 2, &trace, 9);
+
+	const auto& entries = trace.buffer(Stream::Ppu).entries();
+	ASSERT_EQ(entries.size(), 2u);
+	EXPECT_EQ(entries[0].a, 0x100u);
+	EXPECT_EQ(entries[0].b, first);
+	EXPECT_EQ(entries[0].c, 9u);
+	EXPECT_EQ(entries[1].a, 0x104u);
+	EXPECT_EQ(entries[1].b, second);
+	EXPECT_EQ(entries[1].c, 9u);
+}
+
+TEST(DebugTrace, SpuInstructionRecordsPcWordAndSlot)
+{
+	using namespace cellforge::spu;
+	using cellforge::spu::testutil::opcode_field;
+	SpuState state;
+	const std::uint32_t word = opcode_field(SpuOpcode::NOP) << 21;
+	state.ls.write_word(0, word);
+	state.ls.write_word(4, word);
+
+	TraceConfig config;
+	config.spu = true;
+	TraceRecorder trace(config);
+	spu_run(state, 2, &trace, 5);
+
+	const auto& entries = trace.buffer(Stream::Spu).entries();
+	ASSERT_EQ(entries.size(), 2u);
+	EXPECT_EQ(entries[0].a, 0u);
+	EXPECT_EQ(entries[0].b, word);
+	EXPECT_EQ(entries[0].c, 5u);
+	EXPECT_EQ(entries[1].a, 4u);
+}
+
+TEST(DebugTrace, DmaIssueAndTransferAreRecorded)
+{
+	using namespace cellforge::spu;
+	cellforge::memory::MemorySpace mem;
+	SpuState state;
+	state.attach_memory(&mem);
+	for (std::uint32_t i = 0; i < 16; ++i)
+	{
+		state.ls.data[0x1000 + i] = static_cast<std::uint8_t>(0xa0 + i);
+	}
+
+	TraceConfig config;
+	config.dma = true;
+	TraceRecorder trace(config);
+	state.trace = &trace;
+	state.trace_slot = 2;
+
+	spu_write_channel(state, spuch::MFC_LSA, 0x1000);
+	spu_write_channel(state, spuch::MFC_EAL, 0x100000);
+	spu_write_channel(state, spuch::MFC_SIZE, 16);
+	spu_write_channel(state, spuch::MFC_TAGID, 3);
+	spu_write_channel(state, spuch::MFC_CMD, mfccmd::PUT);
+
+	const auto& entries = trace.buffer(Stream::Dma).entries();
+	ASSERT_GE(entries.size(), 2u);
+	EXPECT_EQ(entries.front().detail, "issue");
+	EXPECT_EQ(entries.back().detail, "put");
+	EXPECT_EQ(entries.back().a, 0u);
+	EXPECT_EQ(entries.back().b, 0x100000u);
+	EXPECT_EQ(entries.back().c, 0x1000u);
+	EXPECT_EQ(entries.back().d, 16u);
+}
+
+TEST(DebugTrace, MailboxPushAndPopAreRecorded)
+{
+	using namespace cellforge::spu;
+	SpuState state;
+
+	TraceConfig config;
+	config.mailbox = true;
+	TraceRecorder trace(config);
+	state.trace = &trace;
+	state.trace_slot = 3;
+
+	ASSERT_TRUE(state.push_in_mailbox(0x1111));
+	spu_write_channel(state, spuch::OUT_MAILBOX, 0x2222);
+	std::uint32_t value = 0;
+	ASSERT_TRUE(state.pop_out_mailbox(value));
+
+	EXPECT_EQ(value, 0x2222u);
+	EXPECT_EQ(state.in_mbox_count, 1u);
+	EXPECT_EQ(state.out_mbox_count, 0u);
+	const auto& entries = trace.buffer(Stream::Mailbox).entries();
+	ASSERT_GE(entries.size(), 3u);
+	EXPECT_EQ(entries[0].a, 0u);
+	EXPECT_EQ(entries[0].b, 0x1111u);
+	EXPECT_EQ(entries[0].c, 3u);
+	EXPECT_EQ(entries[1].a, 1u);
+	EXPECT_EQ(entries[1].b, 0x2222u);
+	EXPECT_EQ(entries.back().a, 3u);
+	EXPECT_EQ(entries.back().detail, "pop");
+}
+
+TEST(DebugTrace, SyscallDispatchIsRecorded)
+{
+	using cellforge::kernel::KernelDebugOptions;
+	using cellforge::kernel::KernelRunResult;
+	using cellforge::kernel::PpuKernel;
+	using cellforge::ppu::PpuState;
+	cellforge::memory::MemorySpace mem;
+	program(mem, 0x100, {li(11, 1), li(3, 0x1234), li(4, 0x5678), sc_inst()});
+	PpuState state{mem};
+	state.nia = 0x100;
+
+	KernelDebugOptions debug;
+	debug.trace.syscall = true;
+	PpuKernel kernel;
+	kernel.set_debug_options(debug);
+
+	const KernelRunResult run = kernel.run(state, 16);
+	const auto& entries = kernel.debug_trace().buffer(Stream::Syscall).entries();
+	ASSERT_GE(entries.size(), 1u);
+	EXPECT_EQ(entries[0].a, 1u);
+	EXPECT_EQ(entries[0].b, 0x10cu);
+	EXPECT_EQ(entries[0].d, 1u);
+	EXPECT_TRUE(contains(entries[0].detail, "getpid"));
+	EXPECT_TRUE(run.steps >= 4u);
+}
+
+TEST(DebugTrace, BootResultExposesConfiguredTraceJson)
+{
+	const std::string path = std::string(CELLFORGE_PPU_TEST_DATA_DIR) + "/homebrew.elf";
+	const std::vector<std::uint8_t> elf = read_sample(path);
+	ASSERT_FALSE(elf.empty()) << path;
+
+	cellforge::DebugOptions debug;
+	debug.trace.ppu = true;
+	debug.trace.entries = 8;
+	const cellforge::BootResult r =
+	    cellforge::boot_elf(elf.data(), elf.size(), 4, nullptr, 0, 0, 0, 0, debug);
+
+	ASSERT_TRUE(r.ok) << r.error;
+	EXPECT_FALSE(r.debug_trace_json.empty());
+	EXPECT_TRUE(contains(r.debug_trace_json, "\"ppu\""));
+	EXPECT_TRUE(contains(r.debug_trace_json, "\"total\":4"));
+}
+
+TEST(DebugTrace, RsxJsonIsEmbeddedOnlyWhenEnabled)
+{
+	TraceConfig config;
+	config.rsx = true;
+	TraceRecorder enabled(config);
+	EXPECT_TRUE(contains(enabled.to_json("{\"schema\":9}"),
+	                     "\"rsx\":{\"schema\":9}"));
+
+	TraceConfig disabled_config;
+	TraceRecorder disabled(disabled_config);
+	EXPECT_FALSE(contains(disabled.to_json("{\"schema\":9}"),
+	                      "\"rsx\":{\"schema\":9}"));
+}

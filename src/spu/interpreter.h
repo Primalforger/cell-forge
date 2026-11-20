@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../debug/trace.h"
 #include "decoder.h"
 #include "state.h"
 
@@ -65,7 +66,7 @@ bool spu_try_stop(SpuState& state);
 // returns false if the thread was already halted or the fetch faulted (the
 // fault flags/`halted` are set in `state` in that case). Used by `spu_run`
 // and as the interpreter single-step fallback for the SPU JIT.
-bool spu_step(SpuState& state);
+bool spu_step(SpuState& state, debug::TraceRecorder* trace = nullptr, u32 slot = 0);
 
 // Executes instructions starting at `state.pc` (instructions are fetched
 // big-endian from the local store). Stops when the SPU halts (STOP/STOPD/H*),
@@ -77,6 +78,7 @@ bool spu_step(SpuState& state);
 // published NPC. Exhausting the step budget is deliberately *not* a lifecycle
 // event -- RUNNING stays set, meaning "has not stopped", so a later `spu_run`
 // resumes rather than appearing to have exited.
-SpuRunResult spu_run(SpuState& state, u64 max_steps = 1ull << 22);
+SpuRunResult spu_run(SpuState& state, u64 max_steps = 1ull << 22,
+                     debug::TraceRecorder* trace = nullptr, u32 slot = 0);
 
 } // namespace cellforge::spu

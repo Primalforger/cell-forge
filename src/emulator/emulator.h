@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../debug/trace.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -23,6 +25,7 @@ struct DebugOptions
 	std::uint32_t watch_ea = 0;
 	std::uint32_t watch_bytes = 0;
 	bool dump_threads = false;
+	debug::TraceConfig trace;
 };
 
 // Result of booting an ELF image through the emulator.
@@ -93,6 +96,7 @@ struct BootResult
 	std::uint32_t debug_watchpoint_pc = 0;
 	std::size_t debug_watchpoint_thread = 0;
 	std::string thread_dump;
+	std::string debug_trace_json;
 
 	bool was_self = false;
      // input was a decrypted SELF image

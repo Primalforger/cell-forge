@@ -2473,7 +2473,7 @@ u32 publish_npc(const SpuState& state)
 	return state.pc | (state.interrupt_enabled ? 1u : 0u);
 }
 
-bool spu_step(SpuState& state)
+bool spu_step(SpuState& state, debug::TraceRecorder* trace, u32 slot)
 {
 	if (state.halted)
 	{
@@ -2496,6 +2496,10 @@ bool spu_step(SpuState& state)
 
 	const u32 word = state.ls.read_word(state.pc);
 	const SpuInstruction inst = spu_decode(word);
+	if (trace != nullptr)
+	{
+		trace->record(debug::Stream::Spu, state.pc, word, slot, 0);
+	}
 
 	// A step is consumed even when the handler halts the thread (STOP, H*) or
 	// rewrites `pc` (branches): the caller is responsible for counting. Only
@@ -2509,7 +2513,8 @@ bool spu_step(SpuState& state)
 	return true;
 }
 
-SpuRunResult spu_run(SpuState& state, u64 max_steps)
+SpuRunResult spu_run(SpuState& state, u64 max_steps, debug::TraceRecorder* trace,
+                     u32 slot)
 {
 	SpuRunResult result;
 
@@ -2556,7 +2561,7 @@ SpuRunResult spu_run(SpuState& state, u64 max_steps)
 			// the thread exited when it is merely mid-run and resumable.
 			break;
 		}
-		if (!spu_step(state))
+		if (!spu_step(state, trace, slot))
 		{
 			continue;
 		}

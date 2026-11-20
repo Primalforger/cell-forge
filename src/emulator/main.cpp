@@ -45,6 +45,14 @@ struct Options
     std::uint32_t watch_ea = 0;
     std::uint32_t watch_bytes = 0;
     bool dump_threads = false;
+    bool trace_ppu = false;
+    bool trace_spu = false;
+    bool trace_dma = false;
+    bool trace_mailbox = false;
+    bool trace_syscalls = false;
+    bool trace_rsx = false;
+    std::size_t trace_limit = cellforge::debug::kDefaultTraceEntries;
+    std::string trace_out;
     bool window = false;
     bool audio = false;
 };
@@ -66,6 +74,14 @@ void print_banner() {
     fmt::print("  --debug-break-spu <ea>    stop before the SPU instruction at ea (repeatable)\n");
     fmt::print("  --debug-watch <ea>:<bytes> stop after a 1-4 byte main-RAM write at ea\n");
     fmt::print("  --debug-threads           dump PPU and SPU scheduler state after the run\n");
+    fmt::print("  --trace-ppu               record PPU instructions\n");
+    fmt::print("  --trace-spu               record SPU instructions\n");
+    fmt::print("  --trace-dma               record SPU DMA commands and transfers\n");
+    fmt::print("  --trace-mailbox           record SPU mailbox pushes and pops\n");
+    fmt::print("  --trace-syscalls          record syscall dispatch\n");
+    fmt::print("  --trace-rsx               include bounded RSX commands in --trace-out\n");
+    fmt::print("  --trace-limit <n>         cap each trace stream (default 256)\n");
+    fmt::print("  --trace-out <out.json>    write the combined debug trace\n");
     fmt::print("  --run-frames <n>          run a paced host loop for n completed frames\n");
     fmt::print("  --window                  present completed frames in an SDL window\n");
     fmt::print("  --audio                   pump host audio from the system loop\n");
@@ -80,6 +96,7 @@ bool parse_options(int argc, char* argv[], Options& options, std::string& error)
     std::string ppu_break_text;
     std::string spu_break_text;
     std::string watch_text;
+    std::string trace_limit_text;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         if (arg == "--version") {
@@ -100,6 +117,30 @@ bool parse_options(int argc, char* argv[], Options& options, std::string& error)
         }
         if (arg == "--debug-threads") {
             options.dump_threads = true;
+            continue;
+        }
+        if (arg == "--trace-ppu") {
+            options.trace_ppu = true;
+            continue;
+        }
+        if (arg == "--trace-spu") {
+            options.trace_spu = true;
+            continue;
+        }
+        if (arg == "--trace-dma") {
+            options.trace_dma = true;
+            continue;
+        }
+        if (arg == "--trace-mailbox") {
+            options.trace_mailbox = true;
+            continue;
+        }
+        if (arg == "--trace-syscalls") {
+            options.trace_syscalls = true;
+            continue;
+        }
+        if (arg == "--trace-rsx") {
+            options.trace_rsx = true;
             continue;
         }
 
@@ -308,6 +349,33 @@ bool parse_options(int argc, char* argv[], Options& options, std::string& error)
                 error = "--debug-watch requires <ea>:<bytes>";
                 return false;
             }
+            continue;
+        }
+        matched = take("--trace-limit", trace_limit_text);
+        if (matched < 0) {
+            return false;
+        }
+        if (matched > 0) {
+            try {
+                std::size_t used = 0;
+                const auto limit = std::stoull(trace_limit_text, &used);
+                if (used != trace_limit_text.size() || limit == 0 ||
+                    limit > cellforge::debug::kMaxTraceEntries) {
+                    error = "--trace-limit requires a count from 1 to 65536";
+                    return false;
+                }
+                options.trace_limit = static_cast<std::size_t>(limit);
+            } catch (...) {
+                error = "--trace-limit requires a count from 1 to 65536";
+                return false;
+            }
+            continue;
+        }
+        matched = take("--trace-out", options.trace_out);
+        if (matched < 0) {
+            return false;
+        }
+        if (matched > 0) {
             continue;
         }
         matched = take("--run-frames", frames_text);
@@ -560,7 +628,10 @@ int main(int argc, char* argv[]) {
     const bool debug_run = !options.capture_rsx.empty() || !options.dump_frame.empty() ||
                            !options.rsx_stats.empty() || !options.rsx_trace.empty() ||
                            !options.ppu_breakpoints.empty() || !options.spu_breakpoints.empty() ||
-                           options.watch_bytes != 0 || options.dump_threads;
+                            options.watch_bytes != 0 || options.dump_threads ||
+                            options.trace_ppu || options.trace_spu || options.trace_dma ||
+                            options.trace_mailbox || options.trace_syscalls ||
+                            options.trace_rsx || !options.trace_out.empty();
     const std::uint64_t max_steps =
         options.max_steps != 0
             ? options.max_steps
@@ -646,6 +717,13 @@ int main(int argc, char* argv[]) {
     debug.watch_ea = options.watch_ea;
     debug.watch_bytes = options.watch_bytes;
     debug.dump_threads = options.dump_threads;
+    debug.trace.ppu = options.trace_ppu;
+    debug.trace.spu = options.trace_spu;
+    debug.trace.dma = options.trace_dma;
+    debug.trace.mailbox = options.trace_mailbox;
+    debug.trace.syscall = options.trace_syscalls;
+    debug.trace.rsx = options.trace_rsx;
+    debug.trace.entries = options.trace_limit;
     const cellforge::BootResult r =
         cellforge::boot_image(options.image, max_steps, &devices,
                                options.ppu_dump_instructions,
@@ -713,6 +791,18 @@ int main(int argc, char* argv[]) {
             return 1;
         } else {
             fmt::print("RSX trace   : {}\n", options.rsx_trace);
+        }
+    }
+
+    if (!options.trace_out.empty()) {
+        if (r.debug_trace_json.empty()) {
+            fmt::print("debug trace : no trace was captured\n");
+            missing_artifact = true;
+        } else if (!write_text(options.trace_out, r.debug_trace_json)) {
+            fmt::print("debug trace : could not write {}\n", options.trace_out);
+            return 1;
+        } else {
+            fmt::print("debug trace : {}\n", options.trace_out);
         }
     }
 
