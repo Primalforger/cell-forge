@@ -54,21 +54,69 @@ run guest callbacks through a synchronous PPU callback runner. Import/export
 save-data variants remain unsupported. `cellSysutil` register/check callbacks now
 share a host-side system-command queue that dispatches 64-bit status, parameter,
 and userdata through the same runner; flips and host stops emit drawing-end
-events, and explicit system-menu/exit producers are available to the host. No
-local guest image imports networking,
+events, and explicit system-menu/exit producers are available to the host. All
+five local GCM samples now boot under a two-frame `SystemLoop` with assertions
+for import resolution, draws/flips, clean stop, and sysutil pending/dispatch
+state. PPU boots can now dump the active thread's next instructions, GPRs,
+LR/CTR/CR/XER/FPSCR, and key special registers through `--dump-ppu`. No local
+guest image imports networking,
 so SYS-08 preserves the unresolved-import boundary instead of exposing host
 sockets. This snapshot follows the repository state on 2026-11-20; some of the
 implementation is in the working tree and uncommitted.
 
 ## Active slice
 
-VAL-06 - Expand the local homebrew regression sweep around the five RPCS3 GCM
-samples: boot each image, verify import resolution and frame/flip behavior, and
-assert reachable `cellSysutil` callback handling under the system loop. A
-real-title run remains a separate candidate once a suitable local image is
-available.
+DBG-02 - SPU disassembly/state diagnostics: add a deterministic dump of the
+active SPU thread's next instructions, GPRs, status/PC/LR/SP, channels, and DMA
+queues, expose it through a narrow kernel/CLI seam, and verify it on a synthetic
+SPU guest and one local SPU test image. A real-title run remains a separate
+candidate once a suitable local image is available.
 
 ## Last completed slice
+
+### DBG-01 - PPU disassembly/state diagnostics
+
+- [x] Added a deterministic textual PPU disassembler over the existing
+  `PpuInstruction` decoder, covering immediate, branch, load/store, rotate,
+  special-register, FPU, vector, and system instruction groups with raw words.
+- [x] Added `PpuKernel::ppu_state_dump()` to snapshot the active thread's NIA,
+  GPRs, LR/CTR/CR/XER/FPSCR, MSR/SRR0/SRR1/DAR/DSISR/DEC/timebase/VRSAVE, and a
+  bounded window of next instructions.
+- [x] Exposed the dump through `boot_elf`/`boot_image` as an opt-in instruction
+  count and through `--dump-ppu <n>` in the CLI; normal runs remain unchanged.
+- [x] Added formatter tests plus a synthetic step-limit guest that checks exact
+  register/state values and the next-instruction window, and a local GCM sample
+  dump check on `gs_gcm_handle_system_cmd.elf`.
+- [x] Added five focused tests. The full 1,636-test suite passes.
+
+**Acceptance:** met for PPU diagnostics. The dump is deterministic, reads the
+live active thread rather than the caller-copied final state, and is verified on
+both a synthetic guest and a real local homebrew image. It is a diagnostic
+surface, not a full source-level debugger.
+
+## Previous completed slice
+
+### VAL-06 - Local GCM homebrew regression sweep
+
+- [x] Inventoried the five local RPCS3 GCM ELFs, their import counts, and their
+  observed two-frame CLI behavior: all resolve imports, submit draws, publish
+  flips, and stop cleanly through the host frame cap.
+- [x] Added a parameterized `GcmSampleSweep` test that boots each ELF with a
+  two-frame `SystemLoop`, asserts no illegal instruction/unresolved import/step
+  limit, checks import, draw, and flip progress, and verifies frame callbacks
+  feed the loop with valid frame dimensions.
+- [x] Asserted sysutil reachability per sample: all five register one callback;
+  cube, handle-system-cmd, and hello-world dispatch two queued events, while
+  basic-triangle and tetris retain pending events because they never poll.
+- [x] Exposed registered/dispatched/pending sysutil counts on `BootResult` and
+  in CLI output so a real boot can be checked without internal kernel access.
+- [x] Added the five focused sweep cases. The full 1,631-test suite passes.
+
+**Acceptance:** met for the local homebrew boundary. The sweep pins clean boot,
+import resolution, GCM progress, host-loop stop, and callback reachability for
+all five available GCM samples. It does not claim real-title compatibility.
+
+## Earlier completed slices
 
 ### SYS-11 - Sysutil event producers from host surfaces
 
@@ -93,8 +141,6 @@ available.
 `cellSysutil` surface is unchanged. `REQUEST_EXITGAME` is available as an
 explicit host producer but is not sent by the diagnostic frame cap; drawing
 events are emitted from real flips and consumed by guest polling.
-
-## Previous completed slice
 
 ### SYS-10 - Callback-driven `cellSysutil` system commands
 
@@ -121,8 +167,6 @@ events are emitted from real flips and consumed by guest polling.
 `PpuKernel::sysutil_send_system_cmd`. No local guest image currently produces
 those commands in CellForge, so verification uses registry, guest-memory, and
 callback tests; dialog/system-menu producers are the next slice.
-
-## Earlier completed slices
 
 ### SYS-03 - Save-data list, user, and delete callbacks
 
@@ -669,7 +713,9 @@ matches the CPU reference within the documented tolerance, and a
 
 ### 8. Debugging, tracing, replay, and diagnostics
 
-- [ ] DBG-01 — PPU disassembly view with register and special-register state.
+- [x] DBG-01 — PPU disassembly view with register and special-register state.
+  Textual decoder-backed disassembly, live active-thread GPR/SPR dump, bounded
+  instruction window, and opt-in `--dump-ppu` CLI output are complete.
 - [ ] DBG-02 — SPU disassembly/state view including local store, channels, and
   DMA queues.
 - [ ] DBG-03 — Memory viewer with address-space and MMIO annotations.
@@ -697,8 +743,9 @@ matches the CPU reference within the documented tolerance, and a
   operations, conversion, and saturation for floating-point paths.
 - [ ] VAL-05 — Keep a title compatibility matrix for boot, menu, gameplay,
   graphics, audio, input, save, performance, and known issues.
-- [ ] VAL-06 — Expand homebrew/regression suite before progressing to complex
-  commercial titles.
+- [x] VAL-06 — Expand homebrew/regression suite before progressing to complex
+  commercial titles. All five local GCM samples now have two-frame boot, import,
+  draw/flip, host-stop, and sysutil callback sweep coverage.
 - [ ] VAL-07 — Record PPU/SPU throughput, workload latency, DMA bandwidth,
   memory bandwidth, synchronization, frame time, stutter, and utilization.
 - [ ] VAL-08 — Add subsystem profiling and benchmark baselines; evaluate total
@@ -832,4 +879,6 @@ The checklist above carries the full roadmap into actionable slices:
 | 2026-11-20 | SYS-03 list, user, and delete callbacks | Added a shared fixed/list selection flow with prefix matching, name sorting, focus, `fixedList`/`newData` picking, and guest callback results. Extended `PpuKernel` with user-aware auto/fixed/list/list-auto save/load, fixed/list delete with `CellSaveDataDoneGet` scratch records and done callbacks, and bulk `cellSaveDataDelete`/`Delete2`. Registered all list/user/delete exports; import/export remain unsupported. User variants reject IDs outside `0`/`1`, and the ninth userdata slot is not modelled because `CallArgs` holds eight arguments. | Debug build; 10 focused save-data tests passed; full 1,620-test suite passed. |
 | 2026-11-20 | SYS-10 sysutil system commands | Added a host-side four-slot snapshot queue for `cellSysutil` callbacks with 64-bit status/param/userdata, drawing begin/end pairing, and RPCS3 error results. `cellSysutilCheckCallback` now drains the queue through the guest PPU callback runner with `r3/r4/r5` set from each event; the runner accepts 64-bit arguments and reset clears queue state. No exports were added or removed. | Debug build; 5 focused `CellSysutil` tests passed; full 1,622-test suite passed. |
 | 2026-11-20 | SYS-11 sysutil event producers | Added idempotent host producers for drawing begin/end, system-menu open/close, and exit-game requests, with unobserved events skipped and state cleared on reset. Published flips emit `DRAWING_BEGIN`; host frame stops emit `DRAWING_END` without treating the frame cap as a user exit. Extended callback descriptor resolution to accept the caller TOC so real homebrew callbacks run. | Debug build; 4 new sysutil/GCM tests passed; full 1,626-test suite passed; `--run-frames 2 gs_gcm_handle_system_cmd.elf` stopped cleanly with no sysutil callback errors. |
+| 2026-11-20 | VAL-06 GCM homebrew sweep | Added a parameterized two-frame system-loop regression over basic-triangle, cube, handle-system-cmd, hello-world, and tetris, asserting resolved imports, draws/flips, clean host stop, frame callbacks, and sysutil callback registration/dispatch/pending state. `BootResult` and CLI now expose sysutil callback counts. | Debug build; 5 new sweep tests passed; full 1,631-test suite passed; all five samples stopped cleanly with `--run-frames 2`. |
+| 2026-11-20 | DBG-01 PPU state diagnostics | Added a decoder-backed textual PPU disassembler, `PpuKernel::ppu_state_dump()`, opt-in `boot_elf`/`boot_image` dump counts, and CLI `--dump-ppu <n>` output with GPRs, LR/CTR/CR/XER/FPSCR, special registers, and next instructions. | Debug build; 5 focused formatter/dump tests passed; full 1,636-test suite passed; `--dump-ppu 6 --run-frames 2 gs_gcm_handle_system_cmd.elf` produced a stable live-thread dump. |
 

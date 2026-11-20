@@ -1,7 +1,10 @@
 add_executable(cellforge_tests
     test_emulator.cpp
     emulator/system_loop_tests.cpp
+    emulator/gcm_sample_tests.cpp
+    emulator/ppu_dump_tests.cpp
     spu/spu_decoder_tests.cpp
+
     spu/spu_arithmetic_tests.cpp
     spu/spu_branch_tests.cpp
     spu/spu_loadstore_tests.cpp
@@ -13,6 +16,8 @@ add_executable(cellforge_tests
 
     spu/spu_jit_tests.cpp
     ppu/ppu_decoder_tests.cpp
+    ppu/ppu_disassembler_tests.cpp
+
     ppu/ppu_arithmetic_tests.cpp
     ppu/ppu_branch_tests.cpp
     ppu/ppu_loadstore_tests.cpp
@@ -101,7 +106,9 @@ add_executable(cellforge_tests
 target_compile_definitions(cellforge_tests PRIVATE
     CELLFORGE_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/spu/data"
     CELLFORGE_PPU_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/ppu/data"
+    CELLFORGE_GCM_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../resources/rpcs3/bin/test"
 )
+
 
 target_link_libraries(cellforge_tests PRIVATE
     cellforge_core

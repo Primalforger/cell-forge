@@ -1379,11 +1379,21 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   real homebrew callbacks in `gs_gcm_handle_system_cmd.elf` dispatch without
   sysutil errors. Four focused sysutil/GCM tests and the full 1,626-test suite
   pass. No exports were added.
+- VAL-06 adds a two-frame system-loop regression sweep over the five local GCM
+  homebrew ELFs. Each sample is checked for resolved imports, draw and flip
+  progress, valid host frames, clean stop, and sysutil callback reachability;
+  the CLI and `BootResult` now report registered, dispatched, and pending
+  sysutil callbacks. Five focused sweep tests and the full 1,631-test suite pass.
+- DBG-01 adds decoder-backed PPU disassembly and a live active-thread state dump.
+  `--dump-ppu <n>` prints GPRs, LR/CTR/CR/XER/FPSCR, MSR/SRR0/SRR1/DAR/DSISR/
+  DEC/timebase/VRSAVE, and the next `n` instructions with raw words and decoded
+  operands; normal boots do not pay for the dump. Five focused formatter/dump
+  tests and the full 1,636-test suite pass.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
   <output.json> <path-to-gs_gcm_cube.elf>`.
 - Diagnostics commands: `cellforge.exe --dump-frame <frame.ppm> --rsx-stats
-  <stats.json> --rsx-trace <trace.json> <image>`.
+  <stats.json> --rsx-trace <trace.json> --dump-ppu 16 <image>`.
 - Audio probe: `cellforge.exe --audio-probe <audio.json>` opens the default
   playback device, pushes 128 stereo blocks, drains, shuts down, and writes the
   buffer/lifecycle statistics as JSON.

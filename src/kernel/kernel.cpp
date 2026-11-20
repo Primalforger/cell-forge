@@ -5,6 +5,7 @@
 
 #include "../device/fnid.h"
 #include "../memory/memory_space.h"
+#include "../ppu/disassembler.h"
 #include "../ppu/far_jump.h"
 #include "../ppu/interpreter.h"
 #include "../spu/interpreter.h"
@@ -19,6 +20,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iomanip>
 #include <iostream>
 #include <sstream>
 #include <vector>
@@ -10075,6 +10077,79 @@ std::string PpuKernel::thread_state_summary() const
 		out << "cond: id=" << cond.id << " alive=" << (cond.alive ? 1 : 0)
 		    << " mutex=" << cond.mutex_id
 		    << " waiters=" << cond.waiters.size() << '\n';
+	}
+	return out.str();
+}
+
+std::string PpuKernel::ppu_state_dump(std::size_t instruction_count) const
+{
+	std::ostringstream out;
+	if (threads_.empty())
+	{
+		out << "ppu: no active thread\n";
+		return out.str();
+	}
+
+	const std::size_t index = current_ < threads_.size() ? current_ : 0;
+	const PpuVirtualThread& thread = threads_[index];
+	const ppu::PpuState& s = thread.ctx;
+	std::string name;
+	for (const char c : thread.name)
+	{
+		if (c == '\0')
+		{
+			break;
+		}
+		name.push_back(c);
+	}
+
+	out << "ppu thread: id=" << std::dec << thread.id << " name=\"" << name
+	    << "\" primary=" << (thread.primary ? 1 : 0) << " exited=" << (thread.exited ? 1 : 0)
+	    << " started=" << (thread.started ? 1 : 0) << " halted=" << (s.halted ? 1 : 0)
+	    << " illegal=" << (s.illegal ? 1 : 0) << " trap=" << (s.trap ? 1 : 0) << '\n';
+	out << "nia=0x" << std::hex << std::setw(16) << std::setfill('0') << s.nia
+	    << " lr=0x" << std::setw(16) << s.lr
+	    << " ctr=0x" << std::setw(16) << s.ctr
+	    << " cr=0x" << std::setw(8) << s.cr
+	    << " xer=0x" << std::setw(8) << s.xer
+	    << " fpscr=0x" << std::setw(8) << s.fpscr << '\n';
+	out << "msr=0x" << std::setw(8) << s.msr
+	    << " srr0=0x" << std::setw(8) << s.srr0
+	    << " srr1=0x" << std::setw(8) << s.srr1
+	    << " dar=0x" << std::setw(8) << s.dar
+	    << " dsisr=0x" << std::setw(8) << s.dsisr
+	    << " dec=0x" << std::setw(16) << s.dec
+	    << " timebase=0x" << std::setw(16) << s.timebase
+	    << " vrsave=0x" << std::setw(8) << s.vrsave
+	    << " syscall=" << std::dec << s.syscall << '\n';
+	out << "gprs:\n";
+	for (std::size_t i = 0; i < s.gpr.size(); ++i)
+	{
+		out << " r" << std::dec << i << "=0x" << std::hex << std::setw(16) << std::setfill('0')
+		    << s.gpr[i];
+		out << ((i % 4 == 3) ? '\n' : ' ');
+	}
+	out << "instructions:\n";
+	std::uint64_t address = s.nia;
+	for (std::size_t i = 0; i < instruction_count; ++i, address += 4)
+	{
+		std::uint32_t word = 0;
+		const bool valid = s.mem.valid(static_cast<std::uint32_t>(address), 4);
+		if (valid)
+		{
+			s.mem.read_u32(static_cast<std::uint32_t>(address), word);
+		}
+		out << " 0x" << std::hex << std::setw(8) << std::setfill('0')
+		    << static_cast<std::uint32_t>(address) << ": ";
+		if (valid)
+		{
+			out << "0x" << std::setw(8) << word << ' ' << ppu::ppu_disassemble(word, address);
+		}
+		else
+		{
+			out << "????????";
+		}
+		out << '\n';
 	}
 	return out.str();
 }

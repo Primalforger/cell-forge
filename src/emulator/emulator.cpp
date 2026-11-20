@@ -242,7 +242,8 @@ bool seed_disc_storage(const std::shared_ptr<loader::IsoImage>& iso, kernel::Sto
 }
 
 BootResult boot_decrypted_self(const loader::SelfDecryptResult& decrypted,
-                               std::uint64_t max_steps, EmulatedDevices* devices)
+                               std::uint64_t max_steps, EmulatedDevices* devices,
+                               std::size_t ppu_dump_instructions)
 {
 	BootResult result;
 	result.was_self = true;
@@ -261,7 +262,8 @@ BootResult boot_decrypted_self(const loader::SelfDecryptResult& decrypted,
 		out.write(reinterpret_cast<const char*>(decrypted.elf.data()),
 		          static_cast<std::streamsize>(decrypted.elf.size()));
 	}
-	BootResult booted = boot_elf(decrypted.elf.data(), decrypted.elf.size(), max_steps, devices);
+	BootResult booted = boot_elf(decrypted.elf.data(), decrypted.elf.size(), max_steps, devices,
+	                             ppu_dump_instructions);
 	booted.was_self = true;
 	booted.self_revision = result.self_revision;
 	booted.self_program_type = result.self_program_type;
@@ -272,7 +274,7 @@ BootResult boot_decrypted_self(const loader::SelfDecryptResult& decrypted,
 } // namespace
 
 BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max_steps,
-                    EmulatedDevices* devices)
+                    EmulatedDevices* devices, std::size_t ppu_dump_instructions)
 {
 	BootResult r = probe_first(elf, size);
 	if (!r.error.empty())
@@ -449,6 +451,17 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 		r.rsx_first_cpu_frame_ppm = kern.cell_gcm_first_cpu_frame_ppm();
 		r.rsx_stats_json = kern.cell_gcm_stats_json();
 		r.rsx_command_trace_json = kern.cell_gcm_command_trace_json();
+		for (std::uint32_t slot = 0; slot < 4; ++slot)
+		{
+			if (kern.sysutil_callback(slot) != 0)
+				++r.sysutil_registered_callbacks;
+		}
+		r.sysutil_callback_read_count = kern.sysutil_callback_read_count();
+		r.sysutil_pending_callbacks = kern.sysutil_pending_callback_count();
+		if (ppu_dump_instructions != 0)
+		{
+			r.ppu_state_dump = kern.ppu_state_dump(ppu_dump_instructions);
+		}
 		r.exited = run.exited;
 		r.exit_code = run.exit_code;
 		r.syscall_unhandled = run.unhandled_syscall;
@@ -552,7 +565,8 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 	return r;
 }
 
-BootResult boot_image(const std::string& path, std::uint64_t max_steps, EmulatedDevices* devices)
+BootResult boot_image(const std::string& path, std::uint64_t max_steps,
+                      EmulatedDevices* devices, std::size_t ppu_dump_instructions)
 {
 	auto iso = std::make_shared<loader::IsoImage>();
 	std::string error;
@@ -587,7 +601,7 @@ BootResult boot_image(const std::string& path, std::uint64_t max_steps, Emulated
 		}
 		const loader::SelfDecryptResult decrypted =
 			loader::decrypt_self(eboot.data(), eboot.size());
-		result = boot_decrypted_self(decrypted, max_steps, &devs);
+		result = boot_decrypted_self(decrypted, max_steps, &devs, ppu_dump_instructions);
 		result.was_iso = true;
 		return result;
 	}
@@ -609,10 +623,10 @@ BootResult boot_image(const std::string& path, std::uint64_t max_steps, Emulated
 	{
 		const loader::SelfDecryptResult decrypted =
 			loader::decrypt_self(data.data(), data.size());
-		return boot_decrypted_self(decrypted, max_steps, devices);
+		return boot_decrypted_self(decrypted, max_steps, devices, ppu_dump_instructions);
 	}
 
-	return boot_elf(data.data(), data.size(), max_steps, devices);
+	return boot_elf(data.data(), data.size(), max_steps, devices, ppu_dump_instructions);
 }
 
 } // namespace cellforge

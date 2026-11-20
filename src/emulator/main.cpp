@@ -36,6 +36,7 @@ struct Options
     std::string audio_probe;
     std::uint64_t run_frames = 0;
     std::uint64_t max_steps = 0;
+    std::size_t ppu_dump_instructions = 0;
     bool window = false;
     bool audio = false;
 };
@@ -50,6 +51,7 @@ void print_banner() {
     fmt::print("  --rsx-trace <out.json>    write the bounded RSX command trace\n");
     fmt::print("  --audio-probe <out.json>  open the host audio device and write probe stats\n");
     fmt::print("  --max-steps <n>           cap the PPU step budget for a diagnostic run\n");
+    fmt::print("  --dump-ppu <n>            dump PPU registers and n next instructions\n");
     fmt::print("  --run-frames <n>          run a paced host loop for n completed frames\n");
     fmt::print("  --window                  present completed frames in an SDL window\n");
     fmt::print("  --audio                   pump host audio from the system loop\n");
@@ -58,6 +60,7 @@ void print_banner() {
 bool parse_options(int argc, char* argv[], Options& options, std::string& error) {
     std::string frames_text;
     std::string max_steps_text;
+    std::string ppu_dump_text;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         if (arg == "--version") {
@@ -138,6 +141,25 @@ bool parse_options(int argc, char* argv[], Options& options, std::string& error)
                 }
             } catch (...) {
                 error = "--max-steps requires a positive step count";
+                return false;
+            }
+            continue;
+        }
+        matched = take("--dump-ppu", ppu_dump_text);
+        if (matched < 0) {
+            return false;
+        }
+        if (matched > 0) {
+            try {
+                std::size_t used = 0;
+                const auto count = std::stoull(ppu_dump_text, &used);
+                if (used != ppu_dump_text.size() || count == 0) {
+                    error = "--dump-ppu requires a positive instruction count";
+                    return false;
+                }
+                options.ppu_dump_instructions = static_cast<std::size_t>(count);
+            } catch (...) {
+                error = "--dump-ppu requires a positive instruction count";
                 return false;
             }
             continue;
@@ -295,6 +317,14 @@ void print_result(const cellforge::BootResult& r) {
         fmt::print("RSX trace    : {} entries ({} dropped)\n",
                    r.rsx_command_trace_entries, r.rsx_command_trace_dropped);
     }
+    if (r.sysutil_registered_callbacks != 0) {
+        fmt::print("sysutil cb   : {} registered, {} dispatched, {} pending\n",
+                   r.sysutil_registered_callbacks, r.sysutil_callback_read_count,
+                   r.sysutil_pending_callbacks);
+    }
+    if (!r.ppu_state_dump.empty()) {
+        fmt::print("ppu state:\n{}", r.ppu_state_dump);
+    }
     fmt::print("steps        : {}\n", r.steps);
     if (r.watch_present) {
         fmt::print("watch        : 0x{:08x} 0x{:08x} -> 0x{:08x}\n", r.watch_ea,
@@ -442,7 +472,8 @@ int main(int argc, char* argv[]) {
     }
 
     const cellforge::BootResult r =
-        cellforge::boot_image(options.image, max_steps, &devices);
+        cellforge::boot_image(options.image, max_steps, &devices,
+                              options.ppu_dump_instructions);
     if (options.run_frames != 0)
         loop.shutdown();
     print_result(r);

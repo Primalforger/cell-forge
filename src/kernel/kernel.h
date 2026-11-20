@@ -1291,7 +1291,9 @@ public:
 
 	// Human-readable scheduler/thread snapshot used by deadlock diagnostics.
 	std::string thread_state_summary() const;
+	std::string ppu_state_dump(std::size_t instruction_count = 8) const;
 	const PpuVirtualThread& thread_at(std::size_t i) const;
+
 	std::size_t mutex_count() const;
 	const KernelMutex& mutex_at(std::size_t i) const;
 	std::size_t cond_count() const;

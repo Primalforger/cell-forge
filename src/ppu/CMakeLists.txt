@@ -1,5 +1,6 @@
 add_library(cellforge_ppu
     decoder.cpp
+    disassembler.cpp
     far_jump.cpp
     interpreter.cpp
     jit/jit.cpp
