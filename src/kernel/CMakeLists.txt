@@ -1,6 +1,7 @@
 add_library(cellforge_kernel
     kernel.cpp
     imports.cpp
+    vfs.cpp
 )
 
 target_include_directories(cellforge_kernel PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

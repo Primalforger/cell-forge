@@ -2,19 +2,20 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
+#include <utility>
 #include <vector>
 
 // ---------------------------------------------------------------------------
 // The `cellAudio*` port state model (RPCS3 `Emu/Cell/Modules/cellAudio.cpp`,
 // `Emu/Cell/Modules/cellAudio.h`).
 //
-// Like the pad model, this is only the state machine the entry points drive --
-// the init/quit lifecycle, the eight-port allocation table, the closed / opened
-// / started transitions, the parameter validation shared by port opens, and the
-// `CellAudioPortConfig` layout. It is deliberately *not* wired to a dispatch
-// layer or to a host audio backend: the rules are worth having testable on
-// their own, and how a guest call arrives (or how samples reach the OS) is a
-// separate decision.
+// Like the pad model, this is the state machine the entry points drive -- the
+// init/quit lifecycle, the eight-port allocation table, the closed / opened /
+// started transitions, the parameter validation shared by port opens, and the
+// `CellAudioPortConfig` layout. `audio_device` marshals guest calls into it and
+// `GuestAudioBridge` supplies the mix cadence and host output; neither is
+// required to test the rules here.
 //
 // What is modelled is exactly the synchronous surface a caller sees: every
 // function here returns a `CellAudioError` and mutates only port state. The
@@ -22,11 +23,13 @@
 // VSH") are not reproduced, because nothing observable depends on them and a
 // sleep would make the tests non-deterministic.
 //
-// Deliberately absent, because each needs a backend or a second subsystem:
-//   - the event-queue notification path (`cellAudioSetNotifyEventQueue` and the
-//     `CELL_AUDIO_EVENT_MIX` delivery from the audio thread);
-//   - the mixing thread's cadence: resampling/time-stretching and the 13ms
-//     volume ramp -- the mix rules themselves are here, but the *when* is not.
+// The event-queue notification path is modelled as a list of subscribed keys
+// plus a sink callback. `audio_device` maps each key to a kernel event queue and
+// installs a sink that posts `CELL_AUDIO_EVENT_MIX`; a bare model without a sink
+// still tracks subscriptions and periods.
+//
+// Deliberately absent:
+//   - the 13ms volume ramp -- the mix rules themselves are here, the ramp is not.
 //
 // The sample ring and the accumulation (`cellAudioAdd*Data`) and the mixdown
 // (`mix` / `mix_stereo`) *are* modelled, with the port's samples held in host
@@ -98,6 +101,29 @@ inline constexpr u32 kStatusRun = 2;          // CELL_AUDIO_STATUS_RUN
 
 inline constexpr u64 kPortAttrInitLevel = 0x0000000000001000ull; // INITLEVEL
 
+// Notify-event flags (`cellAudio.h:42-51`).
+inline constexpr u32 kCreateEventFlagSpu = 0x00000001u;
+inline constexpr u32 kEventFlagBeforeMix = 0x80000000u;
+inline constexpr u32 kEventFlagDecimate2 = 0x08000000u;
+inline constexpr u32 kEventFlagDecimate4 = 0x10000000u;
+inline constexpr u32 kEventFlagHeadphone = 0x20000000u;
+inline constexpr u32 kEventFlagNoMix = 0x40000000u;
+inline constexpr u32 kEventMix = 0;
+
+// Source ids stay in the same high range as RPCS3's event-port ids so a guest
+// never confuses an audio source with data3 == 0.
+inline constexpr u64 kNotifySourceBase = 0x8000000000000000ull;
+
+// One `cellAudioSetNotifyEventQueue` subscription.
+struct NotifyQueue {
+    u64 key = 0;
+    u32 flags = 0;
+    u32 queue_id = 0;
+    u64 source = 0;
+    u64 start_period = 0;
+    u64 ack_timestamp = 0;
+};
+
 // One port's region in the shared buffer, in bytes:
 // 256 samples * 32 blocks * 8 channels * 4 bytes/sample = 0x40000.
 inline constexpr u32 kPortOffset =
@@ -105,6 +131,15 @@ inline constexpr u32 kPortOffset =
 
 // `aligned_index_t` is 16 bytes (a u64 index plus 8 bytes of padding).
 inline constexpr u32 kIndexStride = 16;
+
+// The shared buffer and index array, matching the module globals the reference
+// allocates in `cellAudioInit`.
+inline constexpr u32 kAudioBufferSize = kPortCount * kPortOffset;
+inline constexpr u32 kAudioIndexSize = kPortCount * kIndexStride;
+
+// One mix period at 48 kHz, rounded to the microsecond clock guest timestamps
+// use (256 * 1e6 / 48000 == 5333.33).
+inline constexpr u64 kBlockPeriodUs = 5'333;
 
 // A stereo mix block: two channels of 256 samples.
 inline constexpr u32 kStereoFloats = 2 * kBlockSamples;
@@ -169,6 +204,12 @@ struct AudioPort {
     u64 cur_pos = 0;
     u32 size = 0;
     f32 level = 0.0f;
+
+    // Copies of the mixer clock at the last period boundary, as the reference
+    // keeps them for cellAudioGetPortBlockTag/GetPortTimestamp.
+    u64 global_counter = 0;
+    u64 active_counter = 0;
+    u64 timestamp_us = 0;
 
     // Guest addresses, assigned at init from the two base addresses the model
     // is given.
@@ -276,12 +317,66 @@ public:
     // Convenience for the common case: a stereo output with the stereo downmix.
     AudioError mix_stereo(std::vector<f32>& out) const;
 
+    // The mixer side of `mix`: mix the current blocks, then clear them and
+    // advance every started port to the next block, recording the period
+    // boundary clock for tags and timestamps. This is the operation a host
+    // bridge calls once per 256-sample period; the plain `mix` leaves the ring
+    // untouched for tests and diagnostics.
+    AudioError mix_and_advance(std::vector<f32>& out, AudioChannelCount channels,
+                               AudioChannelCount downmix, u64 timestamp_us);
+    AudioError mix_stereo_and_advance(std::vector<f32>& out, u64 timestamp_us);
+
+    // cellAudioSetNotifyEventQueue / RemoveNotifyEventQueue. `queue_id` is the
+    // LV2 event queue the HLE layer resolved from `key`. Duplicate keys report
+    // trans_event, matching the reference; remove also requires the exact flags
+    // the subscription was created with.
+    AudioError set_notify_event_queue(u64 key, u32 flags, u32 queue_id);
+    AudioError remove_notify_event_queue(u64 key, u32 flags);
+    void send_ack(u64 data3);
+
+    // Delivery hook installed by the HLE layer. The model calls this once per
+    // subscribed queue on each mix period that passes the flag filter.
+    using NotifySink = std::function<void(u32 queue_id, u64 source, u64 data1,
+                                          u64 data2, u64 data3)>;
+    void set_notify_sink(NotifySink sink) { notify_sink_ = std::move(sink); }
+    void clear_notify_sink() { notify_sink_ = nullptr; }
+
+    // cellAudioGetPortBlockTag / cellAudioGetPortTimestamp.
+    AudioError port_block_tag(u32 port_num, u64 block_no, u64& tag) const;
+    AudioError port_timestamp(u32 port_num, u64 tag, u64& stamp) const;
+
+    // Assign the guest shared-buffer addresses before init. The HLE layer
+    // allocates one contiguous block and points the ports at it; tests can bind
+    // fixed addresses directly.
+    AudioError bind_guest_memory(u64 buffer_base, u64 index_base);
+    u64 buffer_base() const { return buffer_base_; }
+    u64 index_base() const { return index_base_; }
+    u64 mix_count() const { return global_counter_; }
+
+    // Publishes the block a port has just been handed after each mix. The HLE
+    // layer installs a writer that stores `cur_pos` into the guest read-index
+    // array; a bare model (unit tests, a future headless mixer) can leave it
+    // unset. The model does not own memory, so this is the only way it can tell
+    // the guest which ring slot to fill next.
+    using GuestIndexWriter = std::function<void(u32 port_num, u32 index)>;
+    void set_guest_index_writer(GuestIndexWriter writer) {
+        index_writer_ = std::move(writer);
+    }
+    void clear_guest_index_writer() { index_writer_ = nullptr; }
+
 private:
     void reset_ports();
+    void dispatch_notify_events();
 
     bool init_ = false;
     u64 buffer_base_ = 0;
     u64 index_base_ = 0;
+    u64 global_counter_ = 0;
+    u64 last_timestamp_us_ = 0;
+    u64 next_notify_source_ = 0;
+    GuestIndexWriter index_writer_;
+    NotifySink notify_sink_;
+    std::vector<NotifyQueue> notify_queues_;
     std::array<AudioPort, kPortCount> ports_{};
 };
 

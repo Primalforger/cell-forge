@@ -16,6 +16,10 @@
 #include "../spu/interpreter.h"
 #include "../spu/loader.h"
 
+#include <cctype>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <iomanip>
 #include <iterator>
@@ -108,6 +112,135 @@ bool read_whole_file(const std::string& path, std::vector<std::uint8_t>& data, s
 	return true;
 }
 
+std::uint32_t read_le32(const std::uint8_t* p)
+{
+	return static_cast<std::uint32_t>(p[0]) | (static_cast<std::uint32_t>(p[1]) << 8) |
+	       (static_cast<std::uint32_t>(p[2]) << 16) | (static_cast<std::uint32_t>(p[3]) << 24);
+}
+
+std::uint16_t read_le16(const std::uint8_t* p)
+{
+	return static_cast<std::uint16_t>(static_cast<std::uint16_t>(p[0]) |
+	                                  (static_cast<std::uint16_t>(p[1]) << 8));
+}
+
+bool parse_psf_params(const std::vector<std::uint8_t>& data,
+                      std::map<std::string, std::string>& params, std::string& title_id)
+{
+	if (data.size() < 20 || data[0] != 0 || data[1] != 'P' || data[2] != 'S' || data[3] != 'F')
+	{
+		return false;
+	}
+	const std::size_t key_table = read_le32(data.data() + 8);
+	const std::size_t data_table = read_le32(data.data() + 12);
+	const std::size_t count = read_le32(data.data() + 16);
+	if (key_table > data.size() || data_table > data.size() ||
+	    20 + count * 16 > data.size())
+	{
+		return false;
+	}
+	for (std::size_t i = 0; i < count; ++i)
+	{
+		const std::uint8_t* key = data.data() + 20 + i * 16;
+		const std::size_t key_offset = read_le16(key);
+		const std::size_t value_size = read_le32(key + 4);
+		const std::size_t value_offset = read_le32(key + 12);
+		if (key_table + key_offset >= data.size() ||
+		    data_table + value_offset > data.size() ||
+		    value_size > data.size() - (data_table + value_offset))
+		{
+			continue;
+		}
+		std::string name;
+		for (std::size_t p = key_table + key_offset; p < data.size() && data[p] != 0; ++p)
+		{
+			name.push_back(static_cast<char>(data[p]));
+		}
+		if (std::getenv("CELLFORGE_TRACE_GAME") != nullptr)
+		{
+			std::fprintf(stderr, "psf key=%s keyoff=%zu len=%zu max=%u valueoff=%zu\n",
+			             name.c_str(), key_offset, value_size, read_le32(key + 8),
+			             data_table + value_offset);
+		}
+		std::string value(reinterpret_cast<const char*>(data.data() + data_table + value_offset),
+		                  value_size);
+		while (!value.empty() && value.back() == '\0')
+		{
+			value.pop_back();
+		}
+		params[name] = value;
+		if (name != "TITLE_ID")
+		{
+			continue;
+		}
+		if (value.empty() || value.size() > 16)
+		{
+			continue;
+		}
+		bool valid = true;
+		for (const char c : value)
+		{
+			if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-')
+			{
+				valid = false;
+				break;
+			}
+		}
+		if (valid)
+		{
+			title_id = value;
+		}
+	}
+	return !title_id.empty();
+}
+
+bool seed_disc_storage(const std::shared_ptr<loader::IsoImage>& iso, kernel::StorageSeed& seed,
+                       std::string& title_id, std::string& error)
+{
+	std::vector<loader::IsoListedEntry> entries;
+	if (!iso->list_entries(entries, error))
+	{
+		return false;
+	}
+	seed.read_file = [iso](std::string_view path, std::vector<std::uint8_t>& out,
+	                       std::string& read_error) {
+		return iso->read_file(std::string(path), out, read_error);
+	};
+	for (const loader::IsoListedEntry& entry : entries)
+	{
+		seed.entries.push_back(kernel::StorageSeedEntry{"/dev_bdvd/" + entry.path, entry.path,
+		                                                entry.size, entry.directory});
+	}
+
+	std::vector<std::uint8_t> param;
+	std::string param_error;
+	if (iso->read_file("PS3_GAME/PARAM.SFO", param, param_error))
+	{
+		parse_psf_params(param, seed.params, title_id);
+	}
+
+	if (!title_id.empty())
+	{
+		const std::string disc_user = "PS3_GAME/USRDIR";
+		const std::string app_user = "/dev_hdd0/game/" + title_id + "/USRDIR";
+		for (const loader::IsoListedEntry& entry : entries)
+		{
+			if (entry.path.compare(0, disc_user.size(), disc_user) != 0)
+			{
+				continue;
+			}
+			const std::string suffix = entry.path.substr(disc_user.size());
+			if (!suffix.empty() && suffix.front() != '/')
+			{
+				continue;
+			}
+			seed.entries.push_back(kernel::StorageSeedEntry{app_user + suffix, entry.path,
+			                                                entry.size, entry.directory});
+		}
+	}
+	return true;
+}
+
 BootResult boot_decrypted_self(const loader::SelfDecryptResult& decrypted,
                                std::uint64_t max_steps, EmulatedDevices* devices)
 {
@@ -120,6 +253,13 @@ BootResult boot_decrypted_self(const loader::SelfDecryptResult& decrypted,
 	{
 		result.error = decrypted.error;
 		return result;
+	}
+	if (const char* dump_path = std::getenv("CELLFORGE_DUMP_ELF");
+	    dump_path != nullptr && dump_path[0] != '\0')
+	{
+		std::ofstream out(dump_path, std::ios::binary);
+		out.write(reinterpret_cast<const char*>(decrypted.elf.data()),
+		          static_cast<std::streamsize>(decrypted.elf.size()));
 	}
 	BootResult booted = boot_elf(decrypted.elf.data(), decrypted.elf.size(), max_steps, devices);
 	booted.was_self = true;
@@ -172,18 +312,70 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 		r.loaded_bytes = load.loaded_bytes;
 		r.imports = load.imports.size();
 
+		if (const char* watch_text = std::getenv("CELLFORGE_WATCH_EA");
+		    watch_text != nullptr && watch_text[0] != '\0')
+		{
+			char* end = nullptr;
+			const unsigned long parsed = std::strtoul(watch_text, &end, 0);
+			if (end != watch_text &&
+			    static_cast<std::uint32_t>(parsed) < memory::MemorySpace::kRamSize &&
+			    mem.valid(static_cast<std::uint32_t>(parsed), 4))
+			{
+				r.watch_present = true;
+				r.watch_ea = static_cast<std::uint32_t>(parsed);
+				mem.read_u32(r.watch_ea, r.watch_initial_word);
+			}
+		}
+
+		if (const char* import_text = std::getenv("CELLFORGE_IMPORT_AT");
+		    import_text != nullptr && import_text[0] != '\0')
+		{
+			char* end = nullptr;
+			const unsigned long parsed = std::strtoul(import_text, &end, 0);
+			const std::uint32_t stub = static_cast<std::uint32_t>(parsed);
+			if (end != import_text)
+			{
+				for (const ppu::PpuImport& import : load.imports)
+				{
+					if (import.stub != stub)
+					{
+						continue;
+					}
+					std::ostringstream name;
+					name << import.library << ":0x" << std::hex << std::setw(8)
+					     << std::setfill('0') << import.fnid;
+					r.watched_import = name.str();
+					break;
+				}
+			}
+		}
+
+		if (const char* dump_imports = std::getenv("CELLFORGE_DUMP_IMPORTS");
+		    dump_imports != nullptr && dump_imports[0] != '\0')
+		{
+			for (const ppu::PpuImport& import : load.imports)
+			{
+				std::fprintf(stderr, "import %s:0x%08x stub=0x%08x\n",
+				             import.library.c_str(), import.fnid, import.stub);
+			}
+		}
+
 		// PS3 process-entry ABI: r3=argc, r4=argv, r5=envp, r6=envc,
 		// r7=thread id, r8..r10=TLS, r11=e_entry, r12=malloc page size.
 		// The CRT stores r12 into its malloc page-size global before libc starts;
-		// leaving it zero makes dlmalloc divide by zero.
+		// leaving it zero makes dlmalloc divide by zero. r8..r10 are the PT_TLS
+		// image address/size/mem-size handed to sys_initialize_tls: without them
+		// the thread's static TLS window is all zeroes, so a title whose .tdata
+		// seeds its current allocator pool (-1 = default heap) instead indexes
+		// pool 0, which it never created.
 		state.gpr[3] = 0;
 		state.gpr[4] = 0;
 		state.gpr[5] = 0;
 		state.gpr[6] = 0;
 		state.gpr[7] = 0;
-		state.gpr[8] = 0;
-		state.gpr[9] = 0;
-		state.gpr[10] = 0;
+		state.gpr[8] = load.tls.present ? load.tls.vaddr : 0;
+		state.gpr[9] = load.tls.present ? load.tls.size : 0;
+		state.gpr[10] = load.tls.present ? load.tls.mem_size : 0;
 		state.gpr[11] = load.entry;
 		state.gpr[12] = 0x100000;
 
@@ -200,24 +392,122 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 		// dispatched (sys_process_exit terminates the process cleanly with its
 		// exit code) and the thread resumes after serviced syscalls.
 		kernel::PpuKernel kern;
+		// Keep the heap out of the loaded image. The user heap starts at
+		// 0x00200000, but a title's text/rodata can extend well past that
+		// (JoJo's text runs to ~0x00ecb028), so an early TLS allocation would
+		// otherwise zero live guest code.
+		for (const ppu::PpuSegmentInfo& segment : load.segments)
+		{
+			if (segment.memsz != 0)
+			{
+				kern.reserve_user_memory_range(static_cast<std::uint32_t>(segment.vaddr), segment.memsz);
+			}
+		}
+		kern.set_host_tick(devs.host_tick());
+		// Advance the guest clock with retired instructions. Without this the
+		// virtual clock only moves when every thread is blocked, which never
+		// happens on a title whose worker threads busy-wait on an usleep loop.
+		kern.set_step_time(1);
+		if (devs.frame_callback())
+			kern.set_frame_callback(devs.frame_callback());
+		kern.set_storage_seed(devs.storage_seed());
+		if (!devs.title_id().empty() && !kern.configure_title_storage(devs.title_id()))
+		{
+			kern.set_title_id(devs.title_id());
+		}
 		const kernel::KernelRunResult run = kern.run(state, max_steps);
+		if ((run.deadlock || run.step_limit) &&
+		    (std::getenv("CELLFORGE_DUMP_DEADLOCK") != nullptr ||
+		     std::getenv("CELLFORGE_DUMP_STATE") != nullptr))
+		{
+			std::fprintf(stderr, "%s", kern.thread_state_summary().c_str());
+		}
+		if (r.watch_present)
+		{
+			mem.read_u32(r.watch_ea, r.watch_final_word);
+		}
 		r.halted = run.halted || run.exited || run.unhandled_syscall;
 		r.illegal = run.illegal;
+		r.fetch_fault = run.fetch_fault;
 		r.illegal_pc = run.illegal_pc;
+		r.illegal_word = run.illegal_word;
+		r.illegal_lr = run.illegal_lr;
+		r.illegal_ctr = run.illegal_ctr;
+		r.illegal_sp = run.illegal_sp;
 		r.step_limit = run.step_limit;
+		r.stopped = run.stopped;
 		r.steps = run.steps;
 		r.final_pc = run.final_pc;
 		r.rsx_draw_calls = kern.cell_gcm_draw_calls();
 		r.rsx_vertex_bytes = kern.cell_gcm_vertex_bytes();
 		r.rsx_index_values = kern.cell_gcm_index_values();
+		r.rsx_flip_count = kern.cell_gcm_flip_count();
+		r.rsx_run_ns = kern.cell_gcm_run_ns();
+		r.rsx_command_trace_entries = kern.cell_gcm_command_trace_entries();
+		r.rsx_command_trace_dropped = kern.cell_gcm_command_trace_dropped();
 		r.rsx_first_shader_capture_json = kern.cell_gcm_first_shader_capture();
 		r.rsx_first_cpu_frame_ppm = kern.cell_gcm_first_cpu_frame_ppm();
+		r.rsx_stats_json = kern.cell_gcm_stats_json();
+		r.rsx_command_trace_json = kern.cell_gcm_command_trace_json();
 		r.exited = run.exited;
 		r.exit_code = run.exit_code;
 		r.syscall_unhandled = run.unhandled_syscall;
 		r.cpu_signal = run.syscall_id;
+		devs.set_storage_seed(kern.storage_snapshot());
 		if (run.illegal)
 		{
+			std::ostringstream context;
+			auto append_context = [&](const char* label, std::uint64_t address) {
+				const std::uint32_t ea = static_cast<std::uint32_t>(address);
+				const std::uint32_t start = ea >= 16 ? (ea - 16) & ~0xfu : 0;
+				context << label << ":\n";
+				for (std::uint32_t addr = start; addr < start + 64; addr += 4)
+				{
+					std::uint32_t word = 0;
+					const bool valid = mem.valid(addr, 4);
+					if (valid)
+					{
+						mem.read_u32(addr, word);
+					}
+					context << std::hex << std::setw(8) << std::setfill('0') << addr << ": ";
+					if (valid)
+					{
+						context << std::setw(8) << word;
+					}
+					else
+					{
+						context << "????????";
+					}
+					if ((addr & 0xfu) == 0xcu)
+					{
+						context << '\n';
+					}
+					else
+					{
+						context << ' ';
+					}
+				}
+			};
+			append_context("pc context", run.illegal_pc);
+			append_context("lr context", run.illegal_lr);
+			append_context("ctr context", run.illegal_ctr);
+			context << "gprs:\n";
+			for (int i = 0; i < 32; ++i)
+			{
+				context << 'r' << std::dec << i << ":0x" << std::hex << std::setw(16)
+				        << std::setfill('0') << state.gpr[i];
+				context << ((i % 4 == 3) ? '\n' : ' ');
+			}
+			context << "segments:\n";
+			for (const ppu::PpuSegmentInfo& segment : load.segments)
+			{
+				context << std::hex << std::setw(8) << std::setfill('0') << segment.vaddr << "-"
+				        << std::setw(8) << segment.vaddr + segment.filesz << " filesz="
+				        << std::setw(8) << segment.filesz << " memsz=" << std::setw(8)
+				        << segment.memsz << (segment.executable ? " x\n" : "\n");
+			}
+			r.illegal_context = context.str();
+
 			if (const ppu::FarJump* jump = devs.far_jumps().find(run.illegal_pc))
 			{
 				std::ostringstream name;
@@ -264,14 +554,14 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 
 BootResult boot_image(const std::string& path, std::uint64_t max_steps, EmulatedDevices* devices)
 {
-	loader::IsoImage iso;
+	auto iso = std::make_shared<loader::IsoImage>();
 	std::string error;
-	if (iso.open(path, error))
+	if (iso->open(path, error))
 	{
 		std::vector<std::uint8_t> eboot;
 		BootResult result;
 		result.was_iso = true;
-		if (!iso.read_file("PS3_GAME/USRDIR/EBOOT.BIN", eboot, error))
+		if (!iso->read_file("PS3_GAME/USRDIR/EBOOT.BIN", eboot, error))
 		{
 			result.error = "ISO: " + error;
 			return result;
@@ -281,9 +571,23 @@ BootResult boot_image(const std::string& path, std::uint64_t max_steps, Emulated
 			result.error = "ISO: PS3_GAME/USRDIR/EBOOT.BIN is not a SELF image";
 			return result;
 		}
+		EmulatedDevices local_devices;
+		EmulatedDevices& devs = devices != nullptr ? *devices : local_devices;
+		kernel::StorageSeed seed;
+		std::string title_id;
+		if (!seed_disc_storage(iso, seed, title_id, error))
+		{
+			result.error = "ISO: " + error;
+			return result;
+		}
+		devs.set_storage_seed(std::move(seed));
+		if (!title_id.empty())
+		{
+			devs.set_title_id(std::move(title_id));
+		}
 		const loader::SelfDecryptResult decrypted =
 			loader::decrypt_self(eboot.data(), eboot.size());
-		result = boot_decrypted_self(decrypted, max_steps, devices);
+		result = boot_decrypted_self(decrypted, max_steps, &devs);
 		result.was_iso = true;
 		return result;
 	}

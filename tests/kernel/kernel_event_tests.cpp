@@ -164,6 +164,36 @@ TEST(DispatchEvent, CreateWritesIdAndReturnsOk)
 	EXPECT_EQ(k.event_queue_at(0).name, 0x1122334455667788ull);
 }
 
+TEST(DispatchEvent, CreateStoresTheIpcKeyAndRejectsDuplicates)
+{
+	MemorySpace mem;
+	ev_attr(mem, 0x1000, kSyncProtocolFifo, kEventQueuePpu);
+	PpuKernel k;
+
+	constexpr u64 kKey = 0x80004d494f323221ull;
+	PpuState first{mem};
+	first.gpr[3] = 0x2000;
+	first.gpr[4] = 0x1000;
+	first.gpr[5] = kKey;
+	first.gpr[6] = 8;
+	setup_syscall(first, kSysEventQueueCreate);
+	ASSERT_TRUE(k.dispatch(first).handled);
+	ASSERT_EQ(first.gpr[3], kCellOk);
+	ASSERT_EQ(k.event_queue_count(), 1u);
+	EXPECT_EQ(k.event_queue_at(0).ipc_key, kKey);
+	EXPECT_EQ(k.find_event_queue_by_key(kKey), 1);
+
+	PpuState second{mem};
+	second.gpr[3] = 0x2004;
+	second.gpr[4] = 0x1000;
+	second.gpr[5] = kKey;
+	second.gpr[6] = 8;
+	setup_syscall(second, kSysEventQueueCreate);
+	ASSERT_TRUE(k.dispatch(second).handled);
+	EXPECT_EQ(second.gpr[3], kCellEexist);
+	EXPECT_EQ(k.event_queue_count(), 1u);
+}
+
 TEST(DispatchEvent, CreateRejectsBadArgs)
 {
 	// size out of range (0 and 128).

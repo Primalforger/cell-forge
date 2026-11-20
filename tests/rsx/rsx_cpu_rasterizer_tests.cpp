@@ -52,6 +52,59 @@ TEST(RsxCpuRasterizer, CoversPixelCentersAndPerspectiveInterpolatesColor)
 	EXPECT_EQ(pixel(result, 3, 3), (std::array<u8, 4>{0, 0, 0, 0}));
 }
 
+TEST(RsxCpuRasterizer, QuadListExpandsToTwoTriangles)
+{
+	CpuRasterConfig config{4, 4};
+	const std::array<CpuRasterVertex, 4> quad{
+		vertex_w(-1.f, -1.f, 1.f, {1.f, 0.f, 0.f, 1.f}),
+		vertex_w(1.f, -1.f, 1.f, {0.f, 1.f, 0.f, 1.f}),
+		vertex_w(1.f, 1.f, 1.f, {0.f, 0.f, 1.f, 1.f}),
+		vertex_w(-1.f, 1.f, 1.f, {1.f, 1.f, 0.f, 1.f}),
+	};
+	const auto result = rasterize_quad_list(quad, config);
+	ASSERT_TRUE(result.valid) << (result.errors.empty() ? "" : result.errors[0]);
+	EXPECT_EQ(result.input_triangles, 2u);
+	EXPECT_EQ(result.covered_pixels, 16u);
+	EXPECT_EQ(pixel(result, 0, 0)[3], 255);
+
+	const std::array<CpuRasterVertex, 3> truncated{quad[0], quad[1], quad[2]};
+	const auto invalid = rasterize_quad_list(truncated, config);
+	EXPECT_FALSE(invalid.valid);
+	ASSERT_FALSE(invalid.errors.empty());
+}
+
+TEST(RsxCpuRasterizer, PerPixelFragmentShaderInterpolatesAttributesAndSuppliesWindowPosition)
+{
+	CpuRasterConfig config{4, 4};
+	std::array<CpuRasterVertex, 4> quad{
+		vertex_w(-1.f, -1.f, 1.f, {1.f, 0.f, 0.f, 1.f}),
+		vertex_w(1.f, -1.f, 1.f, {0.f, 1.f, 0.f, 1.f}),
+		vertex_w(1.f, 1.f, 1.f, {0.f, 0.f, 1.f, 1.f}),
+		vertex_w(-1.f, 1.f, 1.f, {1.f, 1.f, 0.f, 1.f}),
+	};
+	const std::array<float, 4> u_values{0.f, 1.f, 1.f, 0.f};
+	for (std::size_t i = 0; i < quad.size(); ++i)
+	{
+		quad[i].attributes.values[4] = {u_values[i], 0.f, 0.f, 1.f};
+		quad[i].attributes.valid.set(4);
+	}
+	ShaderVec4 wpos_at_1_2{};
+	config.fragment_shader = [&wpos_at_1_2](const CpuFragmentAttributes& attributes, u32 x, u32 y) {
+		if (x == 1 && y == 2) wpos_at_1_2 = attributes.values[0];
+		return ShaderVec4{attributes.values[4][0], 0.f, 0.f, 1.f};
+	};
+	const auto result = rasterize_quad_list(quad, config);
+	ASSERT_TRUE(result.valid) << (result.errors.empty() ? "" : result.errors[0]);
+	EXPECT_EQ(result.covered_pixels, 16u);
+	EXPECT_LT(pixel(result, 0, 0)[0], 80);
+	EXPECT_GT(pixel(result, 3, 0)[0], 180);
+	EXPECT_EQ(pixel(result, 0, 0)[3], 255);
+	EXPECT_FLOAT_EQ(wpos_at_1_2[0], 1.5f);
+	EXPECT_FLOAT_EQ(wpos_at_1_2[1], 2.5f);
+	EXPECT_FLOAT_EQ(wpos_at_1_2[2], 0.f);
+	EXPECT_FLOAT_EQ(wpos_at_1_2[3], 1.f);
+}
+
 TEST(RsxCpuRasterizer, WindingDoesNotChangeCoverageOrPixels)
 {
 	CpuRasterConfig config{4, 4};
@@ -97,15 +150,21 @@ TEST(RsxCpuRasterizer, InvalidInputAndOversizedTargetsAreRejected)
 	EXPECT_NE(incomplete_result.errors[0].find("multiple of three"), std::string::npos);
 }
 
-TEST(RsxCpuRasterizer, RSXDepthClipRejectsTrianglesBelowZeroToWRange)
+TEST(RsxCpuRasterizer, RSXDepthClipRejectsTrianglesBelowNegativeWRange)
 {
 	CpuRasterConfig config{4, 4};
 	auto outside = fixture_triangle();
-	for (auto& v : outside) v.position[2] = -0.1f * v.position[3];
+	for (auto& v : outside) v.position[2] = -1.1f * v.position[3];
 	const auto result = rasterize_triangle_list(outside, config);
 	ASSERT_TRUE(result.valid);
 	EXPECT_EQ(result.covered_pixels, 0u);
 	EXPECT_EQ(result.discarded_triangles, 1u);
+
+	auto near_plane = fixture_triangle();
+	for (auto& v : near_plane) v.position[2] = -v.position[3];
+	const auto accepted = rasterize_triangle_list(near_plane, config);
+	ASSERT_TRUE(accepted.valid);
+	EXPECT_EQ(accepted.covered_pixels, 6u);
 }
 
 } // namespace

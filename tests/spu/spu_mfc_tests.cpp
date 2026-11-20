@@ -2,8 +2,8 @@
 
 #include <gtest/gtest.h>
 
-#include "memory_space.h"
-#include "mfc.h"
+#include "../../src/memory/memory_space.h"
+#include "../../src/spu/mfc.h"
 #include "test_helpers.h"
 
 using namespace cellforge::spu;

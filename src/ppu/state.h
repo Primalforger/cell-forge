@@ -65,7 +65,9 @@ struct PpuState
 	bool halted = false;
 	bool illegal = false;
 	bool trap = false; // tdi/twi/td/tw fired
+	bool fetch_fault = false;
 	u64 illegal_pc = 0;
+	u32 illegal_word = 0;
 
 	// ---- Host-side attachment -----------------------------------------------
 	//
@@ -97,6 +99,12 @@ struct PpuState
 	kernel::PpuKernel* kernel = nullptr;
 
 	std::array<std::array<u64, 2>, 32> vr{};
+
+	// Set by an export handler that cannot finish synchronously (a far jump
+	// reached a blocking service such as sys_lwcond_wait). The driver stops the
+	// quantum, parks the thread, and resumes it at the already-positioned `nia`
+	// once another thread wakes it.
+	bool blocked = false;
 
 	// ---- Condition Register helpers ----------------------------------------
 
@@ -226,10 +234,13 @@ struct PpuState
 		timebase = 0;
 		nia = 0;
 		syscall = 0;
+		blocked = false;
 		halted = false;
 		illegal = false;
 		trap = false;
+		fetch_fault = false;
 		illegal_pc = 0;
+		illegal_word = 0;
 		for (auto& reg : vr)
 		{
 			reg = {};

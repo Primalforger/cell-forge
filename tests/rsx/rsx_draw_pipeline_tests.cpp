@@ -663,3 +663,17 @@ TEST(DrawPipelineTest, NonWrappingRangeFallsBackToPerVertex)
 	h.draw(kRegDrawArrays, draw_arrays_word(0, 4));
 	EXPECT_TRUE(h.flush()[0].ranges[0].transform_rates[0].per_vertex());
 }
+
+TEST(DrawPipelineTest, CommandTraceRecordsEverySubmittedRegisterWrite)
+{
+	Harness h;
+	h.pipeline->submit(w(kRegSetBeginEnd, 5));
+	h.pipeline->submit(w(kRegDrawArrays, draw_arrays_word(0, 3)));
+	h.pipeline->submit(w(kRegSetBeginEnd, 0));
+
+	const CommandTrace& trace = h.pipeline->command_trace();
+	EXPECT_EQ(trace.size(), 3u);
+	EXPECT_EQ(trace.total_entries(), 3u);
+	EXPECT_FALSE(trace.truncated());
+	EXPECT_NE(trace.to_json().find("\"reg\":\"0x1808\""), std::string::npos);
+}

@@ -7,9 +7,9 @@
 
 #include <gtest/gtest.h>
 
-#include "interpreter.h"
-#include "loader.h"
-#include "state.h"
+#include "../../src/spu/interpreter.h"
+#include "../../src/spu/loader.h"
+#include "../../src/spu/state.h"
 
 using namespace cellforge::spu;
 

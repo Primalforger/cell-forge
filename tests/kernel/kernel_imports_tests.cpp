@@ -1,13 +1,15 @@
-// sysPrxForUser module surface: process TLS bootstrap, the guest system clock,
+﻿// sysPrxForUser module surface: process TLS bootstrap, the guest system clock,
 // and the thread-id query.
 //
 // These are the first exports reached through an imported ELF stub rather than
 // a syscall, so the tests drive the registry exactly as FarJumpTable does:
 // a CallContext carrying both the guest CPU and the owning PpuKernel.
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -72,6 +74,43 @@ std::uint32_t ld(std::uint32_t rt, std::uint32_t ra, std::int32_t ds)
 std::uint32_t sc_inst()
 {
 	return 17u << 26;
+}
+
+std::uint32_t stw(std::uint32_t rs, std::uint32_t ra, std::uint16_t d)
+{
+	return (36u << 26) | (rs << 21) | (ra << 16) | d;
+}
+
+std::uint32_t std_inst(std::uint32_t rs, std::uint32_t ra, std::int32_t ds)
+{
+	const std::uint32_t d = (static_cast<std::uint32_t>(ds) >> 2) & 0x3fffu;
+	return (62u << 26) | (rs << 21) | (ra << 16) | (d << 2);
+}
+
+std::uint32_t stb(std::uint32_t rs, std::uint32_t ra, std::uint16_t d)
+{
+	return (39u << 26) | (rs << 21) | (ra << 16) | d;
+}
+
+std::uint32_t lbz(std::uint32_t rt, std::uint32_t ra, std::uint16_t d)
+{
+	return (34u << 26) | (rt << 21) | (ra << 16) | d;
+}
+
+constexpr std::uint32_t kBlr = 0x4e800020u;
+
+void emit_sysutil_callback(MemorySpace& mem, std::uint32_t code,
+                           std::uint32_t observed, std::uint32_t calls)
+{
+	put32(mem.raw() + code + 0x00, li(7, observed));
+	put32(mem.raw() + code + 0x04, std_inst(3, 7, 0));
+	put32(mem.raw() + code + 0x08, std_inst(4, 7, 8));
+	put32(mem.raw() + code + 0x0c, std_inst(5, 7, 16));
+	put32(mem.raw() + code + 0x10, li(7, calls));
+	put32(mem.raw() + code + 0x14, lbz(8, 7, 0));
+	put32(mem.raw() + code + 0x18, addi(8, 8, 1));
+	put32(mem.raw() + code + 0x1c, stb(8, 7, 0));
+	put32(mem.raw() + code + 0x20, kBlr);
 }
 
 void program(MemorySpace& mem, std::uint32_t ea, std::initializer_list<std::uint32_t> words)
@@ -142,18 +181,44 @@ TEST(SysPrxForUser, RegistersTheNarrowExportSurfaceByFnid)
 	const cellforge::device::Module* mod =
 		devs.registry().find_module("sysPrxForUser");
 	ASSERT_NE(mod, nullptr);
-	EXPECT_EQ(mod->export_count(), 10u);
+	EXPECT_EQ(mod->export_count(), 23u);
 
 	const char* names[] = {"sys_initialize_tls", "sys_time_get_system_time",
-	                       "sys_ppu_thread_get_id", "sys_lwmutex_create",
-	                       "sys_lwmutex_lock", "sys_lwmutex_unlock",
-	                       "sys_lwmutex_destroy", "sys_process_exit",
-	                       "_sys_process_atexitspawn", "_sys_process_at_Exitspawn"};
+	                       "sys_ppu_thread_get_id", "sys_ppu_thread_create",
+	                       "sys_ppu_thread_exit",
+	                       "sys_lwmutex_create", "sys_lwmutex_lock",
+	                       "sys_lwmutex_trylock", "sys_lwmutex_unlock",
+	                       "sys_lwmutex_destroy",
+	                       "sys_lwcond_create", "sys_lwcond_destroy",
+	                       "sys_lwcond_wait", "sys_lwcond_signal",
+	                       "sys_lwcond_signal_all", "sys_process_exit",
+	                       "_sys_process_atexitspawn", "_sys_process_at_Exitspawn",
+	                       "_sys_heap_create_heap", "_sys_heap_delete_heap",
+	                       "_sys_heap_malloc", "_sys_heap_free", "_sys_strlen"};
 	for (const char* name : names)
 	{
 		EXPECT_NE(devs.registry().find_export("sysPrxForUser", generate_fnid(name)), nullptr)
 			<< name;
 	}
+}
+
+TEST(SysPrxForUser, ThreadCreateStagesTheLv2Syscall)
+{
+	MemorySpace mem;
+	DeviceRegistry reg;
+	register_sysprxforuser_exports(reg);
+	PpuState s{mem};
+	PpuKernel k;
+	const CallContext ctx{&mem, 0, &s, &k};
+
+	CallArgs args;
+	args.set(0, 0x3000);
+	std::uint64_t result = 0;
+	ASSERT_TRUE(reg.call("sysPrxForUser", "sys_ppu_thread_create", args, ctx,
+	                     result));
+	EXPECT_EQ(result, 0x3000u);
+	EXPECT_EQ(s.syscall, kSysPpuThreadCreate);
+	EXPECT_TRUE(s.halted);
 }
 
 TEST(SysPrxForUser, SystemTimeReturnsMicrosecondsFromTheKernelClock)
@@ -289,15 +354,28 @@ TEST(SysPrxForUser, LwmutexLockUnlockAndDestroyUseTheSleepQueueId)
 	ASSERT_TRUE(reg.call("sysPrxForUser", "sys_lwmutex_lock", lock_args, ctx, result));
 	EXPECT_EQ(result, kCellOk);
 	EXPECT_NE(k.lwmutex_at(0).owner, kLwmutexNoOwner);
+	EXPECT_EQ(rd32(mem.raw() + 0x3000), k.current_thread_id());
 
 	ASSERT_TRUE(reg.call("sysPrxForUser", "sys_lwmutex_lock", lock_args, ctx, result));
-	EXPECT_EQ(result, kCellEbusy);
+	EXPECT_EQ(result, kCellEdeadlk);
+
+	CallArgs try_args;
+	try_args.set(0, 0x3000);
+	ASSERT_TRUE(reg.call("sysPrxForUser", "sys_lwmutex_trylock", try_args, ctx, result));
+	EXPECT_EQ(result, kCellEdeadlk);
 
 	CallArgs unlock_args;
 	unlock_args.set(0, 0x3000);
 	ASSERT_TRUE(reg.call("sysPrxForUser", "sys_lwmutex_unlock", unlock_args, ctx, result));
 	EXPECT_EQ(result, kCellOk);
 	EXPECT_EQ(k.lwmutex_at(0).owner, kLwmutexNoOwner);
+	EXPECT_EQ(rd32(mem.raw() + 0x3000), 0xffffffffu);
+
+	ASSERT_TRUE(reg.call("sysPrxForUser", "sys_lwmutex_trylock", try_args, ctx, result));
+	EXPECT_EQ(result, kCellOk);
+	EXPECT_NE(k.lwmutex_at(0).owner, kLwmutexNoOwner);
+	ASSERT_TRUE(reg.call("sysPrxForUser", "sys_lwmutex_unlock", unlock_args, ctx, result));
+	EXPECT_EQ(result, kCellOk);
 
 	ASSERT_TRUE(reg.call("sysPrxForUser", "sys_lwmutex_destroy", unlock_args, ctx, result));
 	EXPECT_EQ(result, kCellOk);
@@ -462,6 +540,55 @@ TEST(SysPrxForUser, InitializeTlsBuildsThePpc64ThreadPointerLayout)
 	EXPECT_EQ(s.gpr[13], tp);
 }
 
+TEST(SysPrxForUser, FriendlyThreadCreateAllocatesPerThreadTls)
+{
+	MemorySpace mem;
+	put32(mem.raw() + kTlsImage, 0x11223344u);
+
+	PpuKernel k;
+	PpuState s{mem};
+	seed_thread(k, s);
+
+	// Register the process TLS image, then create a child through the friendly
+	// syscall. The create path must allocate a fresh block and copy the image;
+	// the child must not start with r13 == 0.
+	ASSERT_EQ(k.initialize_process_tls(s, kTlsImage, 4, 0x84), kCellOk);
+	const std::uint64_t root_tp = s.gpr[13];
+
+	s.gpr[3] = kTidOut + 8;
+	s.gpr[4] = 0x200;
+	s.gpr[5] = 0;
+	s.gpr[6] = 300;
+	s.gpr[7] = 0x1000;
+	s.gpr[8] = 0x10000000;
+	s.gpr[9] = 0;
+	s.gpr[11] = kSysPpuThreadCreate;
+	s.syscall = kSysPpuThreadCreate;
+	s.halted = true;
+	ASSERT_TRUE(k.dispatch(s).handled);
+	ASSERT_EQ(s.gpr[3], kCellOk);
+	ASSERT_EQ(k.thread_count(), 2u);
+
+	const PpuVirtualThread& child = k.thread_at(1);
+	ASSERT_NE(child.tls_ea, 0u);
+	EXPECT_NE(child.tls_ea, k.thread_at(0).tls_ea);
+	EXPECT_EQ(child.tls_ea % 16, 0u);
+	EXPECT_EQ(child.tls_size, kTlsThreadPointerOffset);
+	EXPECT_TRUE(child.tls_external);
+	EXPECT_EQ(child.ctx.gpr[13],
+	          static_cast<std::uint64_t>(child.tls_ea) + kTlsThreadPointerOffset);
+	EXPECT_NE(child.ctx.gpr[13], root_tp);
+
+	for (std::uint32_t i = 0; i < kTlsSysAreaSize; ++i)
+	{
+		ASSERT_EQ(mem.raw()[child.tls_ea + i], 0) << "system area byte " << i;
+	}
+	EXPECT_EQ(mem.raw()[child.tls_ea + kTlsSysAreaSize + 0], 0x11);
+	EXPECT_EQ(mem.raw()[child.tls_ea + kTlsSysAreaSize + 1], 0x22);
+	EXPECT_EQ(mem.raw()[child.tls_ea + kTlsSysAreaSize + 2], 0x33);
+	EXPECT_EQ(mem.raw()[child.tls_ea + kTlsSysAreaSize + 3], 0x44);
+}
+
 TEST(SysPrxForUser, InitializeTlsRejectsAMalformedImage)
 {
 	MemorySpace mem;
@@ -479,7 +606,7 @@ TEST(SysFs, RegistersTheSampleImportSurfaceByFnid)
 	cellforge::EmulatedDevices devs;
 	const cellforge::device::Module* mod = devs.registry().find_module("sys_fs");
 	ASSERT_NE(mod, nullptr);
-	EXPECT_EQ(mod->export_count(), 6u);
+	EXPECT_EQ(mod->export_count(), 10u);
 
 	const char* names[] = {"cellFsOpen", "cellFsRead", "cellFsWrite",
 	                       "cellFsClose", "cellFsLseek", "cellFsFstat"};
@@ -490,6 +617,15 @@ TEST(SysFs, RegistersTheSampleImportSurfaceByFnid)
 		EXPECT_EQ(generate_fnid(names[i]), nids[i]) << names[i];
 		EXPECT_NE(devs.registry().find_export("sys_fs", nids[i]), nullptr)
 			<< names[i];
+	}
+
+	const char* extended[] = {"cellFsStat", "cellFsMkdir", "cellFsFsync",
+	                          "cellFsFtruncate"};
+	for (const char* name : extended)
+	{
+		const std::uint32_t nid = generate_fnid(name);
+		EXPECT_NE(devs.registry().find_export("sys_fs", nid), nullptr)
+			<< name;
 	}
 }
 
@@ -581,19 +717,24 @@ TEST(CellSysutil, RegistersTheSampleImportSurfaceByFnid)
 	cellforge::EmulatedDevices devs;
 	const cellforge::device::Module* mod = devs.registry().find_module("cellSysutil");
 	ASSERT_NE(mod, nullptr);
-	EXPECT_EQ(mod->export_count(), 4u);
+	EXPECT_EQ(mod->export_count(), 27u);
 
 	const char* names[] = {"cellVideoOutConfigure", "cellVideoOutGetState",
 	                       "cellSysutilRegisterCallback",
-	                       "cellVideoOutGetResolution"};
+	                       "cellSysutilUnregisterCallback",
+	                       "cellVideoOutGetResolution",
+	                       "cellVideoOutGetNumberOfDevice"};
 	const std::uint32_t nids[] = {0x0bae8772u, 0x887572d5u, 0x9d98afa0u,
-	                              0xe558748du};
-	for (std::size_t i = 0; i < 4; ++i)
+	                              0x02ff3c1bu, 0xe558748du, 0x75bbb672u};
+	for (std::size_t i = 0; i < 6; ++i)
 	{
 		EXPECT_EQ(generate_fnid(names[i]), nids[i]) << names[i];
 		EXPECT_NE(devs.registry().find_export("cellSysutil", nids[i]), nullptr)
 			<< names[i];
 	}
+	EXPECT_NE(devs.registry().find_export("cellSysutil",
+	                                      generate_fnid("cellSysutilCheckCallback")),
+	          nullptr);
 }
 
 TEST(CellSysutil, VideoOutStateResolutionAndConfigure)
@@ -610,6 +751,16 @@ TEST(CellSysutil, VideoOutStateResolutionAndConfigure)
 	constexpr std::uint32_t kConfig = 0x1200;
 
 	std::uint64_t result = 0;
+	CallArgs count_args;
+	count_args.set(0, 0);
+	ASSERT_TRUE(reg.call("cellSysutil", "cellVideoOutGetNumberOfDevice",
+	                     count_args, ctx, result));
+	EXPECT_EQ(result, 1u);
+	count_args.set(0, 1);
+	ASSERT_TRUE(reg.call("cellSysutil", "cellVideoOutGetNumberOfDevice",
+	                     count_args, ctx, result));
+	EXPECT_EQ(result, 0u);
+
 	CallArgs state_args;
 	state_args.set(0, 0);
 	state_args.set(1, 0);
@@ -693,4 +844,531 @@ TEST(CellSysutil, CallbackSlotsAndValidation)
 	ASSERT_TRUE(reg.call("cellSysutil", "cellVideoOutConfigure", config_args,
 	                     ctx, result));
 	EXPECT_EQ(result, kCellVideoOutErrorParameterOutOfRange);
+}
+
+TEST(CellSysutil, CheckCallbackDispatchesQueuedSystemCommands)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	PpuState s{mem};
+	DeviceRegistry reg;
+	register_cell_sysutil_exports(reg);
+	const CallContext ctx{&mem, 0, &s, &k};
+
+	constexpr std::uint32_t kCb0 = 0x2000;
+	constexpr std::uint32_t kCb3 = 0x2100;
+	constexpr std::uint32_t kObs0 = 0x6000;
+	constexpr std::uint32_t kObs3 = 0x6100;
+	constexpr std::uint32_t kCalls0 = 0x6200;
+	constexpr std::uint32_t kCalls3 = 0x6204;
+	emit_sysutil_callback(mem, kCb0, kObs0, kCalls0);
+	emit_sysutil_callback(mem, kCb3, kObs3, kCalls3);
+
+	std::uint64_t result = 0;
+	CallArgs reg_args;
+	reg_args.set(0, 0);
+	reg_args.set(1, kCb0);
+	reg_args.set(2, 0x1111u);
+	ASSERT_TRUE(reg.call("cellSysutil", "cellSysutilRegisterCallback", reg_args,
+	                     ctx, result));
+	ASSERT_EQ(result, kCellOk);
+	reg_args.set(0, 3);
+	reg_args.set(1, kCb3);
+	reg_args.set(2, 0x3333u);
+	ASSERT_TRUE(reg.call("cellSysutil", "cellSysutilRegisterCallback", reg_args,
+	                     ctx, result));
+	ASSERT_EQ(result, kCellOk);
+
+	constexpr std::uint64_t kParam = 0xaabbccdd11223344ull;
+	EXPECT_EQ(k.sysutil_send_system_cmd(kCellSysutilRequestExitGame, kParam), 2u);
+	EXPECT_EQ(k.sysutil_pending_callback_count(), 2u);
+	reg_args.set(1, 0);
+	reg_args.set(2, 0);
+	reg_args.set(0, 0);
+	ASSERT_TRUE(reg.call("cellSysutil", "cellSysutilUnregisterCallback", reg_args,
+	                     ctx, result));
+	ASSERT_EQ(result, kCellOk);
+
+	CallArgs check_args;
+	ASSERT_TRUE(reg.call("cellSysutil", "cellSysutilCheckCallback", check_args,
+	                     ctx, result));
+	EXPECT_EQ(result, kCellOk);
+	EXPECT_EQ(k.sysutil_callback_read_count(), 2u);
+	EXPECT_EQ(k.sysutil_pending_callback_count(), 0u);
+	EXPECT_EQ(mem.raw()[kCalls0], 1u);
+	EXPECT_EQ(mem.raw()[kCalls3], 1u);
+	EXPECT_EQ(rdu64(mem.raw() + kObs0), kCellSysutilRequestExitGame);
+	EXPECT_EQ(rdu64(mem.raw() + kObs0 + 8), kParam);
+	EXPECT_EQ(rdu64(mem.raw() + kObs0 + 16), 0x1111u);
+	EXPECT_EQ(rdu64(mem.raw() + kObs3), kCellSysutilRequestExitGame);
+	EXPECT_EQ(rdu64(mem.raw() + kObs3 + 8), kParam);
+	EXPECT_EQ(rdu64(mem.raw() + kObs3 + 16), 0x3333u);
+
+	std::fill(mem.raw() + kObs3, mem.raw() + kObs3 + 24, 0);
+	std::fill(mem.raw() + kCalls3, mem.raw() + kCalls3 + 1, 0);
+	EXPECT_EQ(k.sysutil_send_system_cmd(kCellSysutilSystemMenuOpen, 0x56), 1u);
+	ASSERT_TRUE(reg.call("cellSysutil", "cellSysutilCheckCallback", check_args,
+	                     ctx, result));
+	EXPECT_EQ(result, kCellOk);
+	EXPECT_EQ(k.sysutil_callback_read_count(), 3u);
+	EXPECT_EQ(mem.raw()[kCalls0], 1u);
+	EXPECT_EQ(mem.raw()[kCalls3], 1u);
+	EXPECT_EQ(rdu64(mem.raw() + kObs3), kCellSysutilSystemMenuOpen);
+	EXPECT_EQ(rdu64(mem.raw() + kObs3 + 8), 0x56u);
+	EXPECT_EQ(rdu64(mem.raw() + kObs3 + 16), 0x3333u);
+}
+
+TEST(CellSysutil, SystemCommandQueueValidatesDrawingPairs)
+{
+	PpuKernel k;
+	EXPECT_EQ(k.sysutil_send_system_cmd(kCellSysutilDrawingEnd, 0),
+	          kCellSysutilErrorValue);
+	EXPECT_EQ(k.sysutil_send_system_cmd(kCellSysutilDrawingBegin, 0), 0u);
+	EXPECT_EQ(k.sysutil_send_system_cmd(kCellSysutilDrawingBegin, 0),
+	          kCellSysutilErrorBusy);
+	EXPECT_EQ(k.sysutil_send_system_cmd(kCellSysutilDrawingEnd, 0), 0u);
+	EXPECT_EQ(k.sysutil_send_system_cmd(kCellSysutilDrawingEnd, 0),
+	          kCellSysutilErrorValue);
+}
+
+TEST(CellSysutil, HostProducersEmitLifecycleCommands)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	PpuState s{mem};
+	DeviceRegistry reg;
+	register_cell_sysutil_exports(reg);
+	const CallContext ctx{&mem, 0, &s, &k};
+
+	constexpr std::uint32_t kCb = 0x2000;
+	constexpr std::uint32_t kObs = 0x6000;
+	constexpr std::uint32_t kCalls = 0x6200;
+	emit_sysutil_callback(mem, kCb, kObs, kCalls);
+
+	std::uint64_t result = 0;
+	CallArgs reg_args;
+	reg_args.set(0, 0);
+	reg_args.set(1, kCb);
+	reg_args.set(2, 0x77u);
+	ASSERT_TRUE(reg.call("cellSysutil", "cellSysutilRegisterCallback", reg_args,
+	                     ctx, result));
+	ASSERT_EQ(result, kCellOk);
+
+	CallArgs check_args;
+	const auto expect_delivered = [&](std::uint64_t status) {
+		std::fill(mem.raw() + kObs, mem.raw() + kObs + 24, 0);
+		mem.raw()[kCalls] = 0;
+		EXPECT_TRUE(reg.call("cellSysutil", "cellSysutilCheckCallback", check_args,
+		                     ctx, result));
+		EXPECT_EQ(result, kCellOk);
+		EXPECT_EQ(mem.raw()[kCalls], 1u);
+		EXPECT_EQ(rdu64(mem.raw() + kObs), status);
+		EXPECT_EQ(rdu64(mem.raw() + kObs + 8), 0u);
+		EXPECT_EQ(rdu64(mem.raw() + kObs + 16), 0x77u);
+	};
+
+	EXPECT_EQ(k.sysutil_host_drawing_begin(), 1u);
+	EXPECT_TRUE(k.sysutil_host_drawing_active());
+	EXPECT_EQ(k.sysutil_host_drawing_begin(), kCellOk);
+	EXPECT_EQ(k.sysutil_pending_callback_count(), 1u);
+	expect_delivered(kCellSysutilDrawingBegin);
+
+	EXPECT_EQ(k.sysutil_host_open_system_menu(), 1u);
+	EXPECT_TRUE(k.sysutil_host_menu_active());
+	EXPECT_EQ(k.sysutil_host_open_system_menu(), kCellOk);
+	expect_delivered(kCellSysutilSystemMenuOpen);
+
+	EXPECT_EQ(k.sysutil_host_close_system_menu(), 1u);
+	EXPECT_FALSE(k.sysutil_host_menu_active());
+	EXPECT_FALSE(k.sysutil_host_drawing_active());
+	EXPECT_EQ(k.sysutil_pending_statuses(),
+	          (std::vector<std::uint64_t>{kCellSysutilSystemMenuClose,
+	                                      kCellSysutilDrawingEnd}));
+	EXPECT_EQ(k.sysutil_pending_callback_count(), 2u);
+	mem.raw()[kCalls] = 0;
+	EXPECT_TRUE(reg.call("cellSysutil", "cellSysutilCheckCallback", check_args,
+	                     ctx, result));
+	EXPECT_EQ(result, kCellOk);
+	EXPECT_EQ(mem.raw()[kCalls], 2u);
+	EXPECT_EQ(rdu64(mem.raw() + kObs), kCellSysutilDrawingEnd);
+
+	EXPECT_EQ(k.sysutil_host_request_exit_game(), 1u);
+	EXPECT_TRUE(k.sysutil_host_exit_requested());
+	EXPECT_EQ(k.sysutil_host_request_exit_game(), kCellOk);
+	expect_delivered(kCellSysutilRequestExitGame);
+}
+
+TEST(CellSysutil, HostProducersSkipUnobservedEvents)
+{
+	PpuKernel k;
+	EXPECT_EQ(k.sysutil_host_drawing_begin(), kCellOk);
+	EXPECT_EQ(k.sysutil_host_open_system_menu(), kCellOk);
+	EXPECT_EQ(k.sysutil_host_request_exit_game(), kCellOk);
+	EXPECT_FALSE(k.sysutil_host_drawing_active());
+	EXPECT_FALSE(k.sysutil_host_menu_active());
+	EXPECT_FALSE(k.sysutil_host_exit_requested());
+	EXPECT_EQ(k.sysutil_pending_callback_count(), 0u);
+}
+
+TEST(CellSysutil, CallbackDescriptorsUseTheCallerToc)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	PpuState s{mem};
+	DeviceRegistry reg;
+	register_cell_sysutil_exports(reg);
+	const CallContext ctx{&mem, 0, &s, &k};
+
+	constexpr std::uint32_t kCode = 0x2000;
+	constexpr std::uint32_t kOpd = 0x30118;
+	constexpr std::uint32_t kToc = 0x38140;
+	constexpr std::uint32_t kObs = 0x6000;
+	constexpr std::uint32_t kCalls = 0x6200;
+	emit_sysutil_callback(mem, kCode, kObs, kCalls);
+	put32(mem.raw() + kOpd, kCode);
+	put32(mem.raw() + kOpd + 4, kToc);
+	s.gpr[2] = kToc;
+
+	ASSERT_EQ(k.cell_sysutil_register_callback(0, kOpd, 0), kCellOk);
+	ASSERT_EQ(k.sysutil_host_drawing_begin(), 1u);
+
+	std::uint64_t result = 0;
+	CallArgs check_args;
+	ASSERT_TRUE(reg.call("cellSysutil", "cellSysutilCheckCallback", check_args,
+	                     ctx, result));
+	EXPECT_EQ(result, kCellOk);
+	EXPECT_EQ(mem.raw()[kCalls], 1u);
+	EXPECT_EQ(rdu64(mem.raw() + kObs), kCellSysutilDrawingBegin);
+}
+
+TEST(CellSpurs, AttributeInitializeWritesXdrLayout)
+{
+	MemorySpace mem;
+	DeviceRegistry reg;
+	register_cell_spurs_exports(reg);
+	const CallContext ctx{&mem, 0, nullptr, nullptr};
+
+	CallArgs args;
+	args.set(0, 0x4000);
+	args.set(1, 1);
+	args.set(2, 0x460000);
+	args.set(3, 6);
+	args.set(4, 0x100);
+	args.set(5, 0x200);
+	args.set(6, 1);
+
+	std::uint64_t result = 0;
+	ASSERT_TRUE(reg.call("cellSpurs", "_cellSpursAttributeInitialize", args,
+	                     ctx, result));
+	EXPECT_EQ(result, kCellOk);
+	EXPECT_EQ(rd32(mem.raw() + 0x4000), 1u);
+	EXPECT_EQ(rd32(mem.raw() + 0x4004), 0x460000u);
+	EXPECT_EQ(rd32(mem.raw() + 0x4008), 6u);
+	EXPECT_EQ(rd32(mem.raw() + 0x400c), 0x100u);
+	EXPECT_EQ(rd32(mem.raw() + 0x4010), 0x200u);
+	EXPECT_EQ(mem.raw()[0x4014], 1u);
+	EXPECT_EQ(rd32(mem.raw() + 0x4015), 0u);
+
+	args.set(0, 0);
+	ASSERT_TRUE(reg.call("cellSpurs", "_cellSpursAttributeInitialize", args,
+	                     ctx, result));
+	EXPECT_EQ(result, 0x80410711u);
+}
+
+TEST(CellSpurs, JobChainAttributeInitializeReadsStackArguments)
+{
+	MemorySpace mem;
+	DeviceRegistry reg;
+	register_cell_spurs_exports(reg);
+	PpuState cpu{mem};
+	cpu.gpr[1] = 0x8000;
+	const CallContext ctx{&mem, 0, &cpu, nullptr};
+
+	constexpr std::uint32_t kAttr = 0x4000;
+	constexpr std::uint32_t kPriorities = 0x4100;
+	for (int i = 0; i < 8; ++i)
+	{
+		mem.raw()[kPriorities + i] = 7;
+	}
+	put64(mem.raw() + 0x8070, 1);
+	put64(mem.raw() + 0x8078, 10);
+	put64(mem.raw() + 0x8080, 11);
+	put64(mem.raw() + 0x8088, 1);
+	put64(mem.raw() + 0x8090, 0x200);
+	put64(mem.raw() + 0x8098, 3);
+
+	CallArgs args;
+	args.set(0, 2);
+	args.set(1, 0x460000);
+	args.set(2, kAttr);
+	args.set(3, 0x4200);
+	args.set(4, 0x100);
+	args.set(5, 8);
+	args.set(6, kPriorities);
+	args.set(7, 2);
+
+	std::uint64_t result = 0;
+	ASSERT_TRUE(reg.call("cellSpurs", "_cellSpursJobChainAttributeInitialize",
+	                     args, ctx, result));
+	EXPECT_EQ(result, kCellOk);
+	EXPECT_EQ(rd32(mem.raw() + kAttr + 0x00), 2u);
+	EXPECT_EQ(rd32(mem.raw() + kAttr + 0x04), 0x460000u);
+	EXPECT_EQ(rd32(mem.raw() + kAttr + 0x08), 0x4200u);
+	EXPECT_EQ(mem.raw()[kAttr + 0x0c], 1u);
+	EXPECT_EQ(mem.raw()[kAttr + 0x0e], 0u);
+	EXPECT_EQ(mem.raw()[kAttr + 0x0f], 8u);
+	for (int i = 0; i < 8; ++i)
+	{
+		EXPECT_EQ(mem.raw()[kAttr + 0x10 + i], 7u);
+	}
+	EXPECT_EQ(rd32(mem.raw() + kAttr + 0x18), 2u);
+	EXPECT_EQ(mem.raw()[kAttr + 0x1c], 1u);
+	EXPECT_EQ(rd32(mem.raw() + kAttr + 0x20), 10u);
+	EXPECT_EQ(rd32(mem.raw() + kAttr + 0x24), 11u);
+	EXPECT_EQ(mem.raw()[kAttr + 0x28], 1u);
+	EXPECT_EQ(rd32(mem.raw() + kAttr + 0x2c), 0x200u);
+	EXPECT_EQ(rd32(mem.raw() + kAttr + 0x30), 3u);
+	EXPECT_EQ(rd32(mem.raw() + kAttr + 0x34), 0u);
+	EXPECT_EQ(rd32(mem.raw() + kAttr + 0x38), 0u);
+	EXPECT_EQ(mem.raw()[kAttr + 0x3c], 0u);
+
+	args.set(2, 0);
+	ASSERT_TRUE(reg.call("cellSpurs", "_cellSpursJobChainAttributeInitialize",
+	                     args, ctx, result));
+	EXPECT_EQ(result, 0x80410a11u);
+}
+
+TEST(CellSpurs, JobChainAttributeSetters)
+{
+	MemorySpace mem;
+	DeviceRegistry reg;
+	register_cell_spurs_exports(reg);
+	const CallContext ctx{&mem, 0, nullptr, nullptr};
+
+	CallArgs args;
+	args.set(0, 0x4000);
+	args.set(1, 0x4100);
+	std::uint64_t result = 0;
+	ASSERT_TRUE(reg.call("cellSpurs", "cellSpursJobChainAttributeSetName",
+	                     args, ctx, result));
+	EXPECT_EQ(result, kCellOk);
+	EXPECT_EQ(rd32(mem.raw() + 0x4038), 0x4100u);
+
+	EXPECT_TRUE(reg.call("cellSpurs", "cellSpursJobChainAttributeSetHaltOnError",
+	                     args, ctx, result));
+	EXPECT_EQ(result, kCellOk);
+	EXPECT_EQ(rd32(mem.raw() + 0x4034), 1u);
+
+	EXPECT_TRUE(reg.call("cellSpurs",
+	                     "cellSpursJobChainAttributeSetJobTypeMemoryCheck", args,
+	                     ctx, result));
+	EXPECT_EQ(result, kCellOk);
+	EXPECT_EQ(mem.raw()[0x403c], 1u);
+
+	args.set(0, 0x4004);
+	EXPECT_TRUE(reg.call("cellSpurs",
+	                     "cellSpursJobChainAttributeSetJobTypeMemoryCheck", args,
+	                     ctx, result));
+	EXPECT_EQ(result, 0x80410a10u);
+}
+
+TEST(CellSpurs, CreateJobChainWithAttributeStoresState)
+{
+	MemorySpace mem;
+	DeviceRegistry reg;
+	register_cell_spurs_exports(reg);
+	const CallContext ctx{&mem, 0, nullptr, nullptr};
+
+	mem.raw()[0x4000] = 0;
+	mem.raw()[0x4001] = 0;
+	mem.raw()[0x4002] = 0;
+	mem.raw()[0x4003] = 2;
+	mem.raw()[0x4004] = 0;
+	mem.raw()[0x4005] = 0x46;
+	mem.raw()[0x4006] = 0;
+	mem.raw()[0x4007] = 0;
+	mem.raw()[0x4008] = 0;
+	mem.raw()[0x4009] = 0;
+	mem.raw()[0x400a] = 0x42;
+	mem.raw()[0x400b] = 0;
+	mem.raw()[0x400c] = 1;
+	mem.raw()[0x400d] = 0;
+	mem.raw()[0x400e] = 0;
+	mem.raw()[0x400f] = 8;
+	mem.raw()[0x4028] = 1;
+	mem.raw()[0x402c] = 0;
+	mem.raw()[0x402d] = 0;
+	mem.raw()[0x402e] = 2;
+	mem.raw()[0x402f] = 0;
+	mem.raw()[0x4030] = 0;
+	mem.raw()[0x4031] = 0;
+	mem.raw()[0x4032] = 0;
+	mem.raw()[0x4033] = 3;
+
+	CallArgs args;
+	args.set(0, 0x6000);
+	args.set(1, 0x7000);
+	args.set(2, 0x4000);
+	std::uint64_t result = 0;
+	ASSERT_TRUE(reg.call("cellSpurs", "cellSpursCreateJobChainWithAttribute",
+	                     args, ctx, result));
+	EXPECT_EQ(result, kCellOk);
+	EXPECT_EQ(rdu64(mem.raw() + 0x7000), 0x4200u);
+	EXPECT_EQ(mem.raw()[0x7028], 3u);
+	EXPECT_EQ(mem.raw()[0x702c], 0xa0u);
+	EXPECT_EQ(mem.raw()[0x702d], 2u);
+	EXPECT_EQ(mem.raw()[0x7070], 0u);
+	EXPECT_EQ(mem.raw()[0x7071], 8u);
+	EXPECT_EQ(mem.raw()[0x7072], 1u);
+	EXPECT_EQ(rd32(mem.raw() + 0x7074), 0u);
+	EXPECT_EQ(rdu64(mem.raw() + 0x7078), 0x6000u);
+	EXPECT_EQ(rd32(mem.raw() + 0x7090), 0x460000u);
+	EXPECT_EQ(mem.raw()[0x7094], 0u);
+
+	CallArgs id_args;
+	id_args.set(0, 0x7000);
+	id_args.set(1, 0x4100);
+	EXPECT_TRUE(reg.call("cellSpurs", "cellSpursGetJobChainId", id_args, ctx,
+	                     result));
+	EXPECT_EQ(result, kCellOk);
+	EXPECT_EQ(rd32(mem.raw() + 0x4100), 0u);
+
+	args.set(1, 0x7001);
+	EXPECT_TRUE(reg.call("cellSpurs", "cellSpursCreateJobChainWithAttribute",
+	                     args, ctx, result));
+	EXPECT_EQ(result, 0x80410a10u);
+}
+
+TEST(CellSpurs, RunJobChainValidatesTheChain)
+{
+	MemorySpace mem;
+	DeviceRegistry reg;
+	register_cell_spurs_exports(reg);
+	const CallContext ctx{&mem, 0, nullptr, nullptr};
+
+	mem.raw()[0x7000 + 0x2d] = 2;
+	put32(mem.raw() + 0x7000 + 0x74, 3);
+
+	CallArgs args;
+	args.set(0, 0x7000);
+	std::uint64_t result = 0;
+	ASSERT_TRUE(reg.call("cellSpurs", "cellSpursRunJobChain", args, ctx,
+	                     result));
+	EXPECT_EQ(result, kCellOk);
+
+	mem.raw()[0x7000 + 0x2d] = 1;
+	ASSERT_TRUE(reg.call("cellSpurs", "cellSpursRunJobChain", args, ctx,
+	                     result));
+	EXPECT_EQ(result, 0x80410a09u);
+
+	mem.raw()[0x7000 + 0x2d] = 2;
+	put32(mem.raw() + 0x7000 + 0x74, 32);
+	ASSERT_TRUE(reg.call("cellSpurs", "cellSpursRunJobChain", args, ctx,
+	                     result));
+	EXPECT_EQ(result, 0x80410a02u);
+
+	args.set(0, 0x7001);
+	ASSERT_TRUE(reg.call("cellSpurs", "cellSpursRunJobChain", args, ctx,
+	                     result));
+	EXPECT_EQ(result, 0x80410a10u);
+
+	args.set(0, 0);
+	ASSERT_TRUE(reg.call("cellSpurs", "cellSpursRunJobChain", args, ctx,
+	                     result));
+	EXPECT_EQ(result, 0x80410a11u);
+}
+
+TEST(CellSpurs, JobGuardInitializeStoresState)
+{
+	MemorySpace mem;
+	DeviceRegistry reg;
+	register_cell_spurs_exports(reg);
+	const CallContext ctx{&mem, 0, nullptr, nullptr};
+
+	CallArgs args;
+	args.set(0, 0x7000);
+	args.set(1, 0x7100);
+	args.set(2, 5);
+	args.set(3, 2);
+	args.set(4, 1);
+	std::uint64_t result = 0;
+	ASSERT_TRUE(reg.call("cellSpurs", "cellSpursJobGuardInitialize", args, ctx,
+	                     result));
+	EXPECT_EQ(result, kCellOk);
+	EXPECT_EQ(rd32(mem.raw() + 0x7100), 0u);
+	EXPECT_EQ(rd32(mem.raw() + 0x7104), 5u);
+	EXPECT_EQ(rd32(mem.raw() + 0x7108), 5u);
+	EXPECT_EQ(rd32(mem.raw() + 0x710c), 0x7000u);
+	EXPECT_EQ(rd32(mem.raw() + 0x7110), 2u);
+	EXPECT_EQ(rd32(mem.raw() + 0x7120), 1u);
+	EXPECT_EQ(rd32(mem.raw() + 0x7130), 0u);
+
+	args.set(1, 0x7101);
+	ASSERT_TRUE(reg.call("cellSpurs", "cellSpursJobGuardInitialize", args, ctx,
+	                     result));
+	EXPECT_EQ(result, 0x80410a10u);
+}
+
+TEST(CellSpurs, JobGuardNotifyConsumesCreditsAndResetRestoresThem)
+{
+	MemorySpace mem;
+	DeviceRegistry reg;
+	register_cell_spurs_exports(reg);
+	const CallContext ctx{&mem, 0, nullptr, nullptr};
+
+	put32(mem.raw() + 0x7104, 2);
+	put32(mem.raw() + 0x7108, 2);
+
+	CallArgs args;
+	args.set(0, 0x7100);
+	std::uint64_t result = 0;
+	ASSERT_TRUE(reg.call("cellSpurs", "cellSpursJobGuardNotify", args, ctx,
+	                     result));
+	EXPECT_EQ(result, kCellOk);
+	EXPECT_EQ(rd32(mem.raw() + 0x7104), 1u);
+
+	ASSERT_TRUE(reg.call("cellSpurs", "cellSpursJobGuardNotify", args, ctx,
+	                     result));
+	EXPECT_EQ(result, kCellOk);
+	EXPECT_EQ(rd32(mem.raw() + 0x7104), 0u);
+
+	ASSERT_TRUE(reg.call("cellSpurs", "cellSpursJobGuardNotify", args, ctx,
+	                     result));
+	EXPECT_EQ(result, 0x8041070fu);
+
+	ASSERT_TRUE(reg.call("cellSpurs", "cellSpursJobGuardReset", args, ctx,
+	                     result));
+	EXPECT_EQ(result, kCellOk);
+	EXPECT_EQ(rd32(mem.raw() + 0x7104), 2u);
+
+	args.set(0, 0x7101);
+	ASSERT_TRUE(reg.call("cellSpurs", "cellSpursJobGuardNotify", args, ctx,
+	                     result));
+	EXPECT_EQ(result, 0x80410a10u);
+
+	args.set(0, 0);
+	ASSERT_TRUE(reg.call("cellSpurs", "cellSpursJobGuardReset", args, ctx,
+	                     result));
+	EXPECT_EQ(result, 0x80410a11u);
+}
+
+TEST(CellGcmSys, AcceptsDisplayHandlers)
+{
+	MemorySpace mem;
+	DeviceRegistry reg;
+	register_cell_gcm_sys_exports(reg);
+	const CallContext ctx{&mem, 0, nullptr, nullptr};
+
+	CallArgs args;
+	args.set(0, 0x12345678);
+	std::uint64_t result = 0;
+	ASSERT_TRUE(reg.call("cellGcmSys", "cellGcmSetUserHandler", args, ctx,
+	                     result));
+	EXPECT_EQ(result, kCellOk);
+	ASSERT_TRUE(reg.call("cellGcmSys", "cellGcmSetVBlankHandler", args, ctx,
+	                     result));
+	EXPECT_EQ(result, kCellOk);
+	ASSERT_TRUE(reg.call("cellGcmSys", "cellGcmSetFlipHandler", args, ctx,
+	                     result));
+	EXPECT_EQ(result, kCellOk);
 }

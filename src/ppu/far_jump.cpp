@@ -4,6 +4,8 @@
 #include "../device/guest_memory.h"
 #include "state.h"
 
+#include <bit>
+
 namespace cellforge::ppu {
 
 void FarJumpTable::add_export(std::uint32_t entry, std::string_view module_name, std::uint32_t fnid)
@@ -83,6 +85,12 @@ ExportCallResult FarJumpTable::call_at(std::uint32_t entry, PpuState& state,
 	{
 		args.set(i, state.gpr[3 + i]);
 	}
+	// f1..f13 are a separate argument sequence; the integer slots keep their
+	// own numbering because a float parameter does not consume r3..r10.
+	for (std::uint32_t i = 0; i < device::kMaxFloatArgs; ++i)
+	{
+		args.set_float(i, std::bit_cast<double>(state.fpr[1 + i]));
+	}
 
 	const device::CallContext context{&state.mem, now_ms, &state, state.kernel};
 
@@ -112,7 +120,7 @@ ExportCallResult FarJumpTable::call_at(std::uint32_t entry, PpuState& state,
 		state.nia = static_cast<std::uint32_t>(entry + 4);
 	}
 
-	return ExportCallResult::dispatched;
+	return state.blocked ? ExportCallResult::blocked : ExportCallResult::dispatched;
 }
 
 } // namespace cellforge::ppu

@@ -1,3 +1,4 @@
+#include <bit>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -220,6 +221,30 @@ TEST(FarJump, PassesAllEightArgumentRegistersInOrder)
 	{
 		EXPECT_EQ(seen[i], 0x100 + i) << "argument slot " << i;
 	}
+}
+
+TEST(FarJump, PassesFloatingArgumentsFromTheSeparateFprWindow)
+{
+	// A float parameter lives in f1..f13, not in r3..r10. cellAudio's volume
+	// argument is the caller that made this necessary: port/source/samples stay
+	// in r3/r4/r5 while the level is in f1.
+	double got_f64 = 0.0;
+	float got_f32 = 0.0f;
+	u64 got_int = 0;
+	WiredExport fx([&](const CallContext&, const CallArgs& a) {
+		got_f64 = a.f64_at(0);
+		got_f32 = a.f32_at(1);
+		got_int = a.raw(0);
+		return 0u;
+	});
+	fx.state.gpr[3] = 0x1234;
+	fx.state.fpr[1] = std::bit_cast<u64>(0.25);
+	fx.state.fpr[2] = std::bit_cast<u64>(-1.5);
+
+	EXPECT_EQ(fx.table.call(fx.state, 0), ExportCallResult::dispatched);
+	EXPECT_DOUBLE_EQ(got_f64, 0.25);
+	EXPECT_FLOAT_EQ(got_f32, -1.5f);
+	EXPECT_EQ(got_int, 0x1234u) << "float arguments do not consume integer slots";
 }
 
 TEST(FarJump, LeavesLrAndR2Alone)

@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "command_processor.h"
+#include "diagnostics.h"
 #include "shader_capture.h"
 #include "transform_rate.h"
 #include "vertex_data_state.h"
@@ -76,7 +77,15 @@ struct ResolvedDraw
 class DrawPipeline
 {
 public:
-	explicit DrawPipeline(const AddressContext& ctx) : ctx_(ctx) {}
+	explicit DrawPipeline(const AddressContext& ctx);
+
+	// Selects which resolved draw the diagnostic capture stops at. Zero keeps
+	// the normal first-draw behavior.
+	void set_capture_draw_index(u64 index)
+	{
+		capture_draw_index_ = index;
+		if (index != 0) visible_draw_scan_enabled_ = false;
+	}
 
 	// Attributes the current vertex program reads. Bit per attribute. Written
 	// through SET_VERTEX_ATTRIB_INPUT_MASK; the reference instead takes this
@@ -110,6 +119,12 @@ public:
 	// Resolves draws already pending in the processor.
 	std::vector<ResolvedDraw> take_draws();
 
+	// Consumes the most recent NV406E_SET_REFERENCE value, if one was seen.
+	bool take_reference(u32& value) { return processor_.take_reference(value); }
+
+	// Drains label writes and semaphore waits in command-stream order.
+	std::vector<SyncEvent> take_sync_events() { return processor_.take_sync_events(); }
+
 	// Resolves an arbitrary draw against the current vertex state. The
 	// processor's own draws go through take_draws, but immediate draws cannot
 	// be produced that way -- the processor does not model immediate mode yet --
@@ -123,6 +138,8 @@ public:
 	const VertexDataState& vertex_state() const { return vertex_state_; }
 	const CommandProcessor& processor() const { return processor_; }
 	const ShaderCapture& shader_capture() const { return shader_capture_; }
+	const CommandTrace& command_trace() const { return command_trace_; }
+	u32 invalid_primitive_count() const { return processor_.invalid_primitive_count(); }
 
 	// Change flags accumulated since the last take.
 	u32 pending_change_flags() const { return pending_flags_; }
@@ -149,9 +166,11 @@ private:
 
 	AddressContext ctx_;
 	CommandProcessor processor_;
+	CommandTrace command_trace_;
 	mutable ShaderCapture shader_capture_;
 	std::unique_ptr<ShaderCapture> epoch_capture_;
 	u64 resolved_draw_index_ = 0;
+	u64 capture_draw_index_ = 0;
 	u32 shader_epoch_snapshots_ = 0;
 	bool visible_draw_scan_enabled_ = true;
 	u64 visible_candidate_tests_ = 0;

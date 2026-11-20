@@ -59,6 +59,11 @@ enum class ExportCallResult
     // The call went through. The result is in r3 and `nia` is past the stub.
     dispatched,
 
+    // The handler parked the calling thread (for example on an lwcond). The
+    // result is in r3 and `nia` is at the resume point; the driver must stop
+    // the quantum and wait for another thread to wake this one.
+    blocked,
+
     // The far jump names a module or an FNID the registry does not have. The
     // reference makes this fatal too -- `ppu_get_exported_func_addr` returns 0
     // and `ppu_far_jump` then throws "PPU far jump failed!" after

@@ -470,3 +470,23 @@ TEST(SyncRunMemory, BasicHeap)
 	EXPECT_EQ(k.mem_alloc_count(), 2u);
 	EXPECT_EQ(k.mem_container_count(), 1u);
 }
+
+TEST(SyncRunMemory, ReservedImageSkippedByHeap)
+{
+	MemorySpace mem;
+	program(mem, 0x100, {
+		// allocate(0x100000, 1M, &0x3000)
+		lis(3, 0x10), li(4, kSysMemPageSize1M), li(5, 0x3000),
+		li(11, kSysMemoryAllocate), sc_inst(),
+		std_inst(3, 0, 0x3008),
+		li(3, 0x6161), li(11, kSysProcessExit), sc_inst(),
+	});
+	PpuState st{mem};
+	st.nia = 0x100;
+	PpuKernel k;
+	k.reserve_user_memory_range(kUserAllocStart, 0x100000);
+
+	const KernelRunResult r = k.run(st, 64);
+	ASSERT_TRUE(r.exited);
+	EXPECT_EQ(rd32(mem.raw() + 0x3000), kUserAllocStart + 0x100000u);
+}

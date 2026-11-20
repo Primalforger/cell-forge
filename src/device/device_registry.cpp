@@ -2,7 +2,12 @@
 
 #include "fnid.h"
 
+#include "../ppu/state.h"
+
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 
 namespace cellforge::device {
 
@@ -89,6 +94,25 @@ bool DeviceRegistry::call(std::string_view module_name, std::uint32_t fnid, cons
 		return false;
 	}
 	result = e->handler(context, args);
+	if (const char* trace = std::getenv("CELLFORGE_TRACE_IMPORTS");
+	    trace != nullptr && trace[0] != '\0' &&
+	    (std::strcmp(trace, "*") == 0 || module_name == trace))
+	{
+		std::fprintf(stderr,
+		             "[import] %.*s:%s pc=0x%08llx r3=0x%llx r4=0x%llx r5=0x%llx "
+		             "r6=0x%llx r7=0x%llx r8=0x%llx r9=0x%llx r10=0x%llx -> 0x%llx\n",
+		             static_cast<int>(module_name.size()), module_name.data(), e->name.c_str(),
+		             static_cast<unsigned long long>(context.cpu != nullptr ? context.cpu->nia : 0),
+		             static_cast<unsigned long long>(args.raw(0)),
+		             static_cast<unsigned long long>(args.raw(1)),
+		             static_cast<unsigned long long>(args.raw(2)),
+		             static_cast<unsigned long long>(args.raw(3)),
+		             static_cast<unsigned long long>(args.raw(4)),
+		             static_cast<unsigned long long>(args.raw(5)),
+		             static_cast<unsigned long long>(args.raw(6)),
+		             static_cast<unsigned long long>(args.raw(7)),
+		             static_cast<unsigned long long>(result));
+	}
 	return true;
 }
 

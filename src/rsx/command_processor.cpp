@@ -1,7 +1,19 @@
 #include "command_processor.h"
 #include "vertex_data_state.h"
 
+#include <cstdio>
+#include <cstdlib>
+
 namespace cellforge::rsx {
+
+namespace {
+
+u32 byte_swap_semaphore_value(u32 value)
+{
+	return (value & 0xff00ff00u) | ((value & 0xffu) << 16) | ((value >> 16) & 0xffu);
+}
+
+} // namespace
 
 DrawRangeArgs decode_draw_range(u32 value)
 {
@@ -92,10 +104,87 @@ bool CommandProcessor::submit(const RegisterPair& pair)
 		registers_.set(pair.reg, pair.value);
 		return true;
 
+	case kRegSemaphoreOffset406e:
+		semaphore_offset_406e_ = pair.value;
+		registers_.set(pair.reg, pair.value);
+		return true;
+
+	case kRegSemaphoreAcquire406e:
+		sync_events_.push_back(
+		    SyncEvent{SyncEventType::semaphore_acquire, semaphore_offset_406e_, pair.value});
+		registers_.set(pair.reg, pair.value);
+		return true;
+
+	case kRegSemaphoreRelease406e:
+		if ((semaphore_offset_406e_ & 3u) == 0)
+		{
+			sync_events_.push_back(
+			    SyncEvent{SyncEventType::label_write, semaphore_offset_406e_, pair.value});
+		}
+		registers_.set(pair.reg, pair.value);
+		return true;
+
+	case kRegSemaphoreOffset4097:
+		semaphore_offset_4097_ = pair.value;
+		if (std::getenv("CELLFORGE_TRACE_GCM") != nullptr)
+		{
+			std::fprintf(stderr, "gcm_cmd sem_offset4097=0x%x\n", pair.value);
+		}
+		registers_.set(pair.reg, pair.value);
+		return true;
+
+	case kRegBackEndWriteSemaphoreRelease:
+		if (std::getenv("CELLFORGE_TRACE_GCM") != nullptr)
+		{
+			std::fprintf(stderr, "gcm_cmd sem_release4097 raw=0x%08x swapped=0x%08x off=0x%x\n",
+			             pair.value, byte_swap_semaphore_value(pair.value),
+			             semaphore_offset_4097_);
+		}
+		if ((semaphore_offset_4097_ & 15u) == 0)
+		{
+			sync_events_.push_back(SyncEvent{SyncEventType::label_write,
+			                                 semaphore_offset_4097_,
+			                                 byte_swap_semaphore_value(pair.value)});
+		}
+		registers_.set(pair.reg, pair.value);
+		return true;
+
+	case kRegTextureReadSemaphoreRelease:
+		if ((semaphore_offset_4097_ & 15u) == 0)
+		{
+			sync_events_.push_back(
+			    SyncEvent{SyncEventType::label_write, semaphore_offset_4097_, pair.value});
+		}
+		registers_.set(pair.reg, pair.value);
+		return true;
+
 	default:
+		if (pair.reg == kRegSetReference)
+		{
+			reference_value_ = pair.value;
+			reference_seen_ = true;
+		}
 		// Not a draw command; just record it.
 		return registers_.set(pair.reg, pair.value);
 	}
+}
+
+bool CommandProcessor::take_reference(u32& value)
+{
+	if (!reference_seen_)
+	{
+		return false;
+	}
+	value = reference_value_;
+	reference_seen_ = false;
+	return true;
+}
+
+std::vector<SyncEvent> CommandProcessor::take_sync_events()
+{
+	std::vector<SyncEvent> out;
+	out.swap(sync_events_);
+	return out;
 }
 
 bool CommandProcessor::next(FifoControl& fifo, RegisterPair& pair)
@@ -111,7 +200,52 @@ bool CommandProcessor::next(FifoControl& fifo, RegisterPair& pair)
 			// here would silently strand every packet behind the NOP.
 			continue;
 		}
-		return !(pair.reg & ~0xfffcu);
+		if (is_flow_control(pair.reg))
+		{
+			// The FIFO hands control words back verbatim. Jumps move GET to
+			// their target; the spin argument keeps the puller parked while the
+			// target still holds the jump itself, and lets a newer command at
+			// that address release it. Calls save the word after the call and
+			// returns restore it (RPCS3 allows only one call layer).
+			if ((pair.reg & kMethodOldJumpCmdMask) == kMethodOldJumpCmd)
+			{
+				fifo.set_get(pair.reg & kMethodOldJumpOffsetMask, pair.reg);
+				continue;
+			}
+			if ((pair.reg & kMethodNewJumpCmdMask) == kMethodNewJumpCmd)
+			{
+				fifo.set_get(pair.reg & kMethodNewJumpOffsetMask, pair.reg);
+				continue;
+			}
+			if ((pair.reg & kMethodCallCmdMask) == kMethodCallCmd)
+			{
+				if (call_active_)
+				{
+					return false;
+				}
+				call_return_ = fifo.get();
+				call_active_ = true;
+				fifo.set_get(pair.reg & kMethodCallOffsetMask);
+				continue;
+			}
+			if ((pair.reg & kMethodReturnMask) == kMethodReturnCmd)
+			{
+				if (!call_active_)
+				{
+					return false;
+				}
+				fifo.set_get(call_return_);
+				call_active_ = false;
+				continue;
+			}
+		}
+		const bool valid = !(pair.reg & ~0xfffcu);
+		if (!valid && std::getenv("CELLFORGE_TRACE_GCM") != nullptr)
+		{
+			std::fprintf(stderr, "gcm_cmd stop reg=0x%08x value=0x%08x at=0x%x\n",
+			             pair.reg, pair.value, fifo.get());
+		}
+		return valid;
 	}
 }
 

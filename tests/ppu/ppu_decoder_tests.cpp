@@ -42,6 +42,11 @@ TEST(PpuDecoder, DFormImmediate)
 	EXPECT_TRUE(c.rc0);
 	EXPECT_EQ(c.simm16, -1);
 
+	const auto d = ppu_decode(d_form(0x0c, 6, 7, static_cast<u32>(-1)));
+	EXPECT_EQ(d.op, PpuOpcode::ADDIC);
+	EXPECT_FALSE(d.rc0);
+	EXPECT_EQ(d.simm16, -1);
+
 	// subfic r5, r5, 10
 	const auto e = ppu_decode(d_form(0x08, 5, 5, 10));
 	EXPECT_EQ(e.op, PpuOpcode::SUBFIC);

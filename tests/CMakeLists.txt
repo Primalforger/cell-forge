@@ -1,5 +1,6 @@
 add_executable(cellforge_tests
     test_emulator.cpp
+    emulator/system_loop_tests.cpp
     spu/spu_decoder_tests.cpp
     spu/spu_arithmetic_tests.cpp
     spu/spu_branch_tests.cpp
@@ -47,14 +48,18 @@ add_executable(cellforge_tests
     kernel/kernel_ppu_thread_tls_tests.cpp
     kernel/kernel_ppu_thread_trace_tests.cpp
     kernel/kernel_imports_tests.cpp
+    kernel/kernel_gcm_tests.cpp
     kernel/kernel_console_tests.cpp
     kernel/kernel_fs_tests.cpp
+    kernel/kernel_storage_tests.cpp
+    kernel/kernel_save_data_tests.cpp
     kernel/kernel_prx_tests.cpp
     kernel/kernel_vm_tests.cpp
     kernel/kernel_game_tests.cpp
     rsx/rsx_fifo_tests.cpp
     rsx/rsx_register_tests.cpp
     rsx/rsx_command_processor_tests.cpp
+    rsx/rsx_sync_tests.cpp
     rsx/rsx_dma_control_tests.cpp
     rsx/rsx_vertex_fetch_tests.cpp
     rsx/rsx_vertex_unpack_tests.cpp
@@ -66,12 +71,15 @@ add_executable(cellforge_tests
     rsx/rsx_address_tests.cpp
     rsx/rsx_vertex_data_state_tests.cpp
     rsx/rsx_draw_pipeline_tests.cpp
+    rsx/rsx_diagnostics_tests.cpp
     rsx/rsx_transform_rate_tests.cpp
     rsx/rsx_index_span_tests.cpp
     rsx/rsx_guest_memory_bridge_tests.cpp
     rsx/rsx_pipeline_integration_tests.cpp
     rsx/rsx_shader_decoder_tests.cpp
     rsx/rsx_cpu_rasterizer_tests.cpp
+    rsx/rsx_render_state_tests.cpp
+    rsx/rsx_texture_tests.cpp
     rsx/rsx_vulkan_backend_tests.cpp
     pad/pad_tests.cpp
     pad/pad_device_tests.cpp
@@ -79,6 +87,9 @@ add_executable(cellforge_tests
     input/bridge_tests.cpp
     input/sdl_backend_tests.cpp
     audio/audio_tests.cpp
+    audio/audio_device_tests.cpp
+    audio/audio_output_tests.cpp
+    audio/guest_audio_tests.cpp
     loader/aes_tests.cpp
     loader/iso9660_tests.cpp
     loader/self_tests.cpp

@@ -183,6 +183,25 @@ TEST(Iso9660, FindsDirectoryEntry)
     EXPECT_EQ(entry.size, kSector);
 }
 
+TEST(Iso9660, ListsNestedEntries)
+{
+    TempIso image(build_iso({1, 2, 3}));
+    cellforge::loader::IsoImage iso;
+    std::string error;
+    ASSERT_TRUE(iso.open(image.path().string(), error)) << error;
+
+    std::vector<cellforge::loader::IsoListedEntry> entries;
+    ASSERT_TRUE(iso.list_entries(entries, error)) << error;
+    ASSERT_EQ(entries.size(), 3u);
+    EXPECT_EQ(entries[0].path, "PS3_GAME");
+    EXPECT_TRUE(entries[0].directory);
+    EXPECT_EQ(entries[1].path, "PS3_GAME/USRDIR");
+    EXPECT_TRUE(entries[1].directory);
+    EXPECT_EQ(entries[2].path, "PS3_GAME/USRDIR/EBOOT.BIN");
+    EXPECT_FALSE(entries[2].directory);
+    EXPECT_EQ(entries[2].size, 3u);
+}
+
 TEST(Iso9660, ReportsMissingPath)
 {
     TempIso image(build_iso({1, 2, 3}));

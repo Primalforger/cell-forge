@@ -32,6 +32,12 @@ std::uint32_t lis(std::uint32_t rt, std::int16_t imm)
 	return (15u << 26) | (rt << 21) | (0u << 16) | (static_cast<std::uint32_t>(imm) & 0xffffu);
 }
 
+// Absolute branch (AA=1) to a 32-bit aligned target.
+std::uint32_t ba(std::uint32_t target)
+{
+	return (18u << 26) | (target & 0xfffffffcu) | 2u;
+}
+
 // add rt, ra, rb (X-form; XO field lives in bits 1-10, so shift by 1).
 std::uint32_t add(std::uint32_t rt, std::uint32_t ra, std::uint32_t rb)
 {
@@ -43,6 +49,12 @@ std::uint32_t ld(std::uint32_t rt, std::uint32_t ra, std::int32_t ds)
 {
 	const std::uint32_t d = (static_cast<std::uint32_t>(ds) >> 2) & 0x3fffu;
 	return (58u << 26) | (rt << 21) | (ra << 16) | (d << 2);
+}
+
+std::uint32_t std_inst(std::uint32_t rs, std::uint32_t ra, std::int32_t ds)
+{
+	const std::uint32_t d = (static_cast<std::uint32_t>(ds) >> 2) & 0x3fffu;
+	return (62u << 26) | (rs << 21) | (ra << 16) | (d << 2);
 }
 
 std::uint32_t sc_inst()
@@ -203,6 +215,32 @@ TEST(ThreadRun, YieldLetsPeersRun)
 	ASSERT_EQ(k.thread_count(), 2u);
 	EXPECT_TRUE(k.thread_at(1).exited);
 	EXPECT_EQ(k.thread_at(1).exit_value, 0x11);
+}
+
+TEST(ThreadRun, LowerPriorityChildRunsWithoutYield)
+{
+	// The root never yields; aging must still hand a quantum to the strictly
+	// lower-priority child so it can publish its result.
+	MemorySpace mem;
+	program(mem, 0x200, {
+	                        li(3, 0x2a), std_inst(3, 0, 0x2110), li(3, 0),
+	                        li(11, kSysPpuThreadExit), sc_inst(),
+	                    });
+	program(mem, 0x100, {
+	                        li(3, 0x2000), li(4, 0x200), li(5, 0), li(6, 102),
+	                        li(7, 0x1000), lis(8, 0x1000), li(9, 0),
+	                        li(11, kSysPpuThreadCreate), sc_inst(),
+	                        ba(0x124),
+	                    });
+	PpuState st{mem};
+	st.nia = 0x100;
+	PpuKernel k;
+
+	const KernelRunResult r = k.run(st, 20000);
+	EXPECT_FALSE(r.exited);
+	EXPECT_EQ(rdu64(mem.raw() + 0x2110), 0x2au);
+	ASSERT_EQ(k.thread_count(), 2u);
+	EXPECT_TRUE(k.thread_at(1).exited);
 }
 
 TEST(ThreadRun, RootThreadExitTerminatesProcess)

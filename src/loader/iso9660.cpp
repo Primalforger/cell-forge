@@ -4,6 +4,7 @@
 #include <array>
 #include <cctype>
 #include <cstring>
+#include <utility>
 
 namespace cellforge::loader {
 
@@ -11,7 +12,8 @@ namespace {
 
 constexpr std::size_t kSectorSize = 2048;
 constexpr std::size_t kPrimaryVolumeDescriptorSector = 16;
-constexpr std::size_t kPvdRootRecordOffset = 156;
+constexpr std::size_t kSupplementaryVolumeDescriptorSector = 17;
+constexpr std::size_t kVolumeDescriptorRootRecordOffset = 156;
 constexpr std::uint64_t kMaxDirectoryBytes = 16ull * 1024 * 1024;
 constexpr std::uint64_t kMaxFileBytes = 512ull * 1024 * 1024;
 
@@ -26,8 +28,61 @@ std::uint32_t read_le32(const std::uint8_t* p)
            (static_cast<std::uint32_t>(p[2]) << 16) | (static_cast<std::uint32_t>(p[3]) << 24);
 }
 
+void append_utf8(std::string& out, std::uint32_t code)
+{
+    if (code <= 0x7f)
+    {
+        out.push_back(static_cast<char>(code));
+    }
+    else if (code <= 0x7ff)
+    {
+        out.push_back(static_cast<char>(0xc0 | (code >> 6)));
+        out.push_back(static_cast<char>(0x80 | (code & 0x3f)));
+    }
+    else if (code <= 0xffff)
+    {
+        out.push_back(static_cast<char>(0xe0 | (code >> 12)));
+        out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3f)));
+        out.push_back(static_cast<char>(0x80 | (code & 0x3f)));
+    }
+    else
+    {
+        out.push_back(static_cast<char>(0xf0 | (code >> 18)));
+        out.push_back(static_cast<char>(0x80 | ((code >> 12) & 0x3f)));
+        out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3f)));
+        out.push_back(static_cast<char>(0x80 | (code & 0x3f)));
+    }
+}
+
+std::string decode_joliet_name(const std::uint8_t* data, std::size_t length)
+{
+    std::string name;
+    for (std::size_t i = 0; i + 1 < length; i += 2)
+    {
+        const std::uint16_t unit = static_cast<std::uint16_t>(data[i] << 8 | data[i + 1]);
+        if (unit == 0xfffe)
+        {
+            break;
+        }
+        std::uint32_t code = unit;
+        if (unit >= 0xd800 && unit <= 0xdbff && i + 3 < length)
+        {
+            const std::uint16_t low =
+                static_cast<std::uint16_t>(data[i + 2] << 8 | data[i + 3]);
+            if (low >= 0xdc00 && low <= 0xdfff)
+            {
+                code = 0x10000 + ((static_cast<std::uint32_t>(unit) - 0xd800) << 10) +
+                       (static_cast<std::uint32_t>(low) - 0xdc00);
+                i += 2;
+            }
+        }
+        append_utf8(name, code);
+    }
+    return name;
+}
+
 bool parse_record(const std::uint8_t* record, std::size_t available, IsoEntry& entry,
-                  std::string& name)
+                   std::string& name, bool joliet = false)
 {
     if (available < 34)
     {
@@ -47,8 +102,29 @@ bool parse_record(const std::uint8_t* record, std::size_t available, IsoEntry& e
     entry.extent = read_le32(record + 2);
     entry.size = read_le32(record + 10);
     entry.directory = (record[25] & 0x02) != 0;
-    name.assign(reinterpret_cast<const char*>(record + 33), name_length);
+    if (joliet)
+    {
+        name = decode_joliet_name(record + 33, name_length);
+    }
+    else
+    {
+        name.assign(reinterpret_cast<const char*>(record + 33), name_length);
+    }
     return true;
+}
+
+std::string visible_name(std::string name)
+{
+    const std::size_t version = name.find(';');
+    if (version != std::string::npos)
+    {
+        name.erase(version);
+    }
+    while (!name.empty() && name.back() == '.')
+    {
+        name.pop_back();
+    }
+    return name;
 }
 
 std::string normalize_name(std::string name)
@@ -165,12 +241,32 @@ bool IsoImage::open(const std::string& path, std::string& error)
     block_size_ = block_size;
 
     std::string root_name;
-    if (!parse_record(pvd.data() + kPvdRootRecordOffset,
-                      kSectorSize - kPvdRootRecordOffset, root_, root_name) ||
+    if (!parse_record(pvd.data() + kVolumeDescriptorRootRecordOffset,
+                      kSectorSize - kVolumeDescriptorRootRecordOffset, root_, root_name) ||
         !root_.directory)
     {
         error = "ISO9660 root directory record is invalid";
         return false;
+    }
+
+    joliet_ = false;
+    joliet_root_ = {};
+    if (file_size_ >= (kSupplementaryVolumeDescriptorSector + 1) * kSectorSize)
+    {
+        std::array<std::uint8_t, kSectorSize> svd{};
+        file_.clear();
+        file_.seekg(static_cast<std::streamoff>(kSupplementaryVolumeDescriptorSector * kSectorSize));
+        if (file_.read(reinterpret_cast<char*>(svd.data()), svd.size()) && svd[0] == 2 &&
+            std::memcmp(svd.data() + 1, "CD001", 5) == 0)
+        {
+            if (parse_record(svd.data() + kVolumeDescriptorRootRecordOffset,
+                             kSectorSize - kVolumeDescriptorRootRecordOffset, joliet_root_,
+                             root_name, true) &&
+                joliet_root_.directory)
+            {
+                joliet_ = true;
+            }
+        }
     }
 
     return true;
@@ -237,11 +333,11 @@ bool IsoImage::find(const std::string& path, IsoEntry& entry, std::string& error
     }
     if (parts.empty())
     {
-        entry = root_;
+        entry = joliet_ ? joliet_root_ : root_;
         return true;
     }
 
-    IsoEntry current = root_;
+    IsoEntry current = joliet_ ? joliet_root_ : root_;
     for (std::size_t index = 0; index < parts.size(); index++)
     {
         std::vector<std::uint8_t> directory;
@@ -262,12 +358,13 @@ bool IsoImage::find(const std::string& path, IsoEntry& entry, std::string& error
             IsoEntry candidate;
             std::string name;
             if (!parse_record(directory.data() + offset, directory.size() - offset,
-                              candidate, name))
+                              candidate, name, joliet_))
             {
                 error = "ISO directory record is invalid";
                 return false;
             }
-            const bool special = name.size() == 1 && (name[0] == 0 || name[0] == 1);
+            const bool special = name.empty() ||
+                                 (name.size() == 1 && (name[0] == 0 || name[0] == 1));
             if (!special && equal_name(name, parts[index]))
             {
                 current = candidate;
@@ -290,6 +387,90 @@ bool IsoImage::find(const std::string& path, IsoEntry& entry, std::string& error
     }
 
     entry = current;
+    return true;
+}
+
+bool IsoImage::list_entries(std::vector<IsoListedEntry>& entries, std::string& error)
+{
+    constexpr std::size_t kMaxEntries = 65536;
+    constexpr std::size_t kMaxDepth = 64;
+    error.clear();
+    entries.clear();
+    if (!file_)
+    {
+        error = "ISO image is not open";
+        return false;
+    }
+
+    struct Pending
+    {
+        IsoEntry entry;
+        std::string path;
+        std::size_t depth = 0;
+    };
+    std::vector<Pending> pending;
+    pending.push_back(Pending{joliet_ ? joliet_root_ : root_, {}, 0});
+    while (!pending.empty())
+    {
+        const Pending current = std::move(pending.back());
+        pending.pop_back();
+
+        std::vector<std::uint8_t> directory;
+        if (!read_directory(current.entry, directory, error))
+        {
+            return false;
+        }
+
+        std::size_t offset = 0;
+        while (offset + 1 < directory.size())
+        {
+            if (directory[offset] == 0)
+            {
+                offset = ((offset / kSectorSize) + 1) * kSectorSize;
+                continue;
+            }
+            IsoEntry candidate;
+            std::string name;
+            if (!parse_record(directory.data() + offset, directory.size() - offset,
+                              candidate, name, joliet_))
+            {
+                error = "ISO directory record is invalid";
+                return false;
+            }
+            const std::size_t length = directory[offset];
+            const bool special = name.empty() ||
+                                 (name.size() == 1 && (name[0] == 0 || name[0] == 1));
+            if (!special)
+            {
+                if (entries.size() >= kMaxEntries)
+                {
+                    error = "ISO directory tree exceeds the entry limit";
+                    return false;
+                }
+                std::string child = current.path;
+                if (!child.empty())
+                {
+                    child.push_back('/');
+                }
+                child.append(visible_name(name));
+                entries.push_back(IsoListedEntry{child, candidate.directory ? 0 : candidate.size,
+                                                 candidate.directory});
+                if (candidate.directory)
+                {
+                    if (current.depth + 1 > kMaxDepth)
+                    {
+                        error = "ISO directory tree exceeds the depth limit";
+                        return false;
+                    }
+                    pending.push_back(Pending{candidate, std::move(child), current.depth + 1});
+                }
+            }
+            offset += length;
+        }
+    }
+
+    std::sort(entries.begin(), entries.end(),
+              [](const IsoListedEntry& a, const IsoListedEntry& b) { return a.path < b.path; });
     return true;
 }
 

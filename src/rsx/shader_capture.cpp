@@ -1,5 +1,6 @@
 #include "shader_capture.h"
 #include "fragment_program_decoder.h"
+#include "texture.h"
 #include "vertex_program_decoder.h"
 #include "shader_interpreter.h"
 
@@ -30,6 +31,10 @@ constexpr u32 kRegViewportHorizontal = 0x0a00;
 constexpr u32 kRegViewportVertical = 0x0a04;
 constexpr u32 kRegViewportOffset = 0x0a20;
 constexpr u32 kRegViewportScale = 0x0a30;
+constexpr u32 kRegTextureOffset = 0x1a00;
+constexpr u32 kTextureUnitStride = 0x20;
+constexpr u32 kTextureUnitCount = 16;
+constexpr u32 kRegTextureControl3 = 0x1840;
 
 const char* input_attribute_name(u32 index)
 {
@@ -105,6 +110,17 @@ const char* surface_color_format_name(u32 format)
 	}
 }
 
+const char* texture_dimension_name(u32 dimension)
+{
+	switch (dimension)
+	{
+	case 1: return "1D";
+	case 2: return "2D";
+	case 3: return "3D";
+	default: return "unknown";
+	}
+}
+
 u32 read_host_word(const u8* p)
 {
 	return u32(p[0]) | (u32(p[1]) << 8) | (u32(p[2]) << 16) | (u32(p[3]) << 24);
@@ -128,6 +144,7 @@ void ShaderCapture::observe(const RegisterPair& pair)
 	{
 		return;
 	}
+	pipeline_state_.observe(pair);
 	if (captured_)
 	{
 		const u32 method = pair.reg;
@@ -337,7 +354,9 @@ bool ShaderCapture::tracks_pair(const RegisterPair& pair)
 	       method == kRegSurfaceColorAOffset || method == kRegScissorHorizontal ||
 	       method == kRegScissorVertical ||
 	       (method >= kRegViewportOffset && method < kRegViewportOffset + 16) ||
-	       (method >= kRegViewportScale && method < kRegViewportScale + 16);
+	       (method >= kRegViewportScale && method < kRegViewportScale + 16) ||
+	       (method >= kRegTextureOffset && method < kRegTextureOffset + kTextureUnitCount * kTextureUnitStride) ||
+	       (method >= kRegTextureControl3 && method < kRegTextureControl3 + kTextureUnitCount);
 }
 
 bool ShaderCapture::shader_state_semantics_unchanged() const
@@ -405,6 +424,7 @@ void ShaderCapture::capture_first_draw(const AddressContext& context, const Draw
 		return;
 	}
 	captured_ = true;
+	capture_context_ = context;
 	if (first_draw)
 	{
 		saw_first_draw_ = true;
@@ -479,6 +499,7 @@ void ShaderCapture::capture_first_draw(const AddressContext& context, const Draw
 	snapshot_viewport_vertical_ = viewport_vertical_;
 	snapshot_viewport_offset_ = viewport_offset_;
 	snapshot_viewport_scale_ = viewport_scale_;
+	snapshot_texture_state_ = pipeline_state_.texture;
 	if (!defer_json) build_json();
 }
 
@@ -492,6 +513,7 @@ void ShaderCapture::capture_first_vertex_inputs(const AddressContext& context, c
 		return;
 	}
 	attempted_first_vertex_inputs_ = true;
+	capture_context_ = context;
 	first_vertex_input_mask_ = state.input_mask;
 	u32 captured_mask = 0;
 	for (size_t block_index = 0; block_index < layout.blocks.size(); ++block_index)
@@ -603,6 +625,7 @@ void ShaderCapture::try_visible_draw_candidate(const AddressContext& context, co
 	{
 		return;
 	}
+	capture_context_ = context;
 	++candidate_attempts_;
 	const InterleavedBlock* position_block = nullptr;
 	const ResolvedBlock* resolved_position_block = nullptr;
@@ -769,8 +792,10 @@ void ShaderCapture::record_shader_epoch(const ShaderCapture& epoch, u64 draw_ind
 void ShaderCapture::build_first_cpu_frame(bool produce_pixels)
 {
 	first_cpu_frame_status_ = "unsupported";
-	if (first_primitive_ != PrimitiveType::triangles || first_draw_command_ != DrawCommand::array ||
-	    first_vertex_inputs_.empty() || !first_vertex_inputs_[0].valid)
+	const bool quad_list = first_primitive_ == PrimitiveType::quads;
+	if ((first_primitive_ != PrimitiveType::triangles && !quad_list) ||
+	    first_draw_command_ != DrawCommand::array || first_vertex_inputs_.empty() ||
+	    !first_vertex_inputs_[0].valid)
 	{
 		first_cpu_frame_status_ = "unsupported_first_draw_or_position_input";
 		return;
@@ -785,7 +810,8 @@ void ShaderCapture::build_first_cpu_frame(bool produce_pixels)
 			break;
 		}
 	}
-	if (!position || position->values.size() != 3)
+	if (!position || position->values.size() < (quad_list ? 4u : 3u) ||
+	    (position->values.size() % (quad_list ? 4u : 3u)) != 0)
 	{
 		first_cpu_frame_status_ = "unsupported_position_vertex_count";
 		return;
@@ -837,45 +863,177 @@ void ShaderCapture::build_first_cpu_frame(bool produce_pixels)
 		return;
 	}
 
-	const u32 width = surface_clip_horizontal_ >> 16;
-	const u32 height = surface_clip_vertical_ >> 16;
+	std::array<UploadedTexture, 16> uploaded_textures{};
+	std::array<bool, 16> uploaded_texture_valid{};
+	std::array<FragmentTextureBinding, 16> texture_bindings{};
+	if (fragment_program.uses_texture)
+	{
+		for (const FragmentInstructionIr& instruction : fragment_program.instructions)
+		{
+			if (instruction.opcode != 0x17) continue;
+			const u32 unit = instruction.texture_unit;
+			if (unit >= texture_bindings.size() || uploaded_texture_valid[unit]) continue;
+			const auto descriptor = decode_texture_descriptor(snapshot_texture_state_.units[unit]);
+			if (!descriptor)
+			{
+				first_cpu_frame_status_ = "texture_descriptor_unavailable";
+				return;
+			}
+			TextureUploadResult upload = upload_texture(*descriptor, capture_context_);
+			if (!upload.valid)
+			{
+				first_cpu_frame_status_ = "texture_upload_failed: " + upload.error;
+				return;
+			}
+			uploaded_textures[unit] = std::move(upload.texture);
+			uploaded_texture_valid[unit] = true;
+			texture_bindings[unit].texture = &uploaded_textures[unit];
+			texture_bindings[unit].sampler = decode_texture_sampler(snapshot_texture_state_.units[unit]);
+		}
+	}
+
+	const u32 width = pipeline_state_.surface.clip_horizontal_seen
+		? pipeline_state_.surface.clip_width() : surface_clip_horizontal_ >> 16;
+	const u32 height = pipeline_state_.surface.clip_vertical_seen
+		? pipeline_state_.surface.clip_height() : surface_clip_vertical_ >> 16;
 	CpuRasterConfig config;
 	config.width = width;
 	config.height = height;
 	config.produce_pixels = produce_pixels;
-	std::vector<CpuRasterVertex> vertices;
-	vertices.reserve(3);
-	first_cpu_clip_positions_.clear();
-	for (u32 i = 0; i < 3; ++i)
+	config.clear_color_buffer = false;
+	if (pipeline_state_.viewport.xy_transform_seen())
 	{
-		load_vertex_inputs(i);
+		CpuViewportTransform viewport;
+		viewport.offset = pipeline_state_.viewport.offset;
+		viewport.scale = pipeline_state_.viewport.scale;
+		if (!pipeline_state_.viewport.z_transform_seen())
+		{
+			viewport.offset[2] = 0.f;
+			viewport.scale[2] = 1.f;
+		}
+		config.viewport = viewport;
+	}
+	if (pipeline_state_.scissor.seen() && pipeline_state_.scissor.width != 0 &&
+	    pipeline_state_.scissor.height != 0)
+	{
+		config.scissor = CpuScissorRect{pipeline_state_.scissor.origin_x, pipeline_state_.scissor.origin_y,
+		                               pipeline_state_.scissor.width, pipeline_state_.scissor.height};
+	}
+	if (pipeline_state_.clear.color_seen)
+	{
+		config.clear_rgba = pipeline_state_.clear.color;
+	}
+	if (pipeline_state_.clear.surface_seen)
+	{
+		config.clear_color_buffer = pipeline_state_.clear.clear_color();
+		config.clear_color_mask = {
+		    (pipeline_state_.clear.surface_raw & 0x10u) != 0,
+		    (pipeline_state_.clear.surface_raw & 0x20u) != 0,
+		    (pipeline_state_.clear.surface_raw & 0x40u) != 0,
+		    (pipeline_state_.clear.surface_raw & 0x80u) != 0,
+		};
+	}
+	config.depth.test_enabled = pipeline_state_.depth.test_enabled;
+	config.depth.write_enabled = pipeline_state_.depth.write_enabled;
+	config.depth.function = pipeline_state_.depth.function;
+	config.depth.bounds_test_enabled = pipeline_state_.depth.bounds_test_enabled;
+	config.depth.bounds_min = pipeline_state_.depth.bounds_min;
+	config.depth.bounds_max = pipeline_state_.depth.bounds_max;
+	config.stencil.enabled = pipeline_state_.stencil.test_enabled;
+	config.stencil.read_mask = pipeline_state_.stencil.front.function_mask;
+	config.stencil.write_mask = pipeline_state_.stencil.mask;
+	config.stencil.reference = pipeline_state_.stencil.front.reference;
+	config.stencil.front.function = pipeline_state_.stencil.front.function;
+	config.stencil.front.fail = pipeline_state_.stencil.front.fail;
+	config.stencil.front.zfail = pipeline_state_.stencil.front.zfail;
+	config.stencil.front.zpass = pipeline_state_.stencil.front.zpass;
+	config.stencil.back.function = pipeline_state_.stencil.back.function;
+	config.stencil.back.fail = pipeline_state_.stencil.back.fail;
+	config.stencil.back.zfail = pipeline_state_.stencil.back.zfail;
+	config.stencil.back.zpass = pipeline_state_.stencil.back.zpass;
+	config.stencil.two_sided = pipeline_state_.stencil.two_sided;
+	config.blend.enabled = pipeline_state_.blend.enabled;
+	config.blend.source_rgb = pipeline_state_.blend.source_rgb;
+	config.blend.source_alpha = pipeline_state_.blend.source_alpha;
+	config.blend.destination_rgb = pipeline_state_.blend.destination_rgb;
+	config.blend.destination_alpha = pipeline_state_.blend.destination_alpha;
+	config.blend.equation_rgb = pipeline_state_.blend.equation_rgb;
+	config.blend.equation_alpha = pipeline_state_.blend.equation_alpha;
+	config.blend.constant = pipeline_state_.blend.color;
+	config.blend.write_mask = pipeline_state_.blend.color_write_mask;
+	config.clear_depth_buffer = pipeline_state_.clear.clear_depth();
+	config.clear_stencil_buffer = pipeline_state_.clear.clear_stencil();
+	config.clear_stencil = pipeline_state_.clear.stencil;
+	if (pipeline_state_.clear.zstencil_seen)
+	{
+		config.clear_depth = pipeline_state_.surface.depth_format == SurfaceDepthFormat::z24s8
+			? static_cast<float>(pipeline_state_.clear.z24) / 16777215.f
+			: static_cast<float>(pipeline_state_.clear.z16) / 65535.f;
+	}
+	if (pipeline_state_.clear.rect_seen())
+	{
+		config.clear_rect = CpuScissorRect{pipeline_state_.clear.rect_x(), pipeline_state_.clear.rect_y(),
+		                                   pipeline_state_.clear.rect_width(),
+		                                   pipeline_state_.clear.rect_height()};
+	}
+	std::vector<CpuRasterVertex> vertices;
+	vertices.reserve(position->values.size());
+	first_cpu_clip_positions_.clear();
+	for (size_t i = 0; i < position->values.size(); ++i)
+	{
+		load_vertex_inputs(static_cast<u32>(i));
 		const VertexShaderResult per_vertex = execute_vertex_program(vertex_program, vertex_inputs);
 		if (!per_vertex.valid || !per_vertex.outputs_written.test(0))
 		{
-			first_cpu_frame_status_ = "vertex_execution_failed";
+			first_cpu_frame_status_ = per_vertex.errors.empty()
+				? "vertex_execution_failed"
+				: "vertex_execution_failed: " + per_vertex.errors.front();
 			return;
 		}
 
 		FragmentShaderInputs fragment_inputs;
+		fragment_inputs.textures = texture_bindings;
+		CpuFragmentAttributes fragment_attributes;
 		for (u32 attribute = 0; attribute < fragment_inputs.attributes.size(); ++attribute)
 		{
-			if (per_vertex.outputs_written.test(attribute))
+			const u32 source_register = fragment_attribute_vertex_register(attribute);
+			if (source_register >= per_vertex.outputs.size() || !per_vertex.outputs_written.test(source_register))
 			{
-				fragment_inputs.attributes[attribute] = per_vertex.outputs[attribute];
-				fragment_inputs.attributes_valid.set(attribute);
+				continue;
 			}
+			ShaderVec4 value = per_vertex.outputs[source_register];
+			if (attribute == 3)
+			{
+				value = {value[0], value[0], value[0], value[0]};
+			}
+			fragment_inputs.attributes[attribute] = value;
+			fragment_inputs.attributes_valid.set(attribute);
+			fragment_attributes.values[attribute] = value;
+			fragment_attributes.valid.set(attribute);
 		}
 		const FragmentShaderResult fragment_result = execute_fragment_program(fragment_program, fragment_inputs);
 		if (!fragment_result.valid || !fragment_result.color_valid)
 		{
-			first_cpu_frame_status_ = "fragment_execution_failed";
+			first_cpu_frame_status_ = fragment_result.errors.empty()
+				? "fragment_execution_failed"
+				: "fragment_execution_failed: " + fragment_result.errors.front();
 			return;
 		}
 
 		first_cpu_clip_positions_.push_back(per_vertex.outputs[0]);
-		vertices.push_back({per_vertex.outputs[0], fragment_result.color});
+		vertices.push_back({per_vertex.outputs[0], fragment_result.color, fragment_attributes});
 	}
-	first_cpu_frame_ = rasterize_triangle_list(vertices, config);
+	config.fragment_shader = [&fragment_program, &texture_bindings](const CpuFragmentAttributes& attributes,
+	                                                               u32 /*x*/, u32 /*y*/) {
+		FragmentShaderInputs inputs;
+		inputs.textures = texture_bindings;
+		inputs.attributes = attributes.values;
+		inputs.attributes_valid = attributes.valid;
+		const FragmentShaderResult result = execute_fragment_program(fragment_program, inputs);
+		return result.valid && result.color_valid ? result.color : ShaderVec4{};
+	};
+	first_cpu_frame_ = quad_list ? rasterize_quad_list(vertices, config)
+	                             : rasterize_triangle_list(vertices, config);
 	first_cpu_frame_status_ = !first_cpu_frame_.valid ? "rasterization_failed"
 		: first_cpu_frame_.covered_pixels == 0 ? "cpu_reference_frame_no_coverage"
 		: "cpu_reference_frame";
@@ -1099,7 +1257,74 @@ void ShaderCapture::build_json()
 		if (saw_viewport_scale_[i]) out << std::bit_cast<float>(viewport_scale_[i]);
 		else out << "null";
 	}
-	out << "]}"
+	out << "]}";
+	out << ",\"render_state\":{\"blend_enabled_seen\":"
+	    << (pipeline_state_.blend.enable_seen ? "true" : "false")
+	    << ",\"blend_enabled\":" << (pipeline_state_.blend.enabled ? "true" : "false")
+	    << ",\"blend_source_rgb\":" << static_cast<int>(pipeline_state_.blend.source_rgb)
+	    << ",\"blend_destination_rgb\":" << static_cast<int>(pipeline_state_.blend.destination_rgb)
+	    << ",\"blend_source_alpha\":" << static_cast<int>(pipeline_state_.blend.source_alpha)
+	    << ",\"blend_destination_alpha\":" << static_cast<int>(pipeline_state_.blend.destination_alpha)
+	    << ",\"blend_equation_rgb\":" << static_cast<int>(pipeline_state_.blend.equation_rgb)
+	    << ",\"blend_equation_alpha\":" << static_cast<int>(pipeline_state_.blend.equation_alpha)
+	    << ",\"blend_color_write_mask\":[";
+	for (u32 i = 0; i < pipeline_state_.blend.color_write_mask.size(); ++i)
+	{
+		if (i) out << ',';
+		out << (pipeline_state_.blend.color_write_mask[i] ? "true" : "false");
+	}
+	out << "],\"depth_test_enabled_seen\":" << (pipeline_state_.depth.test_enabled_seen ? "true" : "false")
+	    << ",\"depth_test_enabled\":" << (pipeline_state_.depth.test_enabled ? "true" : "false")
+	    << ",\"depth_write_enabled\":" << (pipeline_state_.depth.write_enabled ? "true" : "false")
+	    << '}';
+	out << ",\"texture_state\":{\"units\":[";
+	bool first_texture_unit = true;
+	for (u32 i = 0; i < snapshot_texture_state_.units.size(); ++i)
+	{
+		const TextureUnitState& tex = snapshot_texture_state_.units[i];
+		if (!tex.seen())
+		{
+			continue;
+		}
+		if (!first_texture_unit) out << ',';
+		first_texture_unit = false;
+		out << "{\"index\":" << i
+		    << ",\"offset_seen\":" << (tex.offset_seen ? "true" : "false")
+		    << ",\"offset\":\"0x" << std::hex << tex.offset << "\""
+		    << ",\"format_seen\":" << (tex.format_seen ? "true" : "false")
+		    << ",\"format\":\"0x" << std::hex << tex.format << "\""
+		    << ",\"format_code\":" << std::dec << tex.format_code()
+		    << ",\"format_base_code\":" << tex.format_base_code()
+		    << ",\"format_name\":\"" << texture_format_name(tex.format_code()) << "\""
+		    << ",\"linear\":" << (tex.linear() ? "true" : "false")
+		    << ",\"unnormalized\":" << (tex.unnormalized() ? "true" : "false")
+		    << ",\"swizzled\":" << (tex.swizzled() ? "true" : "false")
+		    << ",\"location_code\":" << tex.location_code()
+		    << ",\"location_name\":\"" << texture_location_name(tex.location_code()) << "\""
+		    << ",\"cubemap\":" << (tex.cubemap() ? "true" : "false")
+		    << ",\"dimension\":" << tex.dimension_code()
+		    << ",\"dimension_name\":\"" << texture_dimension_name(tex.dimension_code()) << "\""
+		    << ",\"mipmap\":" << tex.mipmap()
+		    << ",\"width\":" << tex.width() << ",\"height\":" << tex.height()
+		    << ",\"pitch\":" << tex.pitch() << ",\"depth\":" << tex.depth()
+		    << ",\"address_seen\":" << (tex.address_seen ? "true" : "false")
+		    << ",\"address\":\"0x" << std::hex << tex.address << "\""
+		    << ",\"control0_seen\":" << (tex.control0_seen ? "true" : "false")
+		    << ",\"control0\":\"0x" << std::hex << tex.control0 << "\""
+		    << ",\"enabled\":" << (tex.enabled() ? "true" : "false")
+		    << ",\"filter_seen\":" << (tex.filter_seen ? "true" : "false")
+		    << ",\"filter\":\"0x" << std::hex << tex.filter << "\""
+		    << ",\"image_rect_seen\":" << (tex.image_rect_seen ? "true" : "false")
+		    << ",\"image_rect\":\"0x" << std::hex << tex.image_rect << "\""
+		    << ",\"border_color_seen\":" << (tex.border_color_seen ? "true" : "false")
+		    << ",\"border_color\":\"0x" << std::hex << tex.border_color << "\""
+		    << ",\"control1_seen\":" << (tex.control1_seen ? "true" : "false")
+		    << ",\"control1\":\"0x" << std::hex << tex.control1 << "\""
+		    << ",\"control3_seen\":" << (tex.control3_seen ? "true" : "false")
+		    << ",\"control3\":\"0x" << std::hex << tex.control3 << "\"}";
+	}
+	out << "]}";
+	out << std::dec
 	    << ",\"transform_program_start\":" << transform_program_start_
 	    << ",\"transform_program_words\":" << vertex_program_words_
 	    << ",\"fragment_address\":\"0x" << std::hex << (fragment_program_value_ & ~3u) << "\""

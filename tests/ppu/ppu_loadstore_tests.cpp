@@ -527,3 +527,167 @@ TEST(PpuLoadStore, VectorLoadStore)
 	EXPECT_EQ(s.vr[1][0], 0x1032547698badcfeull);
 	EXPECT_EQ(s.vr[1][1], 0xdcfe98ba54761032ull);
 }
+
+TEST(PpuLoadStore, VectorLeftRightIndexed)
+{
+	MemorySpace mem;
+	PpuState s{mem};
+
+	u8* m = s.mem.ptr(0x200);
+	for (u32 i = 0; i < 32; i++)
+	{
+		m[i] = static_cast<u8>(i + 1);
+	}
+
+	// lvlx v1,r0,r4 and lvrx v2,r0,r4 at offset 3 reassemble the 16 bytes
+	// starting at EA 0x203.
+	s.gpr[4] = 0x203;
+	auto r = run_inst(s, x_form(0x207, 1, 0, 4));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.vr[1][0], 0x0405060708090a0bull);
+	EXPECT_EQ(s.vr[1][1], 0x0c0d0e0f10000000ull);
+
+	r = run_inst(s, x_form(0x227, 2, 0, 4));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.vr[2][0], 0ull);
+	EXPECT_EQ(s.vr[2][1], 0x0000000000010203ull);
+
+	s.vr[1] = {0x0001020304050607ull, 0x08090a0b0c0d0e0full};
+
+	// stvlx v1,r0,r5 writes the leading 15 bytes at EA 0x241.
+	s.gpr[5] = 0x241;
+	r = run_inst(s, x_form(0x287, 1, 0, 5));
+	EXPECT_TRUE(executed_ok(r));
+	for (u32 i = 0; i < 15; i++)
+	{
+		EXPECT_EQ(s.mem.cptr(0x241)[i], static_cast<u8>(i));
+	}
+
+	// stvrx v1,r0,r6 writes the trailing 2 bytes at EA 0x260..0x261.
+	s.gpr[6] = 0x262;
+	r = run_inst(s, x_form(0x2a7, 1, 0, 6));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.mem.cptr(0x260)[0], 0x0e);
+	EXPECT_EQ(s.mem.cptr(0x260)[1], 0x0f);
+}
+
+TEST(PpuLoadStore, VectorMergePermuteAndArithmetic)
+{
+	MemorySpace mem;
+	PpuState s{mem};
+
+	// vmrghw v19,v16,v19
+	s.vr[16] = {0x1111111122222222ull, 0x0000000000000000ull};
+	s.vr[19] = {0x3333333344444444ull, 0ull};
+	auto r = run_inst(s, 0x1270988c);
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.vr[19][0], 0x1111111133333333ull);
+	EXPECT_EQ(s.vr[19][1], 0x2222222244444444ull);
+
+	// vmrglw v12,v12,v9
+	s.vr[12] = {0x1111111122222222ull, 0x3333333344444444ull};
+	s.vr[9] = {0x1111111111111111ull, 0xbbbbbbbbccccccccull};
+	r = run_inst(s, 0x118c498c);
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.vr[12][0], 0x33333333bbbbbbbbull);
+	EXPECT_EQ(s.vr[12][1], 0x44444444ccccccccull);
+
+	// vperm v14,v5,v5,v10 with identity indices copies v5.
+	s.vr[5] = {0x0001020304050607ull, 0x08090a0b0c0d0e0full};
+	s.vr[10] = {0x0001020304050607ull, 0x08090a0b0c0d0e0full};
+	r = run_inst(s, 0x11c52aab);
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.vr[14][0], s.vr[5][0]);
+	EXPECT_EQ(s.vr[14][1], s.vr[5][1]);
+
+	// vsel v1,v1,v8,v13 picks v1 when the mask is clear, v8 when set.
+	s.vr[1] = {0x0102030405060708ull, 0x090a0b0c0d0e0full};
+	s.vr[8] = {0x1011121314151617ull, 0x18191a1b1c1d1e1full};
+	s.vr[13] = {0ull, 0ull};
+	r = run_inst(s, 0x1021436a);
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.vr[1][0], 0x0102030405060708ull);
+	EXPECT_EQ(s.vr[1][1], 0x090a0b0c0d0e0full);
+	s.vr[13] = {~0ull, ~0ull};
+	r = run_inst(s, 0x1021436a);
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.vr[1][0], 0x1011121314151617ull);
+	EXPECT_EQ(s.vr[1][1], 0x18191a1b1c1d1e1full);
+
+	// vandc v1,v12,v9 = v12 & ~v9
+	s.vr[12] = {0xff00ff00ff00ff00ull, 0x0f0f0f0f0f0f0f0full};
+	s.vr[9] = {0xffff0000ffff0000ull, 0xffffffff00000000ull};
+	r = run_inst(s, 0x102c4c44);
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.vr[1][0], 0x0000ff000000ff00ull);
+	EXPECT_EQ(s.vr[1][1], 0x000000000f0f0f0full);
+
+	// vsubfp v13,v13,v11 and vrefp v13,v12
+	s.vr[13] = {0x4080000040800000ull, 0x4080000040800000ull}; // 4.0
+	s.vr[11] = {0x3fc000003fc00000ull, 0x3fc000003fc00000ull}; // 1.5
+	r = run_inst(s, 0x11ad584a);
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.vr[13][0], 0x4020000040200000ull); // 2.5
+	EXPECT_EQ(s.vr[13][1], 0x4020000040200000ull);
+
+	s.vr[12] = {0x4000000040000000ull, 0x4000000040000000ull}; // 2.0
+	r = run_inst(s, 0x11a0610a);
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.vr[13][0], 0x3f0000003f000000ull); // 0.5
+	EXPECT_EQ(s.vr[13][1], 0x3f0000003f000000ull);
+
+	// vcmpeqfp v11,v12,v11 and vcmpgtfp v15,v15,v1
+	s.vr[12] = {0x3f8000003f800000ull, 0x3f8000003f800000ull};
+	s.vr[11] = {0x3f8000003f800000ull, 0x3f8000003f800000ull};
+	r = run_inst(s, 0x116c58c6);
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.vr[11][0], ~0ull);
+	EXPECT_EQ(s.vr[11][1], ~0ull);
+
+	s.vr[15] = {0x4000000040000000ull, 0x4000000040000000ull};
+	s.vr[1] = {0x3f8000003f800000ull, 0x3f8000003f800000ull};
+	r = run_inst(s, 0x11ef0ac6);
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.vr[15][0], ~0ull);
+	EXPECT_EQ(s.vr[15][1], ~0ull);
+}
+
+TEST(PpuLoadStore, VectorSplatConvertAndShift)
+{
+	MemorySpace mem;
+	PpuState s{mem};
+
+	// vspltisw v1,1 ; vspltisw v0,0 ; vcfsx v1,v1,0
+	auto r = run_inst(s, 0x1021038c);
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.vr[1][0], 0x0000000100000001ull);
+	EXPECT_EQ(s.vr[1][1], 0x0000000100000001ull);
+
+	r = run_inst(s, 0x1000038c);
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.vr[0][0], 0ull);
+	EXPECT_EQ(s.vr[0][1], 0ull);
+
+	r = run_inst(s, 0x10200b4a);
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.vr[1][0], 0x3f8000003f800000ull);
+	EXPECT_EQ(s.vr[1][1], 0x3f8000003f800000ull);
+
+	// vsldoi v1,v1,v0,12 ; vmr v28,v1
+	r = run_inst(s, 0x1021032c);
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.vr[1][0], 0x3f80000000000000ull);
+	EXPECT_EQ(s.vr[1][1], 0ull);
+
+	r = run_inst(s, 0x13810c84);
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.vr[28][0], s.vr[1][0]);
+	EXPECT_EQ(s.vr[28][1], s.vr[1][1]);
+
+	// vsldoi v13,v0,v1,12 shifts the other operand into the low bytes.
+	s.vr[1] = {0x3f8000003f800000ull, 0x3f8000003f800000ull};
+	r = run_inst(s, 0x11a00b2c);
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.vr[13][0], 0x000000003f800000ull);
+	EXPECT_EQ(s.vr[13][1], 0x3f8000003f800000ull);
+}

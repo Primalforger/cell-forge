@@ -5,6 +5,8 @@
 
 #include <array>
 #include <memory>
+#include <string>
+#include <utility>
 
 namespace cellforge::pad {
 namespace {
@@ -125,13 +127,15 @@ std::uint32_t with_memory(const CallContext& ctx, Body body)
 
 } // namespace
 
-void register_pad_exports(device::DeviceRegistry& registry, PadSystem& pad)
-{
-	// Handed to the registry, which owns it: a `Module` that outlived this
-	// function as a local would leave the registry holding a dead pointer.
-	auto module = std::make_unique<device::Module>("cellPad");
-	device::Module& mod = *module;
+namespace {
 
+// The console registers the pad exports in the `sys_io` library (RPCS3's
+// `REG_FUNC(sys_io, cellPad*)`), not in a library named `cellPad`. The helper
+// takes the module so the same handlers can be registered under both names:
+// `sys_io` is what guest ELFs import, and `cellPad` is what the existing
+// internal callers and tests use.
+void add_pad_exports(device::Module& mod, PadSystem& pad)
+{
 	// The reference signatures carry an RPCS3-internal `ppu_thread&` first
 	// parameter on the two lifecycle calls (`cellPadInit` and `cellPadEnd`).
 	// That is not part of the guest ABI, so it is not counted as a call
@@ -419,8 +423,331 @@ void register_pad_exports(device::DeviceRegistry& registry, PadSystem& pad)
 	mod.add("cellPadLddUnregisterController", [&pad](const CallContext&, const CallArgs& a) {
 		return pad.ldd_unregister_controller(a.s32_at(0));
 	});
+}
 
-	registry.register_module(std::move(module));
+// The console also exports the keyboard and mouse entry points from `sys_io`
+// (RPCS3 `REG_FUNC(sys_io, cellKb*)` / `cellMouse*`). A title imports the
+// library, not the C++ source file, so registering only the pad names leaves
+// `cellKbInit` and friends unresolved even though the pad model works.
+//
+// CellForge currently models no physical keyboard or mouse-> The state below is
+// deliberately small: lifecycle calls and the information/configuration calls
+// answer the way an initialized system with zero connected devices does. Reads
+// and per-device configuration then report NO_DEVICE, which is also how the
+// reference behaves before a device is attached.
+constexpr std::uint32_t kCellKbErrorFatal = 0x80121001u;
+constexpr std::uint32_t kCellKbErrorInvalidParameter = 0x80121002u;
+constexpr std::uint32_t kCellKbErrorAlreadyInitialized = 0x80121003u;
+constexpr std::uint32_t kCellKbErrorUninitialized = 0x80121004u;
+constexpr std::uint32_t kCellKbErrorNoDevice = 0x80121007u;
+constexpr std::uint32_t kCellKbErrorSysSettingFailed = 0x80121008u;
+
+constexpr std::uint32_t kCellMouseErrorInvalidParameter = 0x80121202u;
+constexpr std::uint32_t kCellMouseErrorAlreadyInitialized = 0x80121203u;
+constexpr std::uint32_t kCellMouseErrorUninitialized = 0x80121204u;
+constexpr std::uint32_t kCellMouseErrorNoDevice = 0x80121207u;
+
+constexpr std::uint32_t kCellKbMaxKeyboards = 127;
+constexpr std::uint32_t kCellKbMaxKeycodes = 62;
+constexpr std::uint32_t kCellMaxMice = 127;
+
+// Struct sizes and offsets from RPCS3 `Emu/Cell/Modules/cellKb.h` and
+// `cellMouse.h`. All fields are XDR (big-endian) and the structures have no
+// padding.
+constexpr std::uint32_t kCellKbInfoSize = 12 + kCellKbMaxKeyboards;
+constexpr std::uint32_t kCellKbInfoMaxConnect = 0;
+constexpr std::uint32_t kCellKbInfoNowConnect = 4;
+constexpr std::uint32_t kCellKbInfoFlags = 8;
+constexpr std::uint32_t kCellKbInfoStatus = 12;
+
+constexpr std::uint32_t kCellKbDataSize = 12 + 2 * kCellKbMaxKeycodes;
+constexpr std::uint32_t kCellKbDataLed = 0;
+constexpr std::uint32_t kCellKbDataMkey = 4;
+constexpr std::uint32_t kCellKbDataLen = 8;
+
+constexpr std::uint32_t kCellKbConfigSize = 12;
+constexpr std::uint32_t kCellKbConfigArrange = 0;
+constexpr std::uint32_t kCellKbConfigReadMode = 4;
+constexpr std::uint32_t kCellKbConfigCodeType = 8;
+
+constexpr std::uint32_t kCellMouseInfoSize = 12 + 2 * 2 * kCellMaxMice + kCellMaxMice;
+constexpr std::uint32_t kCellMouseInfoMaxConnect = 0;
+constexpr std::uint32_t kCellMouseInfoNowConnect = 4;
+constexpr std::uint32_t kCellMouseInfoFlags = 8;
+
+constexpr std::uint32_t kCellMouseDataSize = 6;
+
+struct KeyboardState
+{
+	bool initialized = false;
+	std::uint32_t max_connect = 0;
+	std::uint32_t arrange = 0;
+	std::uint32_t read_mode = 0;
+	std::uint32_t code_type = 0;
+};
+
+struct MouseState
+{
+	bool initialized = false;
+	std::uint32_t max_connect = 0;
+};
+
+bool write_zeroed(memory::MemorySpace& mem, std::uint32_t ea, std::uint32_t size)
+{
+	for (std::uint32_t i = 0; i < size; ++i)
+	{
+		if (!device::guest_write_u8(mem, ea + i, 0))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+void add_kb_exports(device::Module& mod, std::shared_ptr<KeyboardState> kb)
+{
+	// cellKbInit(max_connect)
+	mod.add("cellKbInit", [kb](const CallContext&, const CallArgs& a) -> std::uint64_t {
+		if (kb->initialized)
+		{
+			return kCellKbErrorAlreadyInitialized;
+		}
+		const std::uint32_t max_connect = a.u32_at(0);
+		if (max_connect == 0 || max_connect > kCellKbMaxKeyboards)
+		{
+			return kCellKbErrorInvalidParameter;
+		}
+		kb->initialized = true;
+		kb->max_connect = max_connect;
+		return kCellOk;
+	});
+
+	// cellKbEnd()
+	mod.add("cellKbEnd", [kb](const CallContext&, const CallArgs&) -> std::uint64_t {
+		if (!kb->initialized)
+		{
+			return kCellKbErrorUninitialized;
+		}
+		kb->initialized = false;
+		kb->max_connect = 0;
+		return kCellOk;
+	});
+
+	// cellKbClearBuf(port_no)
+	mod.add("cellKbClearBuf", [kb](const CallContext&, const CallArgs& a) -> std::uint64_t {
+		if (!kb->initialized)
+		{
+			return kCellKbErrorUninitialized;
+		}
+		if (a.u32_at(0) >= kCellKbMaxKeyboards)
+		{
+			return kCellKbErrorInvalidParameter;
+		}
+		return kCellKbErrorNoDevice;
+	});
+
+	// cellKbCnvRawCode(arrange, mkey, led, rawcode)
+	mod.add("cellKbCnvRawCode", [](const CallContext&, const CallArgs& a) -> std::uint64_t {
+		const std::uint16_t rawcode = static_cast<std::uint16_t>(a.u32_at(3) & 0xffffu);
+		// No layout conversion is needed while no keyboard can produce input.
+		// Preserve the reference's convention that non-printable keys carry the
+		// RAWDAT marker; printable codes pass through unchanged.
+		if (rawcode < 0x20u || rawcode >= 0x80u)
+		{
+			return static_cast<std::uint64_t>(rawcode | 0x8000u);
+		}
+		return rawcode;
+	});
+
+	// cellKbGetInfo(info)
+	mod.add("cellKbGetInfo", [kb](const CallContext& ctx, const CallArgs& a) -> std::uint64_t {
+		if (!kb->initialized)
+		{
+			return kCellKbErrorUninitialized;
+		}
+		const std::uint32_t ea = static_cast<std::uint32_t>(a.address_at(0));
+		if (ea == 0)
+		{
+			return kCellKbErrorInvalidParameter;
+		}
+		return with_memory(ctx, [&](memory::MemorySpace& mem) -> std::uint64_t {
+			if (!write_zeroed(mem, ea, kCellKbInfoSize) ||
+			    !device::guest_write_be32(mem, ea + kCellKbInfoMaxConnect, kb->max_connect) ||
+			    !device::guest_write_be32(mem, ea + kCellKbInfoNowConnect, 0) ||
+			    !device::guest_write_be32(mem, ea + kCellKbInfoFlags, 0))
+			{
+				return kCellEfault;
+			}
+			return kCellOk;
+		});
+	});
+
+	// cellKbRead(port_no, data)
+	mod.add("cellKbRead", [kb](const CallContext&, const CallArgs& a) -> std::uint64_t {
+		if (!kb->initialized)
+		{
+			return kCellKbErrorUninitialized;
+		}
+		if (a.u32_at(0) >= kCellKbMaxKeyboards || a.address_at(1) == 0)
+		{
+			return kCellKbErrorInvalidParameter;
+		}
+		return kCellKbErrorNoDevice;
+	});
+
+	// cellKbSetCodeType(port_no, type)
+	mod.add("cellKbSetCodeType", [kb](const CallContext&, const CallArgs& a) -> std::uint64_t {
+		if (!kb->initialized)
+		{
+			return kCellKbErrorUninitialized;
+		}
+		if (a.u32_at(0) >= kCellKbMaxKeyboards || a.u32_at(1) > 1)
+		{
+			return kCellKbErrorInvalidParameter;
+		}
+		kb->code_type = a.u32_at(1);
+		return kCellOk;
+	});
+
+	// cellKbSetLEDStatus(port_no, led)
+	mod.add("cellKbSetLEDStatus", [kb](const CallContext&, const CallArgs& a) -> std::uint64_t {
+		if (!kb->initialized)
+		{
+			return kCellKbErrorUninitialized;
+		}
+		if (a.u32_at(0) >= kCellKbMaxKeyboards)
+		{
+			return kCellKbErrorInvalidParameter;
+		}
+		if (a.u32_at(1) > 7)
+		{
+			return kCellKbErrorSysSettingFailed;
+		}
+		return kCellKbErrorFatal;
+	});
+
+	// cellKbSetReadMode(port_no, read_mode)
+	mod.add("cellKbSetReadMode", [kb](const CallContext&, const CallArgs& a) -> std::uint64_t {
+		if (!kb->initialized)
+		{
+			return kCellKbErrorUninitialized;
+		}
+		if (a.u32_at(0) >= kCellKbMaxKeyboards || a.u32_at(1) > 1)
+		{
+			return kCellKbErrorInvalidParameter;
+		}
+		kb->read_mode = a.u32_at(1);
+		return kCellOk;
+	});
+
+	// cellKbGetConfiguration(port_no, config)
+	mod.add("cellKbGetConfiguration", [kb](const CallContext&, const CallArgs& a) -> std::uint64_t {
+		if (!kb->initialized)
+		{
+			return kCellKbErrorUninitialized;
+		}
+		if (a.u32_at(0) >= kCellKbMaxKeyboards)
+		{
+			return kCellKbErrorInvalidParameter;
+		}
+		if (a.address_at(1) == 0)
+		{
+			return kCellKbErrorInvalidParameter;
+		}
+		return kCellKbErrorNoDevice;
+	});
+}
+
+void add_mouse_exports(device::Module& mod, std::shared_ptr<MouseState> mouse)
+{
+	// cellMouseInit(max_connect)
+	mod.add("cellMouseInit", [mouse](const CallContext&, const CallArgs& a) -> std::uint64_t {
+		if (mouse->initialized)
+		{
+			return kCellMouseErrorAlreadyInitialized;
+		}
+		const std::uint32_t max_connect = a.u32_at(0);
+		if (max_connect == 0 || max_connect > kCellMaxMice)
+		{
+			return kCellMouseErrorInvalidParameter;
+		}
+		mouse->initialized = true;
+		mouse->max_connect = max_connect;
+		return kCellOk;
+	});
+
+	// cellMouseEnd()
+	mod.add("cellMouseEnd", [mouse](const CallContext&, const CallArgs&) -> std::uint64_t {
+		if (!mouse->initialized)
+		{
+			return kCellMouseErrorUninitialized;
+		}
+		mouse->initialized = false;
+		mouse->max_connect = 0;
+		return kCellOk;
+	});
+
+	// cellMouseGetInfo(info)
+	mod.add("cellMouseGetInfo", [mouse](const CallContext& ctx,
+	                                     const CallArgs& a) -> std::uint64_t {
+		if (!mouse->initialized)
+		{
+			return kCellMouseErrorUninitialized;
+		}
+		const std::uint32_t ea = static_cast<std::uint32_t>(a.address_at(0));
+		if (ea == 0)
+		{
+			return kCellMouseErrorInvalidParameter;
+		}
+		return with_memory(ctx, [&](memory::MemorySpace& mem) -> std::uint64_t {
+			if (!write_zeroed(mem, ea, kCellMouseInfoSize) ||
+			    !device::guest_write_be32(mem, ea + kCellMouseInfoMaxConnect, mouse->max_connect) ||
+			    !device::guest_write_be32(mem, ea + kCellMouseInfoNowConnect, 0) ||
+			    !device::guest_write_be32(mem, ea + kCellMouseInfoFlags, 0))
+			{
+				return kCellEfault;
+			}
+			return kCellOk;
+		});
+	});
+
+	// cellMouseGetData(port_no, data)
+	mod.add("cellMouseGetData", [mouse](const CallContext&, const CallArgs& a) -> std::uint64_t {
+		if (!mouse->initialized)
+		{
+			return kCellMouseErrorUninitialized;
+		}
+		if (a.u32_at(0) >= kCellMaxMice || a.address_at(1) == 0)
+		{
+			return kCellMouseErrorInvalidParameter;
+		}
+		return kCellMouseErrorNoDevice;
+	});
+}
+
+} // namespace
+
+void register_pad_exports(device::DeviceRegistry& registry, PadSystem& pad)
+{
+	// The keyboard/mouse state has to outlive this function: the handlers below
+	// capture it, and the registry owns the module that stores the handlers.
+	auto kb = std::make_shared<KeyboardState>();
+	auto mouse = std::make_shared<MouseState>();
+
+	auto make_module = [&](std::string name, bool with_sys_io) {
+		auto module = std::make_unique<device::Module>(std::move(name));
+		add_pad_exports(*module, pad);
+		if (with_sys_io)
+		{
+			add_kb_exports(*module, kb);
+			add_mouse_exports(*module, mouse);
+		}
+		return module;
+	};
+	// `cellPad` remains the internal/test-facing name; `sys_io` is the library
+	// a guest image actually imports and now carries all three input families.
+	registry.register_module(make_module("cellPad", false));
+	registry.register_module(make_module("sys_io", true));
 }
 
 } // namespace cellforge::pad

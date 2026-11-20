@@ -11,13 +11,16 @@ struct PpuRunResult
 {
 	bool halted = false;   // executed SC / trapped / fetched out of range
 	bool illegal = false;  // unknown instruction or unaligned/out-of-range fetch
+	bool blocked = false;  // a far jump parked the thread
 	bool step_limit = false;
+	bool fetch_fault = false;
 	u32 illegal_pc = 0;
+	u32 illegal_word = 0;
 	u64 steps = 0;
 
 	bool stopped() const
 	{
-		return halted || illegal || step_limit;
+		return halted || illegal || blocked || step_limit;
 	}
 };
 

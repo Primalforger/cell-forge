@@ -725,6 +725,11 @@ PpuRunResult ppu_run_jit(PpuState& state, u64 max_steps)
 	PpuRunResult result;
 	while (true)
 	{
+		if (state.blocked)
+		{
+			result.blocked = true;
+			break;
+		}
 		if (state.halted)
 		{
 			result.halted = true;

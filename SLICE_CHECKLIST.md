@@ -35,26 +35,411 @@ produce a deterministic 1280x720 reference frame: 10,296 covered pixels with a
 red/green/blue vertex-color gradient. An optional Vulkan backend enumerates
 physical devices, selects a graphics queue independently from CUDA, renders the
 same captured triangle offscreen, and compares its readback against the CPU
-reference. The output is still a logical RGBA8 reference buffer rather than
-guest-packed render-target memory, and host presentation is not implemented.
-CUDA/adaptive execution is also not implemented. This snapshot follows the
-repository state on 2026-11-05; some of the implementation is in the working
-tree and uncommitted.
+reference. The texture module decodes the cube sample's local `A8R8G8B8`
+linear texture state, uploads linear and Morton-swizzled data, and samples with
+wrap/clamp/border, bilinear/nearest filtering, and channel remap. RSX labels and
+semaphore completion now flow from the FIFO into a guest-visible label area, and
+flip completion releases the cube's wait label. RSX-15 adds a bounded command
+trace, draw statistics, host/guest flip timing, and CPU-reference PPM frame
+dumps through `--dump-frame`, `--rsx-stats`, and `--rsx-trace`. SYS-09 adds an
+opt-in flip-driven host loop that polls input, pumps host audio, presents the
+reference image in an SDL window, paces at a target frame rate, and stops
+cleanly. The output is still a logical RGBA8 reference buffer rather than
+guest-packed render-target memory. Reports and timestamps are deferred.
+CUDA/adaptive execution is also not implemented. Virtual HDD/optical mounts and
+title-scoped save data now live under `VirtualStorage`; callback-free
+`cellGame`/`cellSysutil` configuration exports are present, and `cellSaveData`
+Auto/Fixed/list/list-auto save/load plus fixed/list/bulk delete operations now
+run guest callbacks through a synchronous PPU callback runner. Import/export
+save-data variants remain unsupported. `cellSysutil` register/check callbacks now
+share a host-side system-command queue that dispatches 64-bit status, parameter,
+and userdata through the same runner; flips and host stops emit drawing-end
+events, and explicit system-menu/exit producers are available to the host. No
+local guest image imports networking,
+so SYS-08 preserves the unresolved-import boundary instead of exposing host
+sockets. This snapshot follows the repository state on 2026-11-20; some of the
+implementation is in the working tree and uncommitted.
 
 ## Active slice
 
-### RSX-12 - Implement render target, depth/stencil, viewport, scissor, blend, and clear state
-
-- [ ] Drive render-target format, depth/stencil, viewport, scissor, blend, and
-  clear state incrementally from observed guest traces.
-- [ ] Keep host presentation out of scope until the backend comparison remains
-  stable across the new pipeline state.
-
-**Acceptance:** the state listed above is derived from guest writes, covered by
-focused regression tests, and does not regress the CPU-reference/Vulkan
-comparison.
+VAL-06 - Expand the local homebrew regression sweep around the five RPCS3 GCM
+samples: boot each image, verify import resolution and frame/flip behavior, and
+assert reachable `cellSysutil` callback handling under the system loop. A
+real-title run remains a separate candidate once a suitable local image is
+available.
 
 ## Last completed slice
+
+### SYS-11 - Sysutil event producers from host surfaces
+
+- [x] Mapped the `SystemLoop`, CLI frame callback, GCM flip, and `PpuKernel`
+  reset/stop paths. Kept `SystemLoop` kernel-independent and emitted from the
+  kernel's frame lifecycle rather than adding a cross-subsystem callback.
+- [x] Added idempotent host producers: `sysutil_host_drawing_begin`,
+  `sysutil_host_drawing_end`, `sysutil_host_open_system_menu`,
+  `sysutil_host_close_system_menu`, and `sysutil_host_request_exit_game`. They
+  skip unobserved events, preserve RPCS3 ordering, and reset with run state.
+- [x] Emit `DRAWING_BEGIN` after a successfully published flip and `DRAWING_END`
+  when the host frame callback stops the run. The `--run-frames` cap no longer
+  masquerades as an explicit user `REQUEST_EXITGAME`.
+- [x] Extended function-descriptor resolution to accept a TOC matching the
+  caller's TOC. This lets real homebrew callbacks in `gs_gcm_handle_system_cmd`
+  run instead of faulting on their low loaded-image TOC.
+- [x] Added focused producer/menu/exit, unobserved-event, descriptor, and
+  flip-stop tests. The full 1,626-test suite passes; a two-frame headless run of
+  `gs_gcm_handle_system_cmd.elf` stops cleanly without sysutil callback errors.
+
+**Acceptance:** met for host-produced sysutil events. The 27-export
+`cellSysutil` surface is unchanged. `REQUEST_EXITGAME` is available as an
+explicit host producer but is not sent by the diagnostic frame cap; drawing
+events are emitted from real flips and consumed by guest polling.
+
+## Previous completed slice
+
+### SYS-10 - Callback-driven `cellSysutil` system commands
+
+- [x] Inventoried local guests and RPCS3: five samples import
+  `cellSysutilRegisterCallback`, three import `cellSysutilCheckCallback`, and
+  their handlers switch on `0x101`, `0x121`, `0x122`, `0x131`, and `0x132`.
+- [x] Added `PpuKernel::sysutil_send_system_cmd` with a four-slot snapshot queue
+  for registered callbacks, 64-bit status/parameter/userdata records,
+  `DRAWING_BEGIN` de-duplication, `DRAWING_END` pairing, and the RPCS3 error
+  results for invalid sequences.
+- [x] Wired `cellSysutilCheckCallback` to drain queued commands through
+  `run_guest_callback` with `r3 = status`, `r4 = param`, and `r5 = userdata`.
+  The runner now accepts 64-bit arguments and the read counter advances before
+  dispatch.
+- [x] Added host accessors for read count and pending depth; reset now clears the
+  queue, read counter, and drawing-pair state. No exports were added or removed.
+- [x] Added focused tests for slot snapshots, FIFO dispatch, 64-bit arguments,
+  unregister behavior, and drawing sequence validation. The full 1,622-test
+  suite passes.
+
+**Acceptance:** met for queue and dispatch infrastructure. The existing 27-export
+`cellSysutil` surface is unchanged, and local guests that poll
+`cellSysutilCheckCallback` now receive commands produced through
+`PpuKernel::sysutil_send_system_cmd`. No local guest image currently produces
+those commands in CellForge, so verification uses registry, guest-memory, and
+callback tests; dialog/system-menu producers are the next slice.
+
+## Earlier completed slices
+
+### SYS-03 - Save-data list, user, and delete callbacks
+
+- [x] Inventoried the existing save-data kernel API, guest callback runner,
+  virtual storage, export registry, tests, and RPCS3's `cellSaveData` structures
+  and error codes. Kept import/export as an explicit unsupported boundary.
+- [x] Added a shared selection flow for fixed and list dialogs: `CellSaveDataSetList`
+  and `CellSaveDataSetBuf` marshalling, prefix matching including `|` and `*`,
+  name sorting, `fixedList`/`newData` selection, focus positions, and guest
+  callback result propagation.
+- [x] Extended `PpuKernel` with user-aware auto/fixed save/load, list and
+  list-auto save/load, fixed/list delete, and bulk delete. User variants reject
+  IDs other than `0` and `1` with `CELL_SAVEDATA_ERROR_NO_USER`; delete flows run
+  a `CellSaveDataDoneGet`-shaped scratch record and done callback.
+- [x] Registered the list, user, list-auto, fixed-delete, list-delete, and bulk
+  delete exports in `imports.cpp`. Import/export exports still return
+  `CELL_SAVEDATA_ERROR_NOTSUPPORTED` as an intentional boundary.
+- [x] Added focused tests for list selection, user and list-auto variants,
+  delete done callbacks and snapshot persistence, bulk delete, validation errors,
+  and the remaining unsupported imports. The full 1,620-test suite passes.
+
+**Acceptance:** met for the modelled save-data surface. List/user/delete flows
+invoke guest callbacks, write through the title-scoped store, survive a storage
+snapshot, and report validation failures without corrupting existing saves. The
+ninth callback `userdata` slot used by some user variants is not modelled because
+`CallArgs` holds eight arguments; those flows pass zero `userdata`. No local guest
+image imports these exports, so verification uses registry, guest-memory, and
+snapshot tests rather than a title run.
+
+### SYS-01 - Audio port lifecycle, mixing, channel conversion, and guest-facing `cellAudio` dispatch
+
+- [x] Inventoried the existing `src/audio` port model, `HostAudioOutput` pump,
+  and RPCS3's `cellAudio` export surface. All 23 exports are modelled; the
+  notify family uses the kernel's existing LV2 event queues.
+- [x] Added `src/audio/audio_device.*` and registered all 23 exports, including
+  `CreateNotifyEventQueue`, `SetNotifyEventQueue`, `RemoveNotifyEventQueue`, and
+  their `Ex` forms. Guest structs are marshalled big-endian, volume arguments
+  come from FPR1, and init allocates one contiguous kernel block for the port
+  buffers and read-index array. Mixing publishes the guest read index after each
+  period.
+- [x] Added `src/audio/guest_audio.*`: a 256-sample period clock mixes started
+  ports into `HostAudioOutput`, falls back to silence, caps catch-up bursts, and
+  resets cleanly. `EmulatedDevices` owns the model and SYS-09 pumps the bridge.
+- [x] Extended `PpuKernel` with programmatic event-queue creation, key lookup,
+  and event posting; `sys_event_queue_create` now stores and rejects duplicate
+  non-zero IPC keys. Notify queues deliver `CELL_AUDIO_EVENT_MIX` after each
+  mix period and honour `BEFOREMIX`, `DECIMATE_2`, `DECIMATE_4`, and `NOMIX`.
+- [x] Added focused tests for registration, lifecycle, kernel allocation, guest
+  memory and error paths, FPR volume, AddData/Add2ch/Add6ch, tag/timestamp
+  clocks, read-index publication, notify create/set/remove and flags,
+  bridge cadence/catch-up/reset, and the FPR far-jump ABI. The full 1,585-test
+  suite passes.
+
+**Acceptance:** met. A guest port opens, starts, and is mixed by the system-loop
+pump into the host backend; the shared buffer and read index are guest-visible,
+closing is clean, and headless runs are unchanged. A guest can create an LV2
+notify queue, subscribe it, receive a mix event each period, and remove it. No
+local guest image imports `cellAudio`, so this is verified through registry,
+big-endian memory, kernel-event, and bridge tests rather than a title run.
+
+### SYS-09 - Add a single system event loop coordinating input, audio, RSX presentation, pacing, and guest shutdown
+
+- [x] Inventoried the host tick, CLI run path, RSX capture, SDL input/audio, and
+  shutdown paths. `PpuKernel::run` is monolithic and not resumable, the host
+  tick is its only existing seam, and guest display buffers are not backed by
+  host memory; the CPU-reference frame is the presentable image.
+- [x] Added `SystemLoop` (`src/emulator/system_loop.h/.cpp`): one flip-driven
+  tick pumps input, pumps audio, presents a frame, paces at a target FPS, enforces
+  a frame cap, and exposes a single idempotent shutdown. Tests inject fake clocks
+  and sleepers, so pacing and stop behavior are deterministic.
+- [x] Added `kernel::GcmFrame` and a `PpuKernel` frame callback invoked by both
+  flip commands after GCM command consumption. The frame carries the display
+  buffer fields and an optional CPU-reference RGBA8 image; returning false stops
+  the run cleanly at the next scheduler boundary. `BootResult::stopped` reports
+  that outcome.
+- [x] Wired an opt-in CLI loop with `--run-frames`, `--window`, and `--audio`.
+  An SDL3 presenter (`SdlFramePresenter`) displays the reference image, audio is
+  pumped from the same per-frame tick, and the legacy host tick remains only for
+  non-loop headless modes.
+- [x] Added seven `SystemLoop` tests plus a kernel flip-publication test. The
+  basic-triangle guest presents and stops cleanly under `--run-frames`; the full
+  1,560-test suite passes.
+
+**Acceptance:** met for the opt-in host loop. A running guest is driven by one
+system loop rather than separate pumps; input, audio, and presentation run on
+that tick, host pacing follows the target frame rate, and both the frame cap and
+window close stop the guest cleanly. Headless default runs remain unchanged.
+The presented image is still the CPU-reference first visible draw, not a
+guest-packed render target. Guest-facing `cellAudio` dispatch was completed by
+SYS-01.
+
+### SYS-08 - Add basic networking abstractions only as demanded by a target
+
+- [x] Inventoried every local guest image (`bin/test/*.elf`, `spurs_test.self`,
+  the loader fixtures, and `blk.bin`) and RPCS3's networking surface. No image
+  imports `sys_net`, `cellNetCtl`, `cellHttp`, `cellSsl`, `cellSysutilAvc`, or
+  `sceNet`; RPCS3 exposes 65 `sys_net` exports and 27 `cellNetCtl` exports
+  (including the nine `cellGameUpdate` entries).
+- [x] Implemented no networking exports because no reachable target exercises
+  them; host sockets remain unexposed.
+- [x] Added a focused loader/kernel test that boots synthetic `sys_net` and
+  `cellNetCtl` imports, reports each module/FNID as unresolved, and terminates
+  without a step-limit hang.
+
+**Acceptance:** met by the unsupported boundary. A networking import reaches the
+far-jump guard, reports `module:fnid` through `BootResult::unresolved_import`,
+and ends the run without wedging the kernel. The surface can be revisited when a
+target actually imports it.
+
+### SYS-07 - Implement save-data/configuration services over virtual storage and test persistence between boots
+
+- [x] Inventoried RPCS3's save-data/configuration exports and the target samples
+  that use them, including title-scoped directory layout and metadata.
+- [x] Defined the save-data root as
+  `/dev_hdd0/home/00000001/savedata/<TITLE_ID>` and seeded it from title
+  configuration, isolated by title and routed through the mount table.
+- [x] Added synchronous kernel save/load/delete/list APIs that write through
+  `seed_storage_file`, so a later boot restores the data from `StorageSeed`.
+- [x] Added callback-free `cellGameBootCheck`, `cellGameGetParamInt/String`,
+  `cellGameContentPermit`, `cellSysutilGetSystemParamInt/String`, and
+  `cellSaveDataGetListItem`/`cellSaveDataUserGetListItem`; callback-driven
+  save/load/delete were completed later by SYS-03.
+- [x] Added focused tests for round trips, snapshot persistence, title isolation,
+  invalid names, missing data, deletion consistency, and configuration outputs.
+
+**Acceptance:** save data written by one boot is readable by a later boot through
+the virtual storage snapshot, title paths isolate saves, and failure paths leave
+the guest-visible state consistent. Callback-driven save/load/delete was added by
+SYS-03.
+
+### SYS-06 - Add virtual HDD, optical media, title paths, and guest filesystem mount rules without arbitrary host path writes
+
+- [x] Inventoried the synthetic VFS in `src/kernel`, the ISO reader in
+  `src/loader`, `boot_image`'s ISO path, and RPCS3's mount/title-path rules.
+- [x] Added `VirtualStorage` in `src/kernel/vfs.h/.cpp`: guest-root to
+  source-root mounts, longest-prefix resolution, alias mapping, read-only
+  composition, canonicalization, `..` traversal rejection, and explicit
+  rejection of host-style paths.
+- [x] Added `StorageSeed` metadata/lazy reads, kernel seed and snapshot APIs, and
+  `configure_title_storage`; `/dev_hdd0` is writable, `/dev_bdvd` is read-only,
+  and `/app_home` maps to `/dev_hdd0/game/<TITLE_ID>/USRDIR`.
+- [x] Added recursive `IsoImage::list_entries` and minimal `PARAM.SFO`
+  `TITLE_ID` parsing. `boot_image` seeds ISO entries under `/dev_bdvd/PS3_GAME`
+  and lazily materializes reads through the open ISO, with the same
+  `PS3_GAME/USRDIR` contents mapped into the title's virtual HDD directory.
+- [x] Added focused tests for mount validation and aliases, read-only behavior,
+  traversal and host-path rejection, lazy seeded reads, snapshot persistence,
+  title `/app_home` mapping, and ISO directory listing. Fixed writes to preserve
+  bytes beyond the written range instead of truncating the file.
+
+**Acceptance:** met with synthetic storage/title tests. `/app_home` resolves
+through the virtual mount to the title's virtual HDD directory, ISO entries map
+onto `/dev_bdvd` and the title HDD, host paths and traversal are rejected, and
+the existing synthetic VFS tests still pass. Nineteen focused storage/ISO tests
+and the full 1,545-test suite pass. No sample assets are present to rerun the
+cube's `/app_home` asset path, so that sample still renders black.
+
+### SYS-05 - Poll controllers from the emulator run loop at a bounded host tick; complete button, stick, trigger, mapping, and vibration behavior
+
+- [x] Inventoried `src/pad`, `src/input`, and the boot path. There is no host
+  event loop yet: `boot_elf` runs `PpuKernel::run` to completion, so the poll
+  point had to be the scheduler boundary.
+- [x] Added `PpuKernel::set_host_tick`, called between scheduler slices and gated
+  to one call per `kHostTickStepInterval` guest instructions. `EmulatedDevices`
+  carries the callback into `boot_elf`, and an empty callback leaves headless
+  runs unchanged.
+- [x] The CLI now owns an `InputSystem` for the run and installs
+  `InputSystem::poll()` as the host tick, so attach/detach, button and axis
+  state, and actuator sync all flow through the existing `PadBridge`.
+- [x] Added a deterministic `FakeController` integration test plus a host-tick
+  step-gate test; the existing bridge tests cover mapping, triggers, sticks,
+  motion, and one-shot rumble.
+
+**Acceptance:** met with a synthetic controller. During a booted homebrew run the
+host tick polled the controller, the bridge attached port 0, and a guest-visible
+`read_data` returned the Cross bit from the A button through the default mapping.
+With no controller the callback can be left empty; the only new polling cost is
+bounded to one call per 65,536 retired instructions (an infinite 65,546-step run
+saw exactly two calls). Two new tests pass and the full 1,533-test suite passes.
+A physical SDL gamepad was not available to exercise; the SDL source and rumble
+path remain covered by the existing `Fixture`/`SdlController` tests.
+
+### SYS-04 - Add host audio output with buffering, timing, resampling, and clean shutdown
+
+- [x] Inventoried the existing `CellAudio` port model, its mix path, and the
+  emulator lifecycle hooks a host backend must attach to.
+- [x] Added `src/audio/output.h/.cpp` with a bounded interleaved-stereo ring, a
+  phase-carrying linear resampler, pacing against the device queue, and
+  deterministic buffer/lifecycle statistics; `AudioDeviceSink` keeps the device
+  replaceable and testable.
+- [x] Wired start, pause, underrun/overrun accounting, and clean shutdown through
+  `HostAudioOutput` and the `--audio-probe` CLI path. Guest-facing `cellAudio`
+  dispatch remains under SYS-01; the system loop was later completed by SYS-09.
+- [x] Added `src/audio/sdl_audio.h/.cpp`, isolating SDL3's
+  `SDL_OpenAudioDeviceStream`/`SDL_PutAudioStreamData` lifecycle to one file.
+- [x] Added focused `AudioStreamBuffer`/`HostAudioOutput` tests for buffer bounds,
+  rate-equal copy, 2:1 and 1:2 resampling, phase carry, underrun fill, overflow,
+  pacing, write failure, the real `CellAudio::mix_stereo` source, and idempotent
+  shutdown; the existing mix arithmetic tests are unchanged.
+
+**Acceptance:** met for the host backend. `cellforge --audio-probe <out.json>`
+opened the default WASAPI device at 48 kHz, pushed 128 stereo blocks (32,768
+frames), drained them with zero dropped/underrun frames and zero write errors,
+and shut the device down (`state=closed`, `sink_queued_frames=0`). Fifteen focused
+tests pass and the full 1,531-test suite passes.
+
+### RSX-16 - Expand shader and graphics coverage from the triangle to cube, hello-world, and progressively more complex RSX samples
+
+- [x] Inventory the next sample's shader and graphics state.
+- [x] Implement the observed subset with focused regression tests.
+- [x] Capture and inspect hello-world and progressively more complex RSX
+  samples.
+
+**Acceptance:** the cube draw now captures the required state
+without regressing existing RSX samples: the first draw builds a 288-vertex
+CPU-reference frame with 192,709 covered pixels, samples its texture unit, and
+applies the inline constant. The guest texture memory is zero at the captured
+first draw (the sample references `/app_home` assets that were not supplied), so
+the cube renders black; the sampling path is covered by synthetic tests.
+Hello-world now emits its debug-font draw batch (one 48-vertex quad draw per
+frame) after the PPU `SRAWI`/`SRADI` shift-field fix, and the CPU reference
+frame shows the rendered glyphs: quad-list rasterization plus per-pixel
+fragment shading interpolate `TEX0` perspective-correctly, and correcting the
+B8 upload to RPCS3's ARGB-order format swizzle (`{ONE, RED, RED, RED}`) lets the
+guest remap (`control1=0x201`) drive alpha from font coverage through
+`COL0.a * TEX0.a` and the enabled source-alpha blend. The tetris sample now
+reaches its game loop as well: its capture reports `status=complete`, the first
+draw is a 4-vertex line loop, the next epoch is a supported quad list, and the
+CPU-reference frame covers 1,064 pixels over the sample's 170,170,170 clear
+color (45,748 draws and 1,748 frames before the 67,108,864-step limit). Getting
+there required two fixes: the pad exports now live under both `cellPad` and
+`sys_io` (tetris imports three of them from `sys_io`), and `MULHW`/`MULHWU` now
+multiply only the low 32 bits instead of doing 64-bit high multiplies, which had
+corrupted the sample's `rand() % 7` tetromino selection. The remaining
+`gs_gcm_handle_system_cmd.elf` sample now runs too: adding `cellGcmBindZcull`,
+`cellGcmUnbindZcull`, and `cellGcmMapMainMemory` (with the `GcmZcullInfo`
+packing and main-memory-to-IO mappings) removes its last unresolved import, and
+it reaches its loop with 13,506 draws, 6,753 flips, a 3-vertex triangle first
+draw, and a 12,720-pixel CPU-reference frame over its 51,51,51 clear. Four new
+`KernelGcm` tests cover zcull binding and main-memory mapping, and the full
+1,516-test suite passes.
+
+### RSX-15 - Add screenshot/frame dump, frame timing, draw statistics, and command trace output for graphics debugging
+
+- [x] Inventoried the existing capture, CLI, pipeline, kernel-counter, and
+  timing infrastructure; no frame timing, draw statistics, command trace, or
+  explicit frame-dump CLI existed.
+- [x] Added `src/rsx/diagnostics.h/.cpp` with a bounded 4,096-entry command
+  trace, draw statistics, frame timing, and deterministic JSON serializers.
+- [x] Recorded every `DrawPipeline::submit` register write in the trace and
+  aggregated resolved draws, primitives, commands, ranges, vertices, index
+  values, and valid vertex bytes in the kernel.
+- [x] Recorded host and guest timestamps on both flip HLE paths and exposed
+  `--dump-frame`, `--rsx-stats`, and `--rsx-trace` alongside the existing
+  `--capture-rsx` output.
+- [x] Added focused `RsxDiagnostics`, `DrawPipelineTest.CommandTrace*`, and
+  `KernelGcm` regression tests.
+
+**Acceptance:** met. The cube capture reports 4,776 draws, 4,776 flips, and a
+bounded 4,096-entry trace from 1,002,975 commands; the basic-triangle sample
+writes a 1280x720 P6 PPM frame plus its stats and trace. Five new focused tests
+and the full 1,501-test suite pass. The cube still ends at the 67,108,864-step
+limit, and its frame builder remains limited to three position vertices.
+
+### RSX-14 - Complete RSX synchronization, labels, reports, flip lifecycle, and guest-visible completion behavior
+
+- [x] Inventoried the cube sample's synchronization and completion flow:
+  `cellGcmSetWaitFlip` emits `NV406E_SEMAPHORE_OFFSET 0x10` plus
+  `NV406E_SEMAPHORE_ACQUIRE 0`, `cellGcmUtilFinish` uses label `0xff`, and flip
+  completion releases the wait label.
+- [x] Added `CommandProcessor` sync events for NV406E semaphore offset, acquire,
+  and release, and NV4097 backend-write and texture-read semaphore releases,
+  including the RPCS3 backend-release byte swap.
+- [x] Added the guest-visible 16 KiB RSX label area, big-endian label read/write,
+  `cellGcmGetLabelAddress` (`label_addr + index * 0x10`), flip completion writing
+  zero to label `1`, and retry of unsatisfied acquires.
+- [x] Added focused `RsxSync` and `KernelGcm` regression tests.
+
+**Acceptance:** met for the observed subset. The cube capture completes with
+4,776 draws and no missing imports; the first draw remains a 288-vertex triangle
+array. Nine focused tests and the full 1,496-test suite pass. Reports and
+timestamps are deferred; the current frame builder is still limited to three
+position vertices, so the cube capture reports no visible draw candidate. The
+cube run ends at the 67,108,864-step limit.
+
+### RSX-13 - Implement texture formats, sampling, swizzle, and upload paths
+
+- [x] Inventoried the cube sample's texture state: one local `A8R8G8B8` linear,
+  normalized 2D `256x256` texture at `0xb50000`, pitch `1024`, depth `1`,
+  clamp wrapping, linear min/mag filters, and identity remap `0xaae4`.
+- [x] Added `texture.h/.cpp` with base-format flag decoding, sampler decoding,
+  20-bit pitch handling, linear and Morton-swizzled upload, nearest/bilinear
+  sampling, wrap/clamp/border modes, and channel remap.
+- [x] Added focused `RsxTexture` regression tests and capture JSON fields for
+  base format, linear/unnormalized/swizzled flags, and location name.
+
+**Acceptance:** met. The cube capture reports `format_base_code=0x85`,
+`format_name=A8R8G8B8`, `linear=true`, `unnormalized=false`,
+`location_name=local`, `pitch=1024`, and `depth=1`. Nine focused texture tests
+and the full 1,487-test suite pass; the CPU-reference/Vulkan comparison is
+unchanged.
+
+### RSX-12 - Implement render target, depth/stencil, viewport, scissor, blend, and clear state
+
+- [x] Added `PipelineState` to decode surface, viewport, scissor, blend,
+  depth, stencil, and clear registers from observed guest writes.
+- [x] Applied viewport mapping, clear rect/color masks, depth/stencil tests and
+  writes, blending, and color masks in the CPU reference rasterizer.
+- [x] Mapped captured pipeline state into `ShaderCapture::build_first_cpu_frame`
+  and preserved raw capture JSON compatibility.
+- [x] Added focused render-state and rasterizer regression coverage.
+- [x] Kept host presentation out of scope; the CPU/Vulkan comparison remains
+  stable.
+
+**Acceptance:** met. The sample capture still reports 10,296 covered pixels; the
+regenerated PPM now applies the guest's 64,64,64 clear color to the background,
+which is the only pixel change. The full 1,478-test suite passes.
 
 ### RSX-11 - Add Vulkan backend/device selection independent from CUDA
 
@@ -71,7 +456,8 @@ comparison.
   top-left origin without requiring a negative viewport height.
 - [x] `RsxVulkanBackend` tests compare the fixture and captured triangle against
   `rasterize_triangle_list` with a maximum per-channel delta of 2 and at most
-  0.01% differing pixels. Host presentation remains out of scope.
+  0.01% differing pixels. Host presentation was out of scope for RSX-12; SYS-09
+  later added opt-in presentation of the CPU-reference frame.
 
 **Acceptance:** met. The captured triangle renders through Vulkan when enabled,
 matches the CPU reference within the documented tolerance, and a
@@ -235,37 +621,51 @@ matches the CPU reference within the documented tolerance, and a
   `gs_gcm_basic_triangle.elf`.
 - [x] RSX-11 — Add Vulkan backend/device selection independent from CUDA and
   validate CPU-reference output against it.
-- [ ] RSX-12 — Implement render target, depth/stencil, viewport, scissor,
-  blend, and clear state incrementally from guest traces. **ACTIVE.**
-- [ ] RSX-13 — Implement texture formats, sampling, swizzle, and upload paths
+- [x] RSX-12 — Implement render target, depth/stencil, viewport, scissor,
+  blend, and clear state incrementally from guest traces.
+- [x] RSX-13 — Implement texture formats, sampling, swizzle, and upload paths
   required by the next sample.
-- [ ] RSX-14 — Complete RSX synchronization, labels, reports, flip lifecycle,
+- [x] RSX-14 — Complete RSX synchronization, labels, reports, flip lifecycle,
   and guest-visible completion behavior.
-- [ ] RSX-15 — Add screenshot/frame dump, frame timing, draw statistics, and
+- [x] RSX-15 — Add screenshot/frame dump, frame timing, draw statistics, and
   command trace output for graphics debugging.
-- [ ] RSX-16 — Expand shader and graphics coverage from the triangle to cube,
+- [x] RSX-16 — Expand shader and graphics coverage from the triangle to cube,
   hello-world, and progressively more complex RSX samples.
 
 ### 7. Audio, input, filesystem, and storage
 
-- [~] SYS-01 — Audio port lifecycle, mixing, and channel conversion are
-  modeled, but there is no host output backend.
-- [~] SYS-02 — Input API, controller state, SDL source, and guest dispatch exist;
-  polling is not yet tied to a running frame/event loop.
-- [~] SYS-03 — In-memory filesystem and basic `cellFs` exports exist; there is
-  no persistent virtual HDD/optical-media/save-data layer.
-- [ ] SYS-04 — Add host audio output with buffering, timing, resampling, and
-  clean shutdown.
-- [ ] SYS-05 — Poll controllers from the emulator event loop; complete button,
-  stick, trigger, mapping, and vibration behavior.
-- [ ] SYS-06 — Add virtual HDD, optical media, title paths, and guest filesystem
+- [x] SYS-01 — Audio port lifecycle, mixing, channel conversion, and guest-facing
+  `cellAudio` dispatch. All 23 exports, kernel-backed shared buffer, read-index
+  publication, period-clocked host pump, and notify-event queues are complete.
+- [x] SYS-02 — Input API, controller state, SDL source, and guest dispatch exist;
+  the host tick now polls controllers at kernel scheduler boundaries.
+- [x] SYS-03 — In-memory filesystem and basic `cellFs` exports exist; SYS-06
+  added the virtual HDD/optical mount layer, and SYS-07 added title-scoped
+  save-data services. A synchronous guest PPU callback runner now backs
+  Auto/Fixed, list, list-auto, and user save/load plus fixed/list/bulk delete.
+  Import/export variants remain unsupported.
+- [x] SYS-04 — Add host audio output with buffering, timing, resampling, and
+  clean shutdown. Host backend and `--audio-probe` are complete; guest-facing
+  `cellAudio` dispatch remains part of SYS-01.
+- [x] SYS-05 — Poll controllers from the emulator run loop at a bounded host
+  tick; complete button, stick, trigger, mapping, and vibration behavior.
+- [x] SYS-06 — Add virtual HDD, optical media, title paths, and guest filesystem
   mount rules without arbitrary host path writes.
-- [ ] SYS-07 — Implement save-data/configuration services over virtual storage
-  and test persistence between boots.
-- [ ] SYS-08 — Add basic networking abstractions only as demanded by a target;
-  preserve correct unsupported behavior otherwise.
-- [ ] SYS-09 — Add a single system event loop coordinating input, audio, RSX
-  presentation, pacing, and guest shutdown.
+- [x] SYS-07 — Implement save-data/configuration services over virtual storage
+  and test persistence between boots. Callback-free configuration and list-item
+  queries are complete; callback-driven save/load/delete are backed by SYS-03.
+- [x] SYS-08 — Add basic networking abstractions only as demanded by a target;
+  preserve correct unsupported behavior otherwise. No local target imports
+  networking, so the unresolved-import boundary is covered by a focused test.
+- [x] SYS-09 - Add a single system event loop coordinating input, audio, RSX
+  presentation, pacing, and guest shutdown. The opt-in `--run-frames` loop is
+  complete and pumps the SYS-01 audio bridge.
+- [x] SYS-10 — Add callback-driven `cellSysutil` system commands. Four-slot
+  registration now snapshots queued 64-bit status/parameter/userdata events, and
+  `cellSysutilCheckCallback` dispatches them through the guest PPU runner.
+- [x] SYS-11 — Add sysutil event producers from the host frame lifecycle and
+  explicit menu/exit host API. Real homebrew callback descriptors with a caller
+  TOC now resolve through the guest PPU runner.
 
 ### 8. Debugging, tracing, replay, and diagnostics
 
@@ -411,4 +811,25 @@ The checklist above carries the full roadmap into actionable slices:
 | 2026-10-31 | RSX-09 CPU rasterizer | Added bounded triangle-list rasterization with -w..w x/y clipping, RSX 0..w depth clipping, top-left pixel coverage, perspective-correct RGBA interpolation, optional scissor, and logical RGBA8 output. Sample first-draw state is recorded as a 3-vertex triangle array targeting 1280x720 A8R8G8B8; output remains an internal RGBA8 reference buffer. | Release build; basic-triangle runtime capture parsed; five focused rasterizer cases passed |
 | 2026-11-02 | RSX-10 first deterministic guest frame | Fixed array offset/format register indexing (`(register - base) / 4`), captured interleaved `unorm8` attribute 3 at `0xc0a8c40c`, added `SET_VERTEX_DATA*` register-attribute decoding, mapped vertex output 1 to fragment `COL0`, and produced a 1280x720 PPM with 10,296 covered pixels (red/green/blue gradient). GCM trace confirmed 42,179 flips and no later vertex/shader state changes. | Debug and Release builds; 155 focused RSX/vertex tests plus the full 1,468-test suite pass; capture reports `status=complete` and `cpu_reference_frame` |
 | 2026-11-05 | RSX-11 Vulkan backend | Added optional Vulkan headers/loader dependencies and `CELLFORGE_ENABLE_VULKAN`; enumerates physical devices, prefers a discrete GPU (or `CELLFORGE_VULKAN_DEVICE`), renders the captured triangle offscreen, and compares against the CPU reference with max channel delta 2 and at most 0.01% differing pixels. | Debug and Release builds; 3 focused Vulkan tests; full 1,471-test suite passed; `CELLFORGE_ENABLE_VULKAN=OFF` build compiled and Vulkan tests skipped |
+| 2026-11-05 | RSX-12 render-target and pipeline state | Added `PipelineState` decoding for surface, viewport, scissor, blend, depth, stencil, and clear registers; applied viewport, clear rect/color masks, depth/stencil, blending, and color masks in the CPU rasterizer; mapped captured state into `ShaderCapture`. The regenerated PPM now applies the guest's 64,64,64 clear color to the background. | Debug build; 12 focused RSX tests; full 1,478-test suite passed; capture still reports 10,296 covered pixels |
+| 2026-11-09 | RSX-13 texture formats, sampling, swizzle, and upload | Added `TextureUnitState`/`TextureState` decoding, 20-bit pitch handling, and `texture.h/.cpp` with `A8R8G8B8` format/sampler decode, linear and Morton-swizzled upload, nearest/bilinear sampling, wrap/clamp/border modes, and channel remap. The cube capture reports local linear normalized `A8R8G8B8`, `256x256`, pitch `1024`, depth `1`, clamp wrapping, linear filters, and identity remap `0xaae4`. | Debug build; 9 focused texture tests plus 12 render-state/rasterizer tests passed; full 1,487-test suite passed; CPU/Vulkan comparison unchanged |
+| 2026-11-10 | RSX-14 synchronization, labels, and flip lifecycle | Added `CommandProcessor` sync events for NV406E semaphore offset/acquire/release and NV4097 backend-write/texture-read releases, including the RPCS3 backend-release byte swap. The kernel now owns a guest-visible 16 KiB label area, maps `cellGcmGetLabelAddress` as `label_addr + index * 0x10`, writes labels big-endian, clears label `1` on flip completion, and retries unsatisfied acquires. | Debug build; 9 focused `RsxSync`/`KernelGcm` tests and the full 1,496-test suite passed; cube capture reports `status=complete`, 4,776 draws, and no missing imports. Reports/timestamps and the cube's visible frame remain deferred. |
+| 2026-11-10 | RSX-15 graphics diagnostics | Added `src/rsx/diagnostics.h/.cpp` with a bounded 4,096-entry command trace, draw statistics, host/guest flip timing, and deterministic JSON serializers. `DrawPipeline` records every submitted register write; the kernel aggregates resolved draws and records both flip HLE paths. New CLI outputs: `--dump-frame <out.ppm>`, `--rsx-stats <out.json>`, and `--rsx-trace <out.json>`. | Debug build; 4 `RsxDiagnostics` tests plus the command-trace pipeline test and extended `KernelGcm` test passed; full 1,501-test suite passed. Cube: 4,776 draws/flips, 1,002,975 commands with the newest 4,096 traced. Basic triangle: 1280x720 P6 PPM plus stats/trace. Cube still ends at the 67,108,864-step limit. |
+| 2026-11-12 | RSX-16 cube shader and frame coverage | Added `TEX`/`FENCB` fragment execution with inline-constant decoding, bound texture units in `FragmentShaderInputs`, and the RPCS3 fragment-attribute-to-vertex-output table. `build_first_cpu_frame` now uploads used texture units and executes every captured vertex instead of only three. The cube capture reports `cpu_reference_frame` with 288 clip positions, 96 input triangles, and 192,709 covered pixels; the cube renders black because the guest texture memory is zero at the captured first draw (missing `/app_home` assets). | Debug build; 3 new `RsxShaderInterpreter` tests and the full 1,504-test suite passed; cube capture regenerated with `status=complete`. |
+| 2026-11-13 | RSX-16 hello-world debug font | Traced the zero-draw hello-world run to the PPU decoder: X-form `SRAWI`/`SRADI` never extracted their `SH` field, so `cellDbgFontInitDraw` wrote `0x10000` instead of `0x400` as the letter budget, `cellDbgFontPrint` rejected every glyph, and `cellDbgFontDrawGcm` emitted nothing. Both forms now decode `SH` (including `SRADI`'s bit 30), with focused shift tests. Hello-world now emits a 48-vertex quad draw per frame (`0x1808`/`0x1814` with the dbgfont programs at `0xb80`/`0x8e4`). | Debug build; extended `PpuArithmetic.Shifts` plus the full 1,504-test suite passed; hello-world stats report 10,392 quad draws and the trace shows the BEGIN/DRAW/END packets. |
+| 2026-11-14 | RSX-16 hello-world glyph frame | Added quad-list rasterization and per-pixel fragment shading: `CpuFragmentAttributes` are interpolated perspective-correctly and `CpuRasterConfig::fragment_shader` runs the guest program per pixel with window position. Fixed the B8 upload to use RPCS3's ARGB-order format swizzle so luminance feeds RGB and alpha starts at 1; the guest remap (`control1=0x201`) then produces `(0,0,0,coverage)`, `COL0.a * TEX0.a` modulates glyph alpha, and source-alpha blending reveals the debug-font text. The frame now shows 3,199 lit glyph pixels over the clear color instead of a solid 17,280-pixel block. | Debug build; new `RsxCpuRasterizer.PerPixelFragmentShaderInterpolatesAttributesAndSuppliesWindowPosition` and `RsxTexture.B8LuminanceFeedsGuestRemapAlpha` tests pass with the 24-test RSX filter; hello-world and cube captures regenerated; full 1,511-test suite passed. |
+| 2026-11-15 | RSX-16 tetris sample | Registered the 19 pad exports under both `cellPad` and the `sys_io` alias that `gs_gcm_tetris.elf` imports from, then traced its remaining illegal read to `MULHW`/`MULHWU`: both did a 64-bit high multiply over the full registers instead of the low-32-bit product, so the sample's `rand() % 7` tetromino index became a heap-sized value. Tetris now reaches its game loop and captures `status=complete`: a 4-vertex line-loop first draw, then a supported 4-vertex quad list whose CPU-reference frame covers 1,064 pixels over the 170,170,170 clear; 45,748 draws and 1,748 frames before the step limit. `gs_gcm_handle_system_cmd.elf` still stops on unresolved `cellGcmSys:0x9dc04436` (`cellGcmBindZcull`). | Debug build; new `PpuArithmetic.Multiply` cases pin the 32-bit high-multiply semantics and the pad `sys_io` alias tests pass with the 26-test pad filter; full 1,512-test suite passed. |
+| 2026-11-16 | RSX-16 handle_system_cmd sample | Added the three missing `cellGcmSys` exports: `cellGcmBindZcull`/`cellGcmUnbindZcull` bound-check the eight hardware zcull slots and store a `GcmZcullInfo` with RPCS3's `pack()` layout, while `cellGcmMapMainMemory` assigns 1 MiB-aligned main-memory ranges to IO offsets past the reserved IO region and extends `cellGcmAddressToOffset` to translate them. The sample now resolves all 50 imports and runs to the step limit instead of faulting on `cellGcmBindZcull`: 13,506 draws, 6,753 flips, and a complete capture whose first draw is a 3-vertex triangle with a 12,720-pixel CPU-reference frame. | Debug build; 4 new `KernelGcm` tests and the full 1,516-test suite passed; the handle-system-cmd capture was regenerated and the earlier samples were rerun for regressions. |
+| 2026-11-17 | SYS-04 host audio output | Added `src/audio/output.h/.cpp` with a bounded stereo ring, phase-carrying linear resampler, queue pacing, underrun/overrun accounting, and deterministic stats; `HostAudioOutput` owns open/start/pause/drain/shutdown, and `src/audio/sdl_audio.h/.cpp` isolates the SDL3 device. Added `--audio-probe` plus 15 focused tests. | Debug build; 15 audio tests and the full 1,531-test suite passed; the WASAPI probe pushed 32,768 frames in 128 blocks with zero drops, underruns, or write errors, and closed the device. |
+| 2026-11-17 | SYS-05 controller polling | Added a bounded host tick to `PpuKernel` (one callback per 65,536 retired instructions), carried it through `EmulatedDevices` into `boot_elf`, and installed `InputSystem::poll()` in the CLI so SDL connect/button/axis/rumble state flows through `PadBridge`. Added a scheduler step-gate test and a synthetic-controller boot test that reads Cross from a booted homebrew ELF. | Debug build; both new tests plus the homebrew boot test passed; full 1,533-test suite passed; the basic-triangle capture still completes with input initialized (42,179 draws and 67,108,864 steps, exit 0). No physical gamepad was available. |
+| 2026-11-17 | SYS-06 virtual storage and title paths | Added `VirtualStorage` guest-root mounts with alias and read-only composition, host/traversal rejection, `StorageSeed` lazy metadata and snapshots, `configure_title_storage`, recursive `IsoImage::list_entries`, and `PARAM.SFO` `TITLE_ID` parsing. `boot_image` seeds ISO contents under `/dev_bdvd/PS3_GAME` and maps `PS3_GAME/USRDIR` into `/dev_hdd0/game/<TITLE_ID>/USRDIR` behind `/app_home`. Fixed writes to preserve bytes beyond the written range. | Debug build; 19 focused storage/ISO tests and the full 1,545-test suite passed; `cellforge` rebuilt. No sample assets were available, so the cube `/app_home` path still renders black. |
+| 2026-11-17 | SYS-07 save data and configuration | Added a title-scoped save store at `/dev_hdd0/home/00000001/savedata/<TITLE_ID>` with synchronous read/write/delete/list APIs that persist through `seed_storage_file`. Added callback-free `cellGameBootCheck`, `cellGameGetParamInt/String`, `cellGameContentPermit`, `cellSysutilGetSystemParamInt/String`, and `cellSaveDataGetListItem`/`cellSaveDataUserGetListItem`; callback-driven `cellSaveData` exports are registered but return `CELL_SAVEDATA_ERROR_NOTSUPPORTED`. | Debug build; 6 new save/config tests plus export-count updates passed; full 1,551-test suite passed. Callback-driven save/load/delete remains unsupported until a guest callback path exists. |
+| 2026-11-17 | SYS-08 networking boundary | Inventoried every local guest image and RPCS3's networking surface: no image imports `sys_net`, `cellNetCtl`, `cellHttp`, `cellSsl`, `cellSysutilAvc`, or `sceNet`; RPCS3 exposes 65 `sys_net` and 27 `cellNetCtl` exports. Added no speculative exports or host sockets. Added a synthetic boot test that resolves the unsupported boundary for `sys_net` and `cellNetCtl`: the run reports the module/FNID as unresolved and stops without a step-limit hang. | Debug build; new boundary test plus the full 1,552-test suite passed. Networking remains unsupported until a reachable target imports it. |
+| 2026-11-17 | SYS-09 system event loop | Added `SystemLoop` with flip-driven input, audio, presentation, pacing, frame cap, and idempotent shutdown; added a `kernel::GcmFrame` callback from both flip commands, clean `BootResult::stopped`, an SDL3 frame presenter, and opt-in `--run-frames`/`--window`/`--audio` CLI modes. The basic-triangle guest presents frames and stops cleanly, while headless default runs are unchanged. | Debug build; 7 new `SystemLoop` tests plus flip-publication coverage; full 1,560-test suite passed; CLI `--run-frames 2/3`, `--window`, and `--audio` exercised. The presented image remains the CPU-reference first visible draw. |
+| 2026-11-17 | SYS-01 guest cellAudio dispatch | Added the 17 synchronous `cellAudio` exports with big-endian guest marshalling, FPR volume arguments, kernel-backed shared buffer allocation, and read-index publication; added a 256-sample period-clocked `GuestAudioBridge` that mixes started ports into `HostAudioOutput`, submits silence, caps catch-up bursts, and resets cleanly. `EmulatedDevices` owns the model and SYS-09 pumps the bridge on the frame tick. | Debug build; 21 new audio/ABI tests and the full 1,581-test suite passed; `cellforge` relinked. No local guest image imports `cellAudio`, so verification uses registry, guest-memory, and bridge tests rather than a title run. |
+| 2026-11-17 | SYS-01 cellAudio notify queues | Registered the six notify-event-queue exports. `PpuKernel` gained programmatic event-queue creation, key lookup, and posting, and `sys_event_queue_create` now stores and rejects duplicate non-zero IPC keys. The audio model tracks subscribed keys and periods, posts `CELL_AUDIO_EVENT_MIX` after each mix, and honours `BEFOREMIX`, `DECIMATE_2`, `DECIMATE_4`, and `NOMIX`; `cellAudioSendAck` records the acknowledged source. | Debug build; 4 new notify/key tests and the full 1,585-test suite passed; `cellforge` relinked. |
+| 2026-11-17 | SYS-03 callback save/load | Added `PpuKernel::run_guest_callback`, a synchronous guest PPU runner with a private stack, sentinel return, and kernel syscall dispatch, then wired `cellSaveDataAutoSave/AutoLoad/FixedSave/FixedLoad` plus `2` variants through stat/file callbacks. The flow populates `CellSaveDataStatGet`/`FileGet`, applies file read/write/delete/append operations to the title save store, and supports recreate modes. List/user/delete and import/export variants remain unsupported. | Debug build; callback round-trip, syscall, and error-path tests passed; full 1,587-test suite passed. |
+| 2026-11-20 | SYS-03 list, user, and delete callbacks | Added a shared fixed/list selection flow with prefix matching, name sorting, focus, `fixedList`/`newData` picking, and guest callback results. Extended `PpuKernel` with user-aware auto/fixed/list/list-auto save/load, fixed/list delete with `CellSaveDataDoneGet` scratch records and done callbacks, and bulk `cellSaveDataDelete`/`Delete2`. Registered all list/user/delete exports; import/export remain unsupported. User variants reject IDs outside `0`/`1`, and the ninth userdata slot is not modelled because `CallArgs` holds eight arguments. | Debug build; 10 focused save-data tests passed; full 1,620-test suite passed. |
+| 2026-11-20 | SYS-10 sysutil system commands | Added a host-side four-slot snapshot queue for `cellSysutil` callbacks with 64-bit status/param/userdata, drawing begin/end pairing, and RPCS3 error results. `cellSysutilCheckCallback` now drains the queue through the guest PPU callback runner with `r3/r4/r5` set from each event; the runner accepts 64-bit arguments and reset clears queue state. No exports were added or removed. | Debug build; 5 focused `CellSysutil` tests passed; full 1,622-test suite passed. |
+| 2026-11-20 | SYS-11 sysutil event producers | Added idempotent host producers for drawing begin/end, system-menu open/close, and exit-game requests, with unobserved events skipped and state cleared on reset. Published flips emit `DRAWING_BEGIN`; host frame stops emit `DRAWING_END` without treating the frame cap as a user exit. Extended callback descriptor resolution to accept the caller TOC so real homebrew callbacks run. | Debug build; 4 new sysutil/GCM tests passed; full 1,626-test suite passed; `--run-frames 2 gs_gcm_handle_system_cmd.elf` stopped cleanly with no sysutil callback errors. |
 

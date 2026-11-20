@@ -54,9 +54,58 @@ struct Fixture
 
 TEST(PadDevice, RegistersCellPad) {
     Fixture f;
-    EXPECT_EQ(f.devs.module_count(), 5u);
+    EXPECT_EQ(f.devs.module_count(), 29u);
     ASSERT_NE(f.devs.registry().find_module("cellPad"), nullptr);
     EXPECT_EQ(f.devs.registry().find_module("cellPad")->export_count(), 19u);
+    ASSERT_NE(f.devs.registry().find_module("sys_io"), nullptr);
+    // 19 pad exports plus the 10 keyboard and 4 mouse entry points the model
+    // answers through the same `sys_io` library.
+    EXPECT_EQ(f.devs.registry().find_module("sys_io")->export_count(), 33u);
+}
+
+TEST(PadDevice, SysIoAlsoResolvesKeyboardAndMouseExports) {
+    Fixture f;
+    for (const char* name : {"cellKbInit",
+                             "cellKbEnd",
+                             "cellKbClearBuf",
+                             "cellKbCnvRawCode",
+                             "cellKbGetInfo",
+                             "cellKbRead",
+                             "cellKbSetCodeType",
+                             "cellKbSetLEDStatus",
+                             "cellKbSetReadMode",
+                             "cellKbGetConfiguration",
+                             "cellMouseInit",
+                             "cellMouseEnd",
+                             "cellMouseGetInfo",
+                             "cellMouseGetData"})
+    {
+        EXPECT_NE(f.devs.registry().find_export("sys_io", name), nullptr) << name;
+        EXPECT_EQ(f.devs.registry().find_export("cellPad", name), nullptr) << name;
+    }
+}
+
+TEST(PadDevice, KeyboardLifecycleRunsThroughSysIo) {
+    Fixture f;
+    CallArgs args;
+    std::uint32_t out = 0;
+    args.set(0, 7);
+    ASSERT_TRUE(f.devs.registry().call("sys_io", "cellKbInit", args, f.ctx, out));
+    EXPECT_EQ(out, kCellOk);
+    ASSERT_TRUE(f.devs.registry().call("sys_io", "cellKbEnd", CallArgs{}, f.ctx, out));
+    EXPECT_EQ(out, kCellOk);
+}
+
+TEST(PadDevice, SysIoLibraryResolvesTheSamePadExports) {
+    Fixture f;
+    std::uint32_t out = 0;
+    CallArgs args;
+    args.set(0, 7);
+    ASSERT_TRUE(f.devs.registry().call("sys_io", device::generate_fnid("cellPadInit"), args, f.ctx, out));
+    EXPECT_EQ(out, kCellOk);
+    const Export* name = f.devs.registry().find_export("sys_io", "cellPadGetData");
+    ASSERT_NE(name, nullptr);
+    EXPECT_EQ(name->fnid, device::generate_fnid("cellPadGetData"));
 }
 
 TEST(PadDevice, ExportsResolveByFnidAndByNameToTheSameEntry) {
@@ -672,8 +721,9 @@ TEST(PadDevice, BootExposesTheRegistryToACaller) {
 
     EmulatedDevices devs;
     const BootResult r = boot_elf(elf.data(), elf.size(), 16, &devs);
-    EXPECT_EQ(r.device_modules, 5u);
+    EXPECT_EQ(r.device_modules, 29u);
     EXPECT_NE(devs.registry().find_export("cellPad", "cellPadGetData"), nullptr);
+    EXPECT_NE(devs.registry().find_export("sys_io", "cellPadGetData"), nullptr);
 }
 
 } // namespace

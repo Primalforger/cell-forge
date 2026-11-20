@@ -30,6 +30,15 @@ void end(CommandProcessor& p)
 	p.submit(reg(kRegSetBeginEnd, 0));
 }
 
+void write_word(FifoControl& f, u32 offset, u32 value)
+{
+	u8* p = f.window_ptr(offset);
+	p[0] = static_cast<u8>(value >> 24);
+	p[1] = static_cast<u8>(value >> 16);
+	p[2] = static_cast<u8>(value >> 8);
+	p[3] = static_cast<u8>(value);
+}
+
 } // namespace
 
 // ---- primitive type mapping ------------------------------------------------
@@ -471,4 +480,98 @@ TEST(CommandProcessor, RunsAFullDrawFromTheFifo)
 	EXPECT_EQ(draws[0].primitive, PrimitiveType::triangles);
 	ASSERT_EQ(draws[0].ranges.size(), 1u);
 	EXPECT_EQ(draws[0].ranges[0].count, 6u);
+}
+
+TEST(CommandProcessor, FollowsOldJumpToTarget)
+{
+	FifoControl fifo;
+	CommandProcessor p;
+	fifo.push(kMethodOldJumpCmd | 8u);
+	fifo.push(0u);
+	fifo.push((kRegDrawArrays & 0xfffc) | (1u << 18));
+	fifo.push(0x12345678u);
+
+	RegisterPair pair;
+	ASSERT_TRUE(p.next(fifo, pair));
+	EXPECT_EQ(pair.reg, kRegDrawArrays);
+	EXPECT_EQ(pair.value, 0x12345678u);
+}
+
+TEST(CommandProcessor, FollowsNewJumpToTarget)
+{
+	FifoControl fifo;
+	CommandProcessor p;
+	fifo.push(kMethodNewJumpCmd | 12u);
+	fifo.push(0u);
+	fifo.push(0u);
+	fifo.push((kRegDrawArrays & 0xfffc) | (1u << 18));
+	fifo.push(0xabcdef01u);
+
+	RegisterPair pair;
+	ASSERT_TRUE(p.next(fifo, pair));
+	EXPECT_EQ(pair.reg, kRegDrawArrays);
+	EXPECT_EQ(pair.value, 0xabcdef01u);
+}
+
+TEST(CommandProcessor, JumpToNextWordParsesNewlyWrittenCommand)
+{
+	FifoControl fifo;
+	CommandProcessor p;
+	const u32 jump = kMethodOldJumpCmd | 8u;
+	write_word(fifo, 4, jump);
+	write_word(fifo, 8, (kRegDrawArrays & 0xfffc) | (1u << 18));
+	write_word(fifo, 12, 0xfeedfaceu);
+	fifo.set_get(4);
+	fifo.set_put(16);
+
+	RegisterPair pair;
+	ASSERT_TRUE(p.next(fifo, pair));
+	EXPECT_EQ(pair.reg, kRegDrawArrays);
+	EXPECT_EQ(pair.value, 0xfeedfaceu);
+}
+
+TEST(CommandProcessor, FollowsCallAndReturnToResumeStream)
+{
+	FifoControl fifo;
+	CommandProcessor p;
+	write_word(fifo, 0x00, (kRegSetReference & 0xfffc) | (1u << 18));
+	write_word(fifo, 0x04, 0x12345678u);
+	write_word(fifo, 0x08, kMethodReturnCmd);
+	write_word(fifo, 0x0c, kMethodCallCmd | 0x00u);
+	write_word(fifo, 0x10, (kRegSetBeginEnd & 0xfffc) | (1u << 18));
+	write_word(fifo, 0x14, static_cast<u32>(PrimitiveType::triangles));
+	write_word(fifo, 0x18, (kRegDrawArrays & 0xfffc) | (1u << 18));
+	write_word(fifo, 0x1c, pack_range(0, 3));
+	write_word(fifo, 0x20, (kRegSetBeginEnd & 0xfffc) | (1u << 18));
+	write_word(fifo, 0x24, 0u);
+	fifo.set_get(0x0c);
+	fifo.set_put(0x28);
+
+	EXPECT_EQ(p.run(fifo), 1u);
+	u32 reference = 0;
+	ASSERT_TRUE(p.take_reference(reference));
+	EXPECT_EQ(reference, 0x12345678u);
+}
+
+TEST(CommandProcessor, JumpSpinParksUntilTargetChanges)
+{
+	FifoControl fifo;
+	CommandProcessor p;
+	const u32 jump = kMethodOldJumpCmd | 8u;
+	write_word(fifo, 4, jump);
+	write_word(fifo, 8, jump);
+	fifo.set_get(4);
+	fifo.set_put(12);
+
+	RegisterPair pair;
+	EXPECT_FALSE(p.next(fifo, pair));
+	EXPECT_TRUE(fifo.spinning());
+
+	write_word(fifo, 8, (kRegDrawArrays & 0xfffc) | (1u << 18));
+	write_word(fifo, 12, 0x0badf00du);
+	fifo.set_put(16);
+	ASSERT_TRUE(p.next(fifo, pair));
+	EXPECT_EQ(pair.reg, kRegDrawArrays);
+	EXPECT_EQ(pair.value, 0x0badf00du);
+	EXPECT_FALSE(fifo.spinning());
 }

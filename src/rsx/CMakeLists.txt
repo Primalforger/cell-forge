@@ -12,10 +12,13 @@ add_library(cellforge_rsx
     rsx_address.cpp
     vertex_data_state.cpp
     draw_pipeline.cpp
+    diagnostics.cpp
     shader_capture.cpp
     fragment_program_decoder.cpp
     vertex_program_decoder.cpp
     shader_interpreter.cpp
+    render_state.cpp
+    texture.cpp
     cpu_rasterizer.cpp
     transform_rate.cpp
     index_span.cpp

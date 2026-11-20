@@ -2,10 +2,13 @@
 
 #include "../ppu/state.h"
 #include "../rsx/draw_pipeline.h"
+#include "gcm_frame.h"
+#include "vfs.h"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <iosfwd>
 #include <memory>
 #include <string>
@@ -271,6 +274,9 @@ constexpr u32 kCellEnomem   = 0x80010004; // out of memory / stack space
 constexpr u32 kCellEsrch    = 0x80010005; // no such thread/object
 constexpr u32 kCellEnoent   = 0x80010006; // file does not exist
 constexpr u32 kCellGcmErrorFailure = 0x802100ff; // cellGcmSys generic failure
+constexpr u32 kCellGcmErrorInvalidEnum = 0x80210002;
+constexpr u32 kCellGcmErrorInvalidValue = 0x80210003;
+constexpr u32 kCellGcmErrorInvalidAlignment = 0x80210004;
 constexpr u32 kCellEdeadlk  = 0x80010008; // resource (join/lock) would deadlock
 constexpr u32 kCellEperm    = 0x80010009; // operation not permitted
 constexpr u32 kCellEbusy    = 0x8001000a; // resource is busy
@@ -279,11 +285,13 @@ constexpr u32 kCellEabort    = 0x8001000c; // operation aborted (e.g. watchdog r
 constexpr u32 kCellEfault   = 0x8001000d; // invalid memory access
 constexpr u32 kCellEstat    = 0x8001000f; // invalid target state
 constexpr u32 kCellEalign   = 0x80010010; // alignment is invalid
+constexpr u32 kCellEkresource = 0x80010011; // shortage of kernel resources
 constexpr u32 kCellEisdir   = 0x80010012; // target is a directory
 constexpr u32 kCellEcanceled = 0x80010013; // operation canceled
 constexpr u32 kCellEexist   = 0x80010014; // entry already exists
 constexpr u32 kCellEisconn  = 0x80010015; // event port already connected
 constexpr u32 kCellEnotconn = 0x80010016; // event port not connected
+constexpr u32 kCellErofs    = 0x80010026; // read-only filesystem
 constexpr u32 kCellEbadf    = 0x8001002a; // invalid file descriptor
 constexpr u32 kCellEmfile   = 0x8001002c; // too many files open
 constexpr u32 kCellEnotdir  = 0x8001002e; // not a directory
@@ -340,7 +348,7 @@ constexpr u32 kSpuIntClass2 = 2;
 constexpr u32 kThreadJoinable        = 0x10000000; // flag: created thread is joinable
 constexpr u32 kThreadPriorityMin     = 0;
 constexpr u32 kThreadPriorityMax     = 3071;
-constexpr u32 kDefaultThreadPriority = 100; // primary (root) thread priority
+constexpr u32 kDefaultThreadPriority = 100;
 constexpr u32 kMinStackSize          = 0x1000; // 4 KiB guest stack minimum
 constexpr u32 kPrimaryStackSize      = 0x10000; // primary thread stack (no SELF to read)
 constexpr u32 kSyncNoThread          = 0xffffffff; // lwcond signal FIFO-head selector
@@ -419,9 +427,16 @@ constexpr u32 kGcmLocalSize        = 0x0F900000u;
 constexpr u32 kGcmDefaultCommandSize = 0x400u;
 constexpr u32 kGcmDefaultSegmentSize = 0x100u;
 constexpr u32 kGcmCommandBufferReserve = 0x1000u;
+constexpr u32 kGcmLabelAreaSize = 0x4000u; // RsxReports::semaphore[1024]
 
 // cellSysutil / cellVideoOut (RPCS3 `Emu/Cell/Modules/cellVideoOut.h`).
 constexpr u32 kCellSysutilErrorValue = 0x8002b102;
+constexpr u32 kCellSysutilErrorBusy = 0x8002b105;
+constexpr u64 kCellSysutilRequestExitGame = 0x0101;
+constexpr u64 kCellSysutilDrawingBegin = 0x0121;
+constexpr u64 kCellSysutilDrawingEnd = 0x0122;
+constexpr u64 kCellSysutilSystemMenuOpen = 0x0131;
+constexpr u64 kCellSysutilSystemMenuClose = 0x0132;
 constexpr u32 kCellVideoOutErrorIllegalConfiguration = 0x8002b221;
 constexpr u32 kCellVideoOutErrorIllegalParameter     = 0x8002b222;
 constexpr u32 kCellVideoOutErrorParameterOutOfRange  = 0x8002b223;
@@ -444,6 +459,40 @@ constexpr u32 kCellVideoOutResolution1600x1080 = 0x0a;
 constexpr u32 kCellVideoOutResolution1440x1080 = 0x0b;
 constexpr u32 kCellVideoOutResolution1280x1080 = 0x0c;
 constexpr u32 kCellVideoOutResolution960x1080 = 0x0d;
+
+// cellGame / cellSaveData (RPCS3 `cellGame.h`, `cellSaveData.h`,
+// `cellSysutil.h`). Save data is kept under the title's virtual HDD home so a
+// boot's writes can be carried into the next boot through `StorageSeed`.
+constexpr u32 kCellGameErrorParam       = 0x8002cb07;
+constexpr u32 kCellGameErrorFailure     = 0x8002cb22;
+constexpr u32 kCellGameErrorInvalidId   = 0x8002cb25;
+constexpr u32 kCellGameTypeDisc         = 1;
+constexpr u32 kCellGameTypeHdd          = 2;
+constexpr u32 kCellGameTypeGameData     = 3;
+constexpr u32 kCellGameRetNone          = 2;
+constexpr u32 kCellGamePathMax          = 128;
+constexpr u32 kCellGameDirNameSize      = 32;
+constexpr u32 kCellGameSizeKbNotCalc    = 0xffffffff; // -1
+constexpr u32 kCellGameParamParental    = 102;
+constexpr u32 kCellGameParamResolution  = 103;
+constexpr u32 kCellGameParamSoundFormat = 104;
+constexpr u32 kCellGameParamTitle       = 0;
+constexpr u32 kCellGameParamTitleId     = 100;
+constexpr u32 kCellGameParamVersion     = 101;
+constexpr u32 kCellSaveDataErrorCbResult     = 0x8002b401;
+constexpr u32 kCellSaveDataErrorAccess       = 0x8002b402;
+constexpr u32 kCellSaveDataErrorInternal     = 0x8002b403;
+constexpr u32 kCellSaveDataErrorParam        = 0x8002b404;
+constexpr u32 kCellSaveDataErrorNoSpace      = 0x8002b405;
+constexpr u32 kCellSaveDataErrorBroken       = 0x8002b406;
+constexpr u32 kCellSaveDataErrorFailure      = 0x8002b407;
+constexpr u32 kCellSaveDataErrorNoUser       = 0x8002b409;
+constexpr u32 kCellSaveDataErrorSizeOver     = 0x8002b40a;
+constexpr u32 kCellSaveDataErrorNoData       = 0x8002b40b;
+constexpr u32 kCellSaveDataErrorNotSupported = 0x8002b40c;
+constexpr u32 kCellSaveDataDirNameMax        = 32;
+constexpr u32 kCellSaveDataFileNameMax       = 13;
+
 
 // sys_memory_get_page_attribute output constants (RPCS3 `sys_memory.h`): the
 // page attribute is the SYS_MEMORY_PROT_* protection and access_right is one
@@ -621,6 +670,7 @@ struct PpuVirtualThread
 	u32 id = 0;
 	u32 pid = 0; // owning process record (sys_process_getpid / getppid)
 	u32 priority = kDefaultThreadPriority;
+	u32 ready_age = 0; // scheduling quanta waited since this thread last ran
 	std::array<char, 32> name{};
 	u64 stack_base = 0;
 	u64 stack_size = 0;
@@ -629,6 +679,16 @@ struct PpuVirtualThread
 	bool started = true;   // false while created-but-not-yet-started (sys 52/53)
 	bool exited = false;
 	s64 exit_value = 0;
+
+	// Sleep state for sys_timer_usleep/sleep. While `sleeping`, the scheduler
+	// leaves the thread out of `ready_` until guest_time reaches the deadline.
+	bool sleeping = false;
+	u64 sleep_until_ns = 0;
+
+	// Set when a far-jump handler parked this thread with `nia` already at the
+	// instruction to resume on. `wake_thread` must not advance `nia` in that
+	// case (a syscall block resumes at the `sc` word and does advance).
+	bool resume_no_advance = false;
 
 	// Blocking-join state (while `join_active`): the id being waited on and the
 	// guest out-pointer that receives that thread's exit value.
@@ -765,6 +825,7 @@ struct KernelEventQueue
 	u32 type = kEventQueuePpu;
 	u32 size = 0;          // capacity (events beyond this -> EBUSY on send)
 	u64 name = 0;
+	u64 ipc_key = 0;       // sys_event_queue_create key (0 = private queue)
 	std::vector<KernelEvent> events; // pending events (FIFO)
 	std::vector<u32> waiters;        // blocked sys_event_queue_receive callers
 };
@@ -822,7 +883,10 @@ struct KernelLwmutex
 	u32 id = 0;
 	bool alive = false;
 	u32 protocol = kSyncProtocolFifo; // FIFO | RETRY | PRIORITY (create-validated)
+	u32 recursive = kSyncNotRecursive; // SYS_SYNC_RECURSIVE flag from create
+	u32 recursive_count = 0;           // recursive lock depth
 	u64 name = 0;
+	u32 control_ea = 0;            // guest sys_lwmutex_t (PRX-created only)
 	s32 owner = kLwmutexNoOwner;   // `threads_` index of the current owner
 	bool ebusy_pending = false;    // unlock2 shutdown bit; next lock returns EBUSY
 	std::vector<LwmutexWaiter> waiters; // blocked _sys_lwmutex_lock callers (FIFO)
@@ -1001,6 +1065,9 @@ struct KernelFsFile
 {
 	std::string path;
 	std::vector<u8> data;
+	std::string source_path; // seed path used to materialize `data`
+	u64 size = 0;            // logical size, even while `data` is still lazy
+	bool loaded = true;      // false for metadata-only seeded files
 	bool alive = true;
 };
 
@@ -1058,8 +1125,14 @@ struct KernelRunResult
 	bool deadlock = false;           // no runnable thread remains (all blocked)
 	bool unhandled_syscall = false;  // Halted on unknown/unimplemented syscall
 	bool illegal = false;
+	bool fetch_fault = false;        // `illegal` came from the fetch, not decode/dispatch
 	u32 illegal_pc = 0;              // fetch address when `illegal`
+	u32 illegal_word = 0;            // guest instruction word at `illegal_pc`
+	u64 illegal_lr = 0;
+	u64 illegal_ctr = 0;
+	u64 illegal_sp = 0;
 	bool step_limit = false;
+	bool stopped = false;            // host frame callback requested a clean stop
 	u32 syscall_id = 0;              // syscall id last attempted
 	s32 exit_code = 0;               // process exit status
 	u32 final_pc = 0;                 // NIA of the active thread when run() returns
@@ -1071,6 +1144,67 @@ struct KernelRunResult
 const SyscallEntry* syscall_table();
 std::size_t syscall_table_size();
 const SyscallEntry* syscall_lookup(u32 id);
+
+struct GcmTileInfo
+{
+	u32 location = 0;
+	u32 offset = 0;
+	u32 size = 0;
+	u32 pitch = 0;
+	u32 comp = 0;
+	u32 base = 0;
+	u32 bank = 0;
+	bool bound = false;
+
+	std::array<u32, 4> pack() const
+	{
+		return {
+		    (location + 1u) | (bank << 4) | ((offset / 0x10000u) << 16) |
+		        (location << 31),
+		    (((offset + size - 1u) / 0x10000u) << 16) | (location << 31),
+		    (pitch / 0x100u) << 8,
+		    base | ((base + ((size - 1u) / 0x10000u)) << 13) | (comp << 26) |
+		        (1u << 30),
+		};
+	}
+};
+
+struct GcmZcullInfo
+{
+	u32 offset = 0;
+	u32 width = 0;
+	u32 height = 0;
+	u32 cull_start = 0;
+	u32 z_format = 0;
+	u32 aa_format = 0;
+	u32 zcull_dir = 0;
+	u32 zcull_format = 0;
+	u32 s_func = 0;
+	u32 s_ref = 0;
+	u32 s_mask = 0;
+	bool bound = false;
+
+	// CellGcmZcullInfo as written by RPCS3's GcmZcullInfo::pack (GCM.h:113).
+	std::array<u32, 6> pack() const
+	{
+		return {
+		    (1u << 0) | (z_format << 4) | (aa_format << 8),
+		    ((width >> 6) << 22) | ((height >> 6) << 6),
+		    cull_start & ~0xfffu,
+		    offset,
+		    (zcull_dir << 1) | (zcull_format << 2) | ((s_func & 0xfu) << 12) |
+		        (s_ref << 16) | (s_mask << 24),
+		    (0x2000u << 0) | (0x20u << 16),
+		};
+	}
+};
+
+struct GcmMainMemoryMapping
+{
+	u32 ea = 0;
+	u32 io_offset = 0;
+	u32 size = 0;
+};
 
 // Thin LV2 service layer for the reference PPU: owns the syscall registry and
 // the interpreter-driven loop that services `sc` and resumes the thread.
@@ -1101,6 +1235,11 @@ const SyscallEntry* syscall_lookup(u32 id);
 // variants (all sharing one register+flag-check core) plus the address->id
 // lookup and the ppu-guid TODO no-op.
 // No host threads are used.
+// Guest instructions between host-tick calls in PpuKernel::run. Chosen so input
+// polling is frequent enough for a 60 Hz frame (roughly one call per 65k retired
+// instructions) without making SDL the hot path.
+inline constexpr u64 kHostTickStepInterval = 1ull << 16;
+
 class PpuKernel
 {
 public:
@@ -1130,10 +1269,28 @@ public:
 	// thread's final register context.
 	KernelRunResult run(ppu::PpuState& state, u64 max_steps = 1ull << 22);
 
+	// Host-side work (input polling, audio pumping) that must run while the guest
+	// is executing. Called once per scheduler slice, bounded to one call per
+	// kHostTickStepInterval guest instructions so a fast guest cannot starve the
+	// host and a slow one cannot flood it. Empty by default, so headless runs are
+	// unchanged.
+	using HostTick = std::function<void()>;
+	void set_host_tick(HostTick tick) { host_tick_ = std::move(tick); }
+
+	// Called for every completed GCM flip, after the commands for that flip have
+	// been consumed. Returning false asks the kernel to stop the run cleanly at
+	// the next scheduler boundary (the host frame cap or window close).
+	using FrameCallback = std::function<bool(const GcmFrame&)>;
+	void set_frame_callback(FrameCallback callback) { frame_callback_ = std::move(callback); }
+	bool stop_requested() const { return stop_requested_; }
+
 	// Thread scheduler config / introspection (tests and tools).
 	void set_quantum(u64 steps);
 	u64 quantum() const;
 	std::size_t thread_count() const;
+
+	// Human-readable scheduler/thread snapshot used by deadlock diagnostics.
+	std::string thread_state_summary() const;
 	const PpuVirtualThread& thread_at(std::size_t i) const;
 	std::size_t mutex_count() const;
 	const KernelMutex& mutex_at(std::size_t i) const;
@@ -1168,6 +1325,30 @@ public:
 	std::size_t mem_container_count() const;
 	const KernelMemContainer& mem_container_at(std::size_t i) const;
 	u64 mem_default_used() const;  // bytes charged to the default container
+
+	// Host-side (HLE module) user-memory allocation. The module needs a real
+	// guest address for a shared buffer it will hand to the title; charging the
+	// default container keeps it inside the same heap bookkeeping as the guest.
+	// Returns 0 on exhaustion, matching alloc_mem.
+	u32 alloc_user_memory(u64 size, u32 align = 16);
+	bool free_user_memory(u32 addr);
+
+	// Reserve a guest address range the heap must never hand out, such as a
+	// loaded PPU image's PT_LOAD segments. Call before `run`; reservations
+	// survive the per-run heap reset.
+	void reserve_user_memory_range(u32 addr, u64 size);
+
+	// Host-side (HLE module) event-queue creation and posting. `create_event_queue`
+	// is the programmatic form of sys_event_queue_create for modules that need a
+	// queue whose key they can later hand back to the guest; it reports EEXIST
+	// for a non-zero key already in use. `find_event_queue_by_key` returns the
+	// LV2 queue id, or 0 when no live queue owns that key. `post_event` queues an
+	// event or delivers it to a blocked receiver; it returns false when the queue
+	// is gone or full.
+	s32 create_event_queue(u64 ipc_key, u32 type, u32 size, u32& id);
+	s32 find_event_queue_by_key(u64 ipc_key) const;
+	bool post_event(u32 queue_id, const KernelEvent& e);
+
 	std::size_t mmap_area_count() const;   // reserved mapper-window areas
 	const KernelMmapArea& mmap_area_at(std::size_t i) const;
 	std::size_t mmap_shm_count() const;    // live shared-memory objects
@@ -1178,6 +1359,33 @@ public:
 	std::size_t fs_open_fd_count() const; // currently open descriptors
 	std::size_t fs_dir_count() const;     // currently open directory descriptors
 	std::size_t fs_dir_path_count() const; // explicitly created directories
+	bool mount_storage(std::string guest_root, std::string source_root, bool read_only);
+	void reset_storage_mounts();
+	bool configure_title_storage(std::string title_id,
+	                             std::string app_home_source = {},
+	                             std::string disc_root = "/dev_bdvd/PS3_GAME");
+	void set_storage_seed(StorageSeed seed);
+	bool seed_storage_file(std::string path, std::vector<u8> data);
+	bool seed_storage_directory(std::string path);
+	StorageSeed storage_snapshot();
+	const VirtualStorage& storage() const { return storage_; }
+	VirtualStorage& storage() { return storage_; }
+
+	// SYS-07 save-data store. The root is
+	// `/dev_hdd0/home/00000001/savedata/<TITLE_ID>`; it is empty when no title
+	// storage was configured. All access goes through the virtual mount table
+	// and writes are recorded in the storage seed so a later boot can reuse
+	// them. Names follow RPCS3's sysutil name rules (A-Z, 0-9, '-', '_').
+	std::string save_data_root() const;
+	bool save_data_directory_exists(std::string_view dir_name) const;
+	bool save_data_write_file(std::string_view dir_name, std::string_view file_name,
+	                          std::vector<u8> data);
+	bool save_data_read_file(std::string_view dir_name, std::string_view file_name,
+	                         std::vector<u8>& out);
+	bool save_data_delete(std::string_view dir_name);
+	std::vector<std::string> save_data_directories() const;
+	u32 save_data_size_kb(std::string_view dir_name);
+
 	std::size_t prx_module_count() const; // loaded PRX modules
 	const KernelPrxModule& prx_module_at(std::size_t i) const;
 
@@ -1235,8 +1443,20 @@ public:
 	// block the way the reference's PRX wrapper does.
 	u32 sys_lwmutex_create_prx(ppu::PpuState& s, u32 lwmutex_ea, u32 attr_ea);
 	u32 sys_lwmutex_lock_prx(ppu::PpuState& s, u32 lwmutex_ea, u64 timeout);
+	u32 sys_lwmutex_trylock_prx(ppu::PpuState& s, u32 lwmutex_ea);
 	u32 sys_lwmutex_unlock_prx(ppu::PpuState& s, u32 lwmutex_ea);
 	u32 sys_lwmutex_destroy_prx(ppu::PpuState& s, u32 lwmutex_ea);
+
+	// sysPrxForUser wrapper for sys_lwcond_create(lwcond, lwmutex, attr). The
+	// reference pairs the LV2 lwcond with the lwmutex's sleep queue and fills
+	// the guest control block; the remaining lwcond operations translate to
+	// the matching _sys_lwcond_* syscalls.
+	u32 sys_lwcond_create_prx(ppu::PpuState& s, u32 lwcond_ea, u32 lwmutex_ea,
+	                          u32 attr_ea);
+	u32 sys_lwcond_destroy_prx(ppu::PpuState& s, u32 lwcond_ea);
+	u32 sys_lwcond_wait_prx(ppu::PpuState& s, u32 lwcond_ea, u64 timeout);
+	u32 sys_lwcond_signal_prx(ppu::PpuState& s, u32 lwcond_ea);
+	u32 sys_lwcond_signal_all_prx(ppu::PpuState& s, u32 lwcond_ea);
 
 	// sys_fs module wrappers (RPCS3 `Emu/Cell/Modules/cellFs.cpp`). The guest
 	// imports these as cellFs* but the module is named `sys_fs`; each wrapper
@@ -1251,12 +1471,21 @@ public:
 	u32 cell_fs_lseek_prx(ppu::PpuState& s, u32 fd, s64 offset, u32 whence,
 	                      u32 pos_ea);
 	u32 cell_fs_fstat_prx(ppu::PpuState& s, u32 fd, u32 stat_ea);
+	u32 cell_fs_stat_prx(ppu::PpuState& s, u32 path_ea, u32 stat_ea);
+	u32 cell_fs_mkdir_prx(ppu::PpuState& s, u32 path_ea, u32 mode);
+	u32 cell_fs_fsync_prx(ppu::PpuState& s, u32 fd);
+	u32 cell_fs_ftruncate_prx(ppu::PpuState& s, u32 fd, u64 size);
 
 	// sysPrxForUser process-exit hooks. Each is a one-shot global slot: the
 	// reference's `_sys_process_atexitspawn`/`_sys_process_at_Exitspawn` only
 	// store the first function they see.
 	u32 process_atexitspawn_prx(u64 func);
 	u32 process_at_exitspawn_prx(u64 func);
+	u32 sys_heap_create_heap();
+	u32 sys_heap_delete_heap(u32 heap);
+	u32 sys_heap_malloc(u32 heap, u32 size);
+	u32 sys_heap_free(u32 heap, u32 addr);
+	u32 sys_strlen(ppu::PpuState& s, u32 ea);
 
 	// cellGcmSys HLE. Guest command-buffer submissions are decoded by the RSX
 	// command processor; draw calls are counted until a renderer is attached.
@@ -1266,6 +1495,8 @@ public:
 	u32 cell_gcm_address_to_offset(ppu::PpuState& s, u32 address, u32 offset_ea);
 	u32 cell_gcm_get_configuration(ppu::PpuState& s, u32 config_ea);
 	u32 cell_gcm_get_control_register() const;
+	u32 cell_gcm_get_label_address(u32 index) const;
+	u64 cell_gcm_get_time_stamp(u32 index) const;
 	u32 cell_gcm_get_default_command_word_size() const;
 	u32 cell_gcm_get_default_segment_word_size() const;
 	u32 cell_gcm_set_default_fifo_size(u32 buffer_size, u32 segment_size);
@@ -1274,6 +1505,32 @@ public:
 	u32 cell_gcm_get_flip_status() const;
 	u32 cell_gcm_reset_flip_status();
 	u32 cell_gcm_set_flip_mode(u32 mode);
+	void cell_gcm_set_vblank_handler(u32 handler_ea)
+	{
+		gcm_vblank_handler_ea_ = handler_ea;
+		gcm_next_vblank_ns_ = handler_ea != 0 ? guest_time_ns_ + gcm_vblank_period_ns_ : 0;
+	}
+	void cell_gcm_set_flip_handler(u32 handler_ea) { gcm_flip_handler_ea_ = handler_ea; }
+	void cell_gcm_set_user_handler(u32 handler_ea) { gcm_user_handler_ea_ = handler_ea; }
+	u32 cell_gcm_vblank_handler() const { return gcm_vblank_handler_ea_; }
+	u32 cell_gcm_flip_handler() const { return gcm_flip_handler_ea_; }
+	u32 cell_gcm_get_tiled_pitch_size(u32 size) const;
+	u32 cell_gcm_set_tile_info(u32 index, u32 location, u32 offset, u32 size,
+	                           u32 pitch, u32 comp, u32 base, u32 bank);
+	u32 cell_gcm_bind_tile(u32 index);
+	u32 cell_gcm_unbind_tile(u32 index);
+	const std::array<GcmTileInfo, 15>& cell_gcm_tiles() const { return gcm_tiles_; }
+	u32 cell_gcm_bind_zcull(u32 index, u32 offset, u32 width, u32 height,
+	                        u32 cull_start, u32 z_format, u32 aa_format,
+	                        u32 zcull_dir, u32 zcull_format, u32 s_func,
+	                        u32 s_ref, u32 s_mask);
+	u32 cell_gcm_unbind_zcull(u32 index);
+	const std::array<GcmZcullInfo, 8>& cell_gcm_zculls() const { return gcm_zculls_; }
+	u32 cell_gcm_map_main_memory(ppu::PpuState& s, u32 ea, u32 size, u32 offset_ea);
+	const std::vector<GcmMainMemoryMapping>& cell_gcm_main_mappings() const
+	{
+		return gcm_main_mappings_;
+	}
 	u32 cell_gcm_set_flip_command(ppu::PpuState& s, u32 ctx_ea, u32 id);
 	u32 cell_gcm_set_flip_command_with_wait_label(ppu::PpuState& s, u32 ctx_ea, u32 id,
 	                                              u32 label_index, u32 label_value);
@@ -1281,6 +1538,18 @@ public:
 	u64 cell_gcm_draw_calls() const { return gcm_draw_calls_; }
 	u64 cell_gcm_vertex_bytes() const { return gcm_vertex_bytes_; }
 	u64 cell_gcm_index_values() const { return gcm_index_values_; }
+	u64 cell_gcm_flip_count() const { return gcm_flip_count_; }
+	u64 cell_gcm_run_ns() const { return gcm_frame_timing_.run_ns(); }
+	u64 cell_gcm_command_trace_entries() const
+	{
+		return gcm_pipeline_ ? gcm_pipeline_->command_trace().total_entries() : 0;
+	}
+	u64 cell_gcm_command_trace_dropped() const
+	{
+		return gcm_pipeline_ ? gcm_pipeline_->command_trace().dropped_entries() : 0;
+	}
+	std::string cell_gcm_stats_json() const;
+	std::string cell_gcm_command_trace_json() const;
 	std::string cell_gcm_first_shader_capture() const
 	{
 		return gcm_pipeline_ && gcm_pipeline_->shader_capture().captured()
@@ -1301,11 +1570,68 @@ public:
 	                             u32 config_ea, u32 option_ea,
 	                             u32 wait_for_event);
 	u32 cell_sysutil_register_callback(u32 slot, u32 func, u32 userdata);
+	u32 cell_sysutil_unregister_callback(u32 slot);
+	u32 sysutil_send_system_cmd(u64 status, u64 param);
+	u32 sysutil_host_drawing_begin();
+	u32 sysutil_host_drawing_end();
+	u32 sysutil_host_open_system_menu();
+	u32 sysutil_host_close_system_menu();
+	u32 sysutil_host_request_exit_game();
+	u32 cell_sysutil_check_callback(ppu::PpuState& s);
+	u32 cell_sysutil_get_system_param_int(ppu::PpuState& s, u32 id, u32 value_ea);
+	u32 cell_sysutil_get_system_param_string(ppu::PpuState& s, u32 id,
+	                                         u32 buf_ea, u64 size);
+	u32 cell_game_boot_check(ppu::PpuState& s, u32 type_ea, u32 attributes_ea,
+	                         u32 size_ea, u32 dir_name_ea);
+	u32 cell_game_data_check(ppu::PpuState& s, u32 type, u32 dir_name_ea,
+	                         u32 size_ea);
+	u32 cell_game_get_param_int(ppu::PpuState& s, u32 id, u32 value_ea);
+	u32 cell_game_get_param_string(ppu::PpuState& s, u32 id, u32 buf_ea,
+	                               u64 size);
+	u32 cell_game_content_permit(ppu::PpuState& s, u32 content_info_ea,
+	                             u32 usrdir_ea);
+	u32 cell_save_data_get_list_item(ppu::PpuState& s, u32 user_id,
+	                                 u32 dir_name_ea, u32 dir_stat_ea,
+	                                 u32 sys_file_param_ea, u32 bind_ea,
+	                                 u32 size_kb_ea);
+	u32 cell_save_data_auto(ppu::PpuState& s, bool load, u32 version,
+	                        u32 dir_name_ea, u32 err_dialog, u32 set_buf_ea,
+	                        u32 func_stat, u32 func_file, u32 container,
+	                        u32 userdata, u32 user_id = 0);
+	u32 cell_save_data_fixed(ppu::PpuState& s, bool load, u32 version,
+	                         u32 set_list_ea, u32 set_buf_ea, u32 func_fixed,
+	                         u32 func_stat, u32 func_file, u32 container,
+	                         u32 userdata, u32 user_id = 0);
+	u32 cell_save_data_list(ppu::PpuState& s, bool load, u32 version,
+	                        u32 set_list_ea, u32 set_buf_ea, u32 func_list,
+	                        u32 func_stat, u32 func_file, u32 container,
+	                        u32 userdata, u32 user_id = 0);
+	u32 cell_save_data_list_auto(ppu::PpuState& s, bool load, u32 version,
+	                             u32 err_dialog, u32 set_list_ea,
+	                             u32 set_buf_ea, u32 func_fixed,
+	                             u32 func_stat, u32 func_file, u32 container,
+	                             u32 userdata, u32 user_id = 0);
+	u32 cell_save_data_fixed_delete(ppu::PpuState& s, u32 set_list_ea,
+	                                u32 set_buf_ea, u32 func_fixed,
+	                                u32 func_done, u32 container,
+	                                u32 userdata, u32 user_id = 0);
+	u32 cell_save_data_list_delete(ppu::PpuState& s, u32 set_list_ea,
+	                               u32 set_buf_ea, u32 func_list,
+	                               u32 func_done, u32 container,
+	                               u32 userdata, u32 user_id = 0);
+	u32 cell_save_data_delete(u32 container);
 	u32 video_out_resolution_id() const;
 	u32 video_out_aspect() const;
 	u32 video_out_pitch() const;
 	u32 sysutil_callback(u32 slot) const;
 	u32 sysutil_callback_userdata(u32 slot) const;
+	u64 sysutil_callback_read_count() const;
+	std::size_t sysutil_pending_callback_count() const;
+	std::vector<u64> sysutil_pending_statuses() const;
+	bool sysutil_host_drawing_active() const { return sysutil_host_drawing_active_; }
+	bool sysutil_host_menu_active() const { return sysutil_host_menu_active_; }
+	bool sysutil_host_exit_requested() const { return sysutil_host_exit_requested_; }
+
 
 	// Process table (spawn model). `process_count`/`process_at` mirror the fs
 	// introspection accessors; `current_pid` is the pid of the executing thread
@@ -1350,7 +1676,30 @@ public:
 	void mark_process_exited(u32 pid, s32 status);
 
 private:
+	bool run_guest_callback(ppu::PpuState& caller, u32 func, u64 arg0,
+	                        u64 arg1 = 0, u64 arg2 = 0);
+	u32 save_data_callback_flow(ppu::PpuState& s, bool load,
+	                            std::string_view dir_name, u32 set_buf_ea,
+	                            u32 func_stat, u32 func_file,
+	                            u32 userdata);
+	u32 save_data_selection_flow(ppu::PpuState& s, bool fixed,
+	                             u32 set_list_ea, u32 set_buf_ea,
+	                             u32 callback, u32 userdata,
+	                             std::vector<std::string>& selected,
+	                             bool& completed);
+	u32 save_data_delete_with_done(ppu::PpuState& s,
+	                               const std::vector<std::string>& dirs,
+	                               u32 func_done, u32 userdata);
+	static bool valid_save_data_user(u32 user_id);
+	bool ensure_gcm_label_area(ppu::PpuState& s);
+	void publish_gcm_frame(u32 id);
+	void service_gcm_vblank(ppu::PpuState& s);
+	void write_gcm_label(ppu::PpuState& s, u32 offset, u32 value);
+	u32 read_gcm_label(ppu::PpuState& s, u32 offset) const;
+	void process_gcm_sync_events(ppu::PpuState& s, const std::vector<rsx::SyncEvent>& events);
+	void retry_gcm_pending_semaphores(ppu::PpuState& s);
 	bool consume_gcm_commands(ppu::PpuState& s, u32 current_ea);
+	bool service_gcm(ppu::PpuState& s);
 	DispatchResult handle_ppu_thread_create(ppu::PpuState& s);
 	DispatchResult handle_ppu_thread_exit(ppu::PpuState& s);
 	DispatchResult handle_ppu_thread_yield(ppu::PpuState& s);
@@ -1598,13 +1947,15 @@ private:
 	std::size_t live_raw_spu_count() const; // live non-isolated spus (g_raw_spu_ctr)
 	void complete_joins(u32 exited_idx); // resume joiners of an exited thread
 	void complete_process_waits(u32 dead_pid, s32 status); // resume wait_for_child
-	u32 pick_next_ready();           // min priority, FIFO within a priority
+	u32 pick_next_ready();           // min aged priority, FIFO within a priority
 	void rotate_current();           // running thread to the back of ready_
 	void remove_current_from_ready();
 
 	// Sync helpers (synchronous cooperative model, no timeouts):
 	u32 sync_try_lock(u32 mi, u32 t_idx); // mutex lock attempt (OK/EDEADLK/EBUSY)
 	void wake_thread(u32 idx);            // ready again; resumes at sc with OK
+	void lwmutex_guest_update(ppu::PpuState& s, const KernelLwmutex& m, u32 owner_tid);
+	void wake_due_sleepers();             // re-ready timers whose deadline passed
 	void handoff_cond_waiter(u32 cond_i, u32 w); // (re)queue cond waiter on its mutex
 	void release_mutex(u32 mi);           // release one hold; transfer or clear
 
@@ -1619,6 +1970,8 @@ private:
 	u32 alloc_mem(u64 size, u32 align, u32 cid = 0); // carve a block charged to `cid`, or 0
 	bool release_mem(u32 addr);        // free the block at `addr`, refund its container
 	void reset_memory();               // reset heap/budget state (ctor + run)
+	void subtract_reserved_range(const KernelMemRange& r); // clip a range out of mem_free_
+
 	// Rebuild every kernel table for a fresh run / a `_sys_process_exit2`
 	// reboot: threads, sync objects, processes, prx, memory and the mapper.
 	// The synthetic VFS and the virtual clock are NOT reset here -- `run`
@@ -1635,6 +1988,15 @@ private:
 	s32 find_fs_file(std::string_view path) const; // index into `fs_files_`, or -1
 	s32 find_fs_fd(u32 id) const;                  // open fd index, or -1
 	void reset_fs();                               // reset fs state (ctor + run)
+	void load_storage_seed();
+	bool materialize_fs_file(std::size_t index);
+	static u64 fs_file_size(const KernelFsFile& file);
+	// SYS-07 helpers. `save_data_subpath` validates the RPCS3 name rules and
+	// resolves the guest path through `storage_`; it returns the canonical path
+	// only when it stays below the title's save root.
+	static bool valid_save_data_name(std::string_view name, bool directory);
+	bool save_data_subpath(std::string_view dir_name, std::string_view file_name,
+	                       std::string& out) const;
 	// Drop the open descriptors a dead program left behind while keeping the
 	// synthetic VFS (files + explicit directories) for the next program.
 	void reset_fs_descriptors();
@@ -1683,6 +2045,8 @@ private:
 	u32 gcm_control_ea_ = 0;      // guest CellGcmControl
 	u32 gcm_callback_stub_ea_ = 0; // guest trampoline for cellGcmCallback
 	u32 gcm_callback_desc_ea_ = 0; // guest function descriptor for the callback
+	u32 gcm_label_addr_ = 0;      // guest-visible RSX label area
+	std::vector<rsx::SyncEvent> gcm_pending_semaphores_;
 	u32 gcm_io_addr_ = 0;         // EA mapped to GCM IO offset 0
 	u32 gcm_io_size_ = 0;
 	u32 gcm_cmd_begin_ = 0;
@@ -1694,8 +2058,21 @@ private:
 	u64 gcm_vertex_bytes_ = 0;
 	u64 gcm_index_values_ = 0;
 	u64 gcm_draw_calls_ = 0;
+	u64 gcm_flip_count_ = 0;
+	rsx::DrawStatistics gcm_draw_stats_;
+	rsx::FrameTiming gcm_frame_timing_;
 	u32 gcm_flip_status_ = 0;     // CELL_GCM_DISPLAY_FLIP_STATUS_DONE
+	u32 gcm_vblank_handler_ea_ = 0;
+	u32 gcm_flip_handler_ea_ = 0;
+	u32 gcm_user_handler_ea_ = 0;
+	u64 gcm_vblank_period_ns_ = 16'666'667ull;
+	u64 gcm_next_vblank_ns_ = 0;
+	u64 gcm_vblank_count_ = 0;
 	u32 gcm_flip_mode_ = 0;
+	std::array<GcmTileInfo, 15> gcm_tiles_{};
+	std::array<GcmZcullInfo, 8> gcm_zculls_{};
+	std::vector<GcmMainMemoryMapping> gcm_main_mappings_;
+	u32 gcm_next_io_page_ = 0;
 	u32 gcm_display_offset_[8]{};
 	u32 gcm_display_pitch_[8]{};
 	u32 gcm_display_width_[8]{};
@@ -1704,13 +2081,27 @@ private:
 	u32 video_out_aspect_ = kCellVideoOutAspect16x9;
 	u32 video_out_format_ = 0;
 	u32 video_out_pitch_ = 1280u * 4u;
+	struct SysutilCallbackCall
+	{
+		u32 func;
+		u64 status;
+		u64 param;
+		u32 userdata;
+	};
 	u32 sysutil_callbacks_[4]{};
 	u32 sysutil_userdata_[4]{};
+	std::vector<SysutilCallbackCall> sysutil_pending_callbacks_;
+	u64 sysutil_callback_read_count_ = 0;
+	bool sysutil_drawing_cb_started_ = false;
+	bool sysutil_host_drawing_active_ = false;
+	bool sysutil_host_menu_active_ = false;
+	bool sysutil_host_exit_requested_ = false;
 	std::vector<PpuProcess> processes_; // spawn-model process records (root first)
 	u32 next_pid_ = 2;            // pid for the next spawned child (root is pid_)
 	std::vector<u8> spawn_image_; // host-registered child image (consumed on spawn)
 	std::string spawn_image_name_; // label for the child process / primary thread
 	std::string title_id_; // host title id reported by _sys_process_get_paramsfo
+	std::string content_dir_; // content root granted by cellGameBootCheck/DataCheck
 	bool root_perm_ = false; // ROOT-gated syscalls (rpcs3: has_root_perm on the SELF)
 	NowFn clock_;
 	std::ostream* console_;
@@ -1729,6 +2120,11 @@ private:
 	u32 next_tid_ = 0;                    // id for the next created thread
 	u64 stack_cur_ = kStackRegionEnd;     // next free stack byte (grows down)
 	u64 quantum_ = 4096;                  // guest instructions per thread slice
+	u64 next_host_tick_step_ = 0;         // first slice index for the next host tick
+	HostTick host_tick_;                  // optional host work between slices
+	FrameCallback frame_callback_;        // optional host presentation on flips
+	bool stop_requested_ = false;         // set by a frame callback returning false
+	u32 tls_seg_ea_ = 0;                  // PT_TLS image address (sys 60)
 	u32 tls_seg_size_ = 0;                // PT_TLS image bytes (set_process_tls)
 	u32 tls_mem_size_ = 0;                // PT_TLS mem size incl. BSS (0 = unset)
 
@@ -1750,6 +2146,8 @@ private:
 	u32 spu_max_raw_ = 0;                 // max_raw limit from sys_spu_initialize
 	std::vector<KernelMemAlloc> mem_allocs_;     // live sys_memory_allocate blocks
 	std::vector<KernelMemRange> mem_free_;       // free ranges (sorted, coalesced)
+	std::vector<KernelMemRange> mem_reserved_;   // image ranges excluded from the heap
+
 	std::vector<KernelMemContainer> mem_containers_; // user memory containers
 	u64 mem_default_used_ = 0;            // bytes charged to the default container
 	u32 vm_next_ea_ = 0x10000000;         // next free sys_vm mapping base address
@@ -1757,6 +2155,8 @@ private:
 	std::vector<KernelMmapShm> mmap_shms_;    // shared-memory objects (slice Z)
 	std::vector<KernelMmapPf> mmap_pf_;       // page-fault notification entries
 	u32 next_mmap_shm_id_ = kMmapShmIdBase;   // id for the next shared-memory object
+	VirtualStorage storage_;              // guest mount table for the flat VFS
+	StorageSeed storage_seed_;            // boot-image contents restored by reset_fs
 	std::vector<KernelFsFile> fs_files_;  // in-memory files keyed by guest path
 	std::vector<std::string> fs_dir_paths_; // explicit directories (slice Q)
 	std::vector<KernelFsDir> fs_dirs_;    // directory handles (slice O)
@@ -1765,8 +2165,11 @@ private:
 	std::vector<KernelPrxModule> prx_modules_; // loaded PRX modules (slice T)
 	u32 next_prx_id_ = kPrxModuleIdBase;  // id for the next loaded module
 	u32 next_sync_id_ = 1;                // object id for the next sync object
+	std::vector<u32> sys_heaps_;
+	u32 next_sys_heap_id_ = 1;
 	u64 guest_time_ns_ = 0;               // virtual guest-system clock
 	u64 step_time_ns_ = 0;                // clock advance per guest instruction
 };
 
 } // namespace cellforge::kernel
+

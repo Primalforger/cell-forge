@@ -43,6 +43,7 @@ constexpr u8 el_elf_version1 = 1; // EI_VERSION
 constexpr u16 el_et_exec = 2;
 constexpr u16 el_em_ppc64 = 21;
 constexpr u32 el_pt_load = 1;
+constexpr u32 el_pt_tls = 7;
 constexpr u32 el_pt_ps3_prx_param = 0x60000002;
 constexpr u32 el_pf_x = 1;
 
@@ -408,6 +409,7 @@ PpuLoadResult ppu_load_elf(PpuState& state, const u8* elf, std::size_t size)
 	bool has_prx_param = false;
 	u64 prx_param_offset = 0;
 	u64 prx_param_filesz = 0;
+	PpuTlsInfo tls;
 
 	for (u32 ph = 0; ph < phnum; ph++)
 	{
@@ -432,6 +434,29 @@ PpuLoadResult ppu_load_elf(PpuState& state, const u8* elf, std::size_t size)
 				prx_param_offset = p_offset;
 				prx_param_filesz = p_filesz;
 			}
+			continue;
+		}
+		if (p_type == el_pt_tls)
+		{
+			if (p_filesz > p_memsz)
+			{
+				result.error = "PT_TLS segment has filesz > memsz";
+				return result;
+			}
+			if (p_memsz > ram_limit || p_vaddr > ram_limit || p_vaddr + p_memsz > ram_limit)
+			{
+				result.error = "PT_TLS segment exceeds main memory";
+				return result;
+			}
+			if (p_filesz > 0 && (p_offset > size || p_offset + p_filesz > size))
+			{
+				result.error = "PT_TLS segment data out of file range";
+				return result;
+			}
+			tls.present = true;
+			tls.vaddr = static_cast<u32>(p_vaddr);
+			tls.size = static_cast<u32>(p_filesz);
+			tls.mem_size = static_cast<u32>(p_memsz);
 			continue;
 		}
 		if (p_type != el_pt_load)
@@ -548,7 +573,13 @@ PpuLoadResult ppu_load_elf(PpuState& state, const u8* elf, std::size_t size)
 	result.entry = entry;
 	result.loaded_segments = segment_count;
 	result.loaded_bytes = loaded_bytes;
+	for (std::size_t i = 0; i < segment_count; i++)
+	{
+		const Segment& s = segments[i];
+		result.segments.push_back(PpuSegmentInfo{s.vaddr, s.filesz, s.memsz, s.executable});
+	}
 	result.imports = std::move(imports);
+	result.tls = tls;
 	state.nia = entry;
 	state.gpr[2] = toc;
 	return result;

@@ -4,7 +4,14 @@
 #include "far_jump.h"
 #include "pad.h"
 
+#include "../audio/audio.h"
+#include "../kernel/gcm_frame.h"
+#include "../kernel/vfs.h"
+
 #include <cstddef>
+#include <functional>
+#include <string>
+#include <utility>
 
 namespace cellforge {
 
@@ -58,7 +65,37 @@ public:
     pad::PadSystem& pad() { return pad_; }
     const pad::PadSystem& pad() const { return pad_; }
 
+    // The cellAudio port model. The host audio bridge drives this, and the
+    // `cellAudio` exports registered below marshal guest calls into it.
+    cellforge::audio::CellAudio& audio() { return audio_; }
+    const cellforge::audio::CellAudio& audio() const { return audio_; }
+
     std::size_t module_count() const { return registry_.module_count(); }
+
+    // Optional host work run between guest scheduler slices by boot_elf. The
+    // emulator uses it to poll controllers; tests can use it to drive input
+    // synchronously. Empty means the run is headless and unchanged.
+    void set_host_tick(std::function<void()> tick) { host_tick_ = std::move(tick); }
+    const std::function<void()>& host_tick() const { return host_tick_; }
+
+    // Optional host presentation hook, called by the kernel for every completed
+    // GCM flip. Returning false asks the guest run to stop cleanly.
+    void set_frame_callback(std::function<bool(const kernel::GcmFrame&)> callback)
+    {
+        frame_callback_ = std::move(callback);
+    }
+    const std::function<bool(const kernel::GcmFrame&)>& frame_callback() const
+    {
+        return frame_callback_;
+    }
+
+    // Virtual storage contents and title identity supplied by a booted image.
+    // boot_elf installs these before the first guest instruction, so a title's
+    // /app_home and /dev_bdvd reads resolve through the same mount table.
+    void set_storage_seed(kernel::StorageSeed seed) { storage_seed_ = std::move(seed); }
+    const kernel::StorageSeed& storage_seed() const { return storage_seed_; }
+    void set_title_id(std::string id) { title_id_ = std::move(id); }
+    const std::string& title_id() const { return title_id_; }
 
     // Points a PPU thread at this machine's devices, so `ppu_step` intercepts
     // branches into export stubs.
@@ -74,7 +111,12 @@ public:
 private:
     device::DeviceRegistry registry_;
     pad::PadSystem pad_;
+    cellforge::audio::CellAudio audio_;
     ppu::FarJumpTable far_jumps_;
+    std::function<void()> host_tick_;
+    std::function<bool(const kernel::GcmFrame&)> frame_callback_;
+    kernel::StorageSeed storage_seed_;
+    std::string title_id_;
 };
 
 } // namespace cellforge

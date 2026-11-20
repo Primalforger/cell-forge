@@ -796,7 +796,8 @@ bool op_EXTSW(PpuState& s, const PpuInstruction& op)
 
 bool op_MULHW(PpuState& s, const PpuInstruction& op)
 {
-	s.gpr[op.rd] = static_cast<u64>(s64(s.gpr[op.rd] = mulhs64(s.gpr[op.ra], s.gpr[op.rb])));
+	const s64 product = static_cast<s64>(static_cast<s32>(s.gpr[op.ra])) * static_cast<s64>(static_cast<s32>(s.gpr[op.rb]));
+	s.gpr[op.rd] = static_cast<u32>(static_cast<u64>(product) >> 32);
 	if (op.rc0)
 	{
 		cr_cmp<s64>(s, 0, s.gpr[op.rd], 0);
@@ -806,7 +807,8 @@ bool op_MULHW(PpuState& s, const PpuInstruction& op)
 
 bool op_MULHWU(PpuState& s, const PpuInstruction& op)
 {
-	s.gpr[op.rd] = mulhu64(s.gpr[op.ra], s.gpr[op.rb]);
+	const u64 product = static_cast<u64>(static_cast<u32>(s.gpr[op.ra])) * static_cast<u64>(static_cast<u32>(s.gpr[op.rb]));
+	s.gpr[op.rd] = static_cast<u32>(product >> 32);
 	if (op.rc0)
 	{
 		cr_cmp<s64>(s, 0, s.gpr[op.rd], 0);
@@ -1567,7 +1569,9 @@ bool op_LBZU(PpuState& s, const PpuInstruction& op)
 
 bool op_STW(PpuState& s, const PpuInstruction& op)
 {
-	return st_be<u32>(s, static_cast<u32>((op.ra ? s.gpr[op.ra] : 0) + static_cast<u64>(op.simm16)), s.gpr[op.rs]);
+	const u32 ea =
+	    static_cast<u32>((op.ra ? s.gpr[op.ra] : 0) + static_cast<u64>(op.simm16));
+	return st_be<u32>(s, ea, s.gpr[op.rs]);
 }
 
 bool op_STWU(PpuState& s, const PpuInstruction& op)
@@ -2878,6 +2882,286 @@ bool op_VXOR(PpuState& s, const PpuInstruction& op)
 	return true;
 }
 
+bool op_VOR(PpuState& s, const PpuInstruction& op)
+{
+	s.vr[op.rd][0] = s.vr[op.ra][0] | s.vr[op.rb][0];
+	s.vr[op.rd][1] = s.vr[op.ra][1] | s.vr[op.rb][1];
+	return true;
+}
+
+bool op_VSPLTISW(PpuState& s, const PpuInstruction& op)
+{
+	s32 imm = static_cast<s32>(op.ra & 0x1f);
+	if ((imm & 0x10) != 0)
+	{
+		imm -= 0x20;
+	}
+	const u32 word = static_cast<u32>(imm);
+	const u64 pair = (u64{word} << 32) | word;
+	s.vr[op.rd][0] = pair;
+	s.vr[op.rd][1] = pair;
+	return true;
+}
+
+bool op_VCFSX(PpuState& s, const PpuInstruction& op)
+{
+	const std::array<u64, 2> src = s.vr[op.rb];
+	const u32 words[4] = {static_cast<u32>(src[0] >> 32), static_cast<u32>(src[0]),
+	                      static_cast<u32>(src[1] >> 32), static_cast<u32>(src[1])};
+	const int uim = static_cast<int>(op.ra & 0x1f);
+	u32 lanes[4] = {};
+	for (int i = 0; i < 4; ++i)
+	{
+		const float value =
+		    std::ldexp(static_cast<float>(static_cast<s32>(words[i])), -uim);
+		lanes[i] = f32_bits(value);
+	}
+	s.vr[op.rd][0] = (u64{lanes[0]} << 32) | lanes[1];
+	s.vr[op.rd][1] = (u64{lanes[2]} << 32) | lanes[3];
+	return true;
+}
+
+bool op_VSLDOI(PpuState& s, const PpuInstruction& op)
+{
+	const u32 shift = (op.raw >> 6) & 0xf;
+	u8 bytes[32] = {};
+	const std::array<u64, 2> a = s.vr[op.ra];
+	const std::array<u64, 2> b = s.vr[op.rb];
+	for (int half = 0; half < 2; ++half)
+	{
+		for (int i = 0; i < 8; ++i)
+		{
+			bytes[half * 8 + i] = static_cast<u8>(a[half] >> (56 - i * 8));
+			bytes[16 + half * 8 + i] = static_cast<u8>(b[half] >> (56 - i * 8));
+		}
+	}
+	u64 lo = 0;
+	u64 hi = 0;
+	for (int i = 0; i < 8; ++i)
+	{
+		hi = (hi << 8) | bytes[shift + i];
+		lo = (lo << 8) | bytes[shift + 8 + i];
+	}
+	s.vr[op.rd][0] = hi;
+	s.vr[op.rd][1] = lo;
+	return true;
+}
+
+std::array<u32, 4> vr_words(const std::array<u64, 2>& v)
+{
+	return {static_cast<u32>(v[0] >> 32), static_cast<u32>(v[0]),
+	        static_cast<u32>(v[1] >> 32), static_cast<u32>(v[1])};
+}
+
+std::array<u64, 2> vr_from_words(const std::array<u32, 4>& w)
+{
+	return {(u64{w[0]} << 32) | w[1], (u64{w[2]} << 32) | w[3]};
+}
+
+bool op_VSLW(PpuState& s, const PpuInstruction& op)
+{
+	const std::array<u32, 4> a = vr_words(s.vr[op.ra]);
+	const std::array<u32, 4> b = vr_words(s.vr[op.rb]);
+	std::array<u32, 4> out = {};
+	for (int i = 0; i < 4; ++i)
+	{
+		out[i] = a[i] << (b[i] & 0x1f);
+	}
+	s.vr[op.rd] = vr_from_words(out);
+	return true;
+}
+
+bool op_VSPLTW(PpuState& s, const PpuInstruction& op)
+{
+	const std::array<u32, 4> src = vr_words(s.vr[op.rb]);
+	const u32 word = src[op.ra & 3];
+	const std::array<u32, 4> out = {word, word, word, word};
+	s.vr[op.rd] = vr_from_words(out);
+	return true;
+}
+
+bool op_VADDFP(PpuState& s, const PpuInstruction& op)
+{
+	const std::array<u32, 4> a = vr_words(s.vr[op.ra]);
+	const std::array<u32, 4> b = vr_words(s.vr[op.rb]);
+	std::array<u32, 4> out = {};
+	for (int i = 0; i < 4; ++i)
+	{
+		out[i] = f32_bits(std::bit_cast<float>(a[i]) + std::bit_cast<float>(b[i]));
+	}
+	s.vr[op.rd] = vr_from_words(out);
+	return true;
+}
+
+bool op_VMADDFP(PpuState& s, const PpuInstruction& op)
+{
+	const std::array<u32, 4> a = vr_words(s.vr[op.ra]);
+	const std::array<u32, 4> b = vr_words(s.vr[op.rb]);
+	const std::array<u32, 4> c = vr_words(s.vr[op.frc]);
+	std::array<u32, 4> out = {};
+	for (int i = 0; i < 4; ++i)
+	{
+		out[i] = f32_bits(std::fma(std::bit_cast<float>(a[i]), std::bit_cast<float>(c[i]),
+		                           std::bit_cast<float>(b[i])));
+	}
+	s.vr[op.rd] = vr_from_words(out);
+	return true;
+}
+
+bool op_VNMSUBFP(PpuState& s, const PpuInstruction& op)
+{
+	const std::array<u32, 4> a = vr_words(s.vr[op.ra]);
+	const std::array<u32, 4> b = vr_words(s.vr[op.rb]);
+	const std::array<u32, 4> c = vr_words(s.vr[op.frc]);
+	std::array<u32, 4> out = {};
+	for (int i = 0; i < 4; ++i)
+	{
+		out[i] = f32_bits(std::fma(-std::bit_cast<float>(a[i]), std::bit_cast<float>(c[i]),
+		                            std::bit_cast<float>(b[i])));
+	}
+	s.vr[op.rd] = vr_from_words(out);
+	return true;
+}
+
+bool op_VRSQRTEFP(PpuState& s, const PpuInstruction& op)
+{
+	const std::array<u32, 4> b = vr_words(s.vr[op.rb]);
+	std::array<u32, 4> out = {};
+	for (int i = 0; i < 4; ++i)
+	{
+		out[i] = f32_bits(1.0f / std::sqrt(std::bit_cast<float>(b[i])));
+	}
+	s.vr[op.rd] = vr_from_words(out);
+	return true;
+}
+
+bool op_VSUBFP(PpuState& s, const PpuInstruction& op)
+{
+	const std::array<u32, 4> a = vr_words(s.vr[op.ra]);
+	const std::array<u32, 4> b = vr_words(s.vr[op.rb]);
+	std::array<u32, 4> out = {};
+	for (int i = 0; i < 4; ++i)
+	{
+		out[i] = f32_bits(std::bit_cast<float>(a[i]) - std::bit_cast<float>(b[i]));
+	}
+	s.vr[op.rd] = vr_from_words(out);
+	return true;
+}
+
+bool op_VREFP(PpuState& s, const PpuInstruction& op)
+{
+	const std::array<u32, 4> b = vr_words(s.vr[op.rb]);
+	std::array<u32, 4> out = {};
+	for (int i = 0; i < 4; ++i)
+	{
+		out[i] = f32_bits(1.0f / std::bit_cast<float>(b[i]));
+	}
+	s.vr[op.rd] = vr_from_words(out);
+	return true;
+}
+
+bool op_VANDC(PpuState& s, const PpuInstruction& op)
+{
+	s.vr[op.rd][0] = s.vr[op.ra][0] & ~s.vr[op.rb][0];
+	s.vr[op.rd][1] = s.vr[op.ra][1] & ~s.vr[op.rb][1];
+	return true;
+}
+
+bool op_VPERM(PpuState& s, const PpuInstruction& op)
+{
+	u8 src[32] = {};
+	u8 idx[32] = {};
+	const std::array<u64, 2> a = s.vr[op.ra];
+	const std::array<u64, 2> b = s.vr[op.rb];
+	const std::array<u64, 2> c = s.vr[op.frc];
+	for (int half = 0; half < 2; ++half)
+	{
+		for (int i = 0; i < 8; ++i)
+		{
+			src[half * 8 + i] = static_cast<u8>(a[half] >> (56 - i * 8));
+			src[16 + half * 8 + i] = static_cast<u8>(b[half] >> (56 - i * 8));
+			idx[half * 8 + i] = static_cast<u8>(c[half] >> (56 - i * 8));
+		}
+	}
+	u8 out[32] = {};
+	for (int i = 0; i < 32; ++i)
+	{
+		out[i] = src[idx[i] & 0x1f];
+	}
+	u64 hi = 0;
+	u64 lo = 0;
+	for (int i = 0; i < 8; ++i)
+	{
+		hi = (hi << 8) | out[i];
+		lo = (lo << 8) | out[8 + i];
+	}
+	s.vr[op.rd][0] = hi;
+	s.vr[op.rd][1] = lo;
+	return true;
+}
+
+bool op_VSEL(PpuState& s, const PpuInstruction& op)
+{
+	const u64 c0 = s.vr[op.frc][0];
+	const u64 c1 = s.vr[op.frc][1];
+	s.vr[op.rd][0] = (s.vr[op.ra][0] & ~c0) | (s.vr[op.rb][0] & c0);
+	s.vr[op.rd][1] = (s.vr[op.ra][1] & ~c1) | (s.vr[op.rb][1] & c1);
+	return true;
+}
+
+bool op_VCMPEQFP(PpuState& s, const PpuInstruction& op)
+{
+	const std::array<u32, 4> a = vr_words(s.vr[op.ra]);
+	const std::array<u32, 4> b = vr_words(s.vr[op.rb]);
+	std::array<u32, 4> out = {};
+	for (int i = 0; i < 4; ++i)
+	{
+		const float x = std::bit_cast<float>(a[i]);
+		const float y = std::bit_cast<float>(b[i]);
+		out[i] = (!std::isnan(x) && !std::isnan(y) && x == y) ? 0xffffffffu : 0u;
+	}
+	s.vr[op.rd] = vr_from_words(out);
+	return true;
+}
+
+bool op_VCMPGTFP(PpuState& s, const PpuInstruction& op)
+{
+	const std::array<u32, 4> a = vr_words(s.vr[op.ra]);
+	const std::array<u32, 4> b = vr_words(s.vr[op.rb]);
+	std::array<u32, 4> out = {};
+	for (int i = 0; i < 4; ++i)
+	{
+		const float x = std::bit_cast<float>(a[i]);
+		const float y = std::bit_cast<float>(b[i]);
+		out[i] = (!std::isnan(x) && !std::isnan(y) && x > y) ? 0xffffffffu : 0u;
+	}
+	s.vr[op.rd] = vr_from_words(out);
+	return true;
+}
+
+bool op_VMRGHW(PpuState& s, const PpuInstruction& op)
+{
+	const std::array<u32, 4> a = vr_words(s.vr[op.ra]);
+	const std::array<u32, 4> b = vr_words(s.vr[op.rb]);
+	s.vr[op.rd] = vr_from_words({a[0], b[0], a[1], b[1]});
+	return true;
+}
+
+bool op_VMRGLW(PpuState& s, const PpuInstruction& op)
+{
+	const std::array<u32, 4> a = vr_words(s.vr[op.ra]);
+	const std::array<u32, 4> b = vr_words(s.vr[op.rb]);
+	s.vr[op.rd] = vr_from_words({a[2], b[2], a[3], b[3]});
+	return true;
+}
+
+bool op_STVEWX(PpuState& s, const PpuInstruction& op)
+{
+	const u32 addr = static_cast<u32>((op.ra ? s.gpr[op.ra] : 0) + s.gpr[op.rb]) & ~3u;
+	const std::array<u32, 4> words = vr_words(s.vr[op.rs]);
+	return st_be<u32>(s, addr, words[(addr & 0xf) >> 2]);
+}
+
 bool op_LVX(PpuState& s, const PpuInstruction& op)
 {
 	const u32 ea = static_cast<u32>((op.ra ? s.gpr[op.ra] : 0) + s.gpr[op.rb]) & ~0xfu;
@@ -2896,6 +3180,114 @@ bool op_STVX(PpuState& s, const PpuInstruction& op)
 {
 	const u32 ea = static_cast<u32>((op.ra ? s.gpr[op.ra] : 0) + s.gpr[op.rb]) & ~0xfu;
 	return st_be<u64>(s, ea, s.vr[op.rs][0]) && st_be<u64>(s, ea + 8, s.vr[op.rs][1]);
+}
+
+bool op_LVLX(PpuState& s, const PpuInstruction& op)
+{
+	const u32 addr = static_cast<u32>((op.ra ? s.gpr[op.ra] : 0) + s.gpr[op.rb]);
+	const u32 ea = addr & ~0xfu;
+	u64 hi = 0;
+	u64 lo = 0;
+	if (!ld_be<u64>(s, ea, hi) || !ld_be<u64>(s, ea + 8, lo))
+	{
+		return false;
+	}
+	u8 in[16] = {};
+	for (u32 i = 0; i < 8; ++i)
+	{
+		in[i] = static_cast<u8>(hi >> (56 - i * 8));
+		in[8 + i] = static_cast<u8>(lo >> (56 - i * 8));
+	}
+	const u32 shift = addr & 15;
+	u8 out[16] = {};
+	for (u32 i = 0; i + shift < 16; ++i)
+	{
+		out[i] = in[i + shift];
+	}
+	u64 ohi = 0;
+	u64 olo = 0;
+	for (u32 i = 0; i < 8; ++i)
+	{
+		ohi = (ohi << 8) | out[i];
+		olo = (olo << 8) | out[8 + i];
+	}
+	s.vr[op.rd][0] = ohi;
+	s.vr[op.rd][1] = olo;
+	return true;
+}
+
+bool op_LVRX(PpuState& s, const PpuInstruction& op)
+{
+	const u32 addr = static_cast<u32>((op.ra ? s.gpr[op.ra] : 0) + s.gpr[op.rb]);
+	const u32 ea = addr & ~0xfu;
+	u64 hi = 0;
+	u64 lo = 0;
+	if (!ld_be<u64>(s, ea, hi) || !ld_be<u64>(s, ea + 8, lo))
+	{
+		return false;
+	}
+	u8 in[16] = {};
+	for (u32 i = 0; i < 8; ++i)
+	{
+		in[i] = static_cast<u8>(hi >> (56 - i * 8));
+		in[8 + i] = static_cast<u8>(lo >> (56 - i * 8));
+	}
+	const u32 tail = addr & 15;
+	u8 out[16] = {};
+	for (u32 i = 0; i < tail; ++i)
+	{
+		out[16 - tail + i] = in[i];
+	}
+	u64 ohi = 0;
+	u64 olo = 0;
+	for (u32 i = 0; i < 8; ++i)
+	{
+		ohi = (ohi << 8) | out[i];
+		olo = (olo << 8) | out[8 + i];
+	}
+	s.vr[op.rd][0] = ohi;
+	s.vr[op.rd][1] = olo;
+	return true;
+}
+
+bool op_STVLX(PpuState& s, const PpuInstruction& op)
+{
+	const u32 addr = static_cast<u32>((op.ra ? s.gpr[op.ra] : 0) + s.gpr[op.rb]);
+	const u32 tail = addr & 15;
+	u8 bytes[16] = {};
+	for (u32 i = 0; i < 8; ++i)
+	{
+		bytes[i] = static_cast<u8>(s.vr[op.rs][0] >> (56 - i * 8));
+		bytes[8 + i] = static_cast<u8>(s.vr[op.rs][1] >> (56 - i * 8));
+	}
+	for (u32 i = 0; i < 16 - tail; ++i)
+	{
+		if (!st_be<u8>(s, addr + i, bytes[i]))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+bool op_STVRX(PpuState& s, const PpuInstruction& op)
+{
+	const u32 addr = static_cast<u32>((op.ra ? s.gpr[op.ra] : 0) + s.gpr[op.rb]);
+	const u32 tail = addr & 15;
+	u8 bytes[16] = {};
+	for (u32 i = 0; i < 8; ++i)
+	{
+		bytes[i] = static_cast<u8>(s.vr[op.rs][0] >> (56 - i * 8));
+		bytes[8 + i] = static_cast<u8>(s.vr[op.rs][1] >> (56 - i * 8));
+	}
+	for (u32 i = 15; i > 15 - tail; --i)
+	{
+		if (!st_be<u8>(s, addr - 16 + i, bytes[i]))
+		{
+			return false;
+		}
+	}
+	return true;
 }
 
 bool invalid(PpuState& s, const PpuInstruction&)
@@ -2966,7 +3358,13 @@ bool dispatch(PpuState& s, const PpuInstruction& op)
 		CASE2(STFIWX, op_STFIWX);
 		CASE2(DCBZ, op_DCBZ); CASE2(DCBI, op_DC); CASE2(DCBF, op_DC); CASE2(DCBST, op_DC);
 		CASE2(DCBT, op_DC); CASE2(DCBTST, op_DC); CASE2(ICBI, op_DC);
-		CASE(VXOR); CASE(LVX); CASE(STVX);
+		CASE(VXOR); CASE(VOR); CASE(VSPLTISW); CASE(VCFSX); CASE(VSLDOI);
+		CASE(VSLW); CASE(VSPLTW); CASE(VADDFP); CASE(VMADDFP); CASE(VNMSUBFP);
+		CASE(VRSQRTEFP); CASE(VREFP); CASE(VSUBFP); CASE(VPERM); CASE(VANDC);
+		CASE(VSEL); CASE(VCMPEQFP);
+		CASE(VCMPGTFP); CASE(VMRGHW); CASE(VMRGLW);
+		CASE(LVX); CASE(STVX); CASE(LVLX); CASE(LVRX); CASE(STVLX); CASE(STVRX);
+		CASE(STVEWX);
 		CASE2(EIEIO, op_SYNC); CASE2(SYNC, op_SYNC); CASE2(SYNC_L, op_SYNC); CASE2(ISYNC_XL, op_SYNC); CASE2(ISYNC, op_SYNC);
 		CASE2(MFVSCR, op_NOOP); CASE2(MTVSCR, op_NOOP);
 		CASE(FADD); CASE(FADDS); CASE(FSUB); CASE(FSUBS);
@@ -2989,7 +3387,6 @@ bool dispatch(PpuState& s, const PpuInstruction& op)
 
 } // namespace
 } // namespace cellforge::ppu
-
 namespace cellforge::ppu {
 
 bool ppu_step(PpuState& state)
@@ -2998,6 +3395,9 @@ bool ppu_step(PpuState& state)
 	{
 		return false;
 	}
+
+	state.fetch_fault = false;
+	state.illegal_word = 0;
 
 	// A branch to a module export must land on the handler rather than on the
 	// four bytes the stub occupies, so the far jump is resolved before the fetch.
@@ -3012,11 +3412,13 @@ bool ppu_step(PpuState& state)
 	if (state.far_jumps != nullptr)
 	{
 		const ExportCallResult dispatched = state.far_jumps->call(state, state.now_ms);
-		if (dispatched == ExportCallResult::dispatched)
+		if (dispatched == ExportCallResult::dispatched ||
+		    dispatched == ExportCallResult::blocked)
 		{
 			// `call` already positioned `nia` past the stub. Returning true
 			// reports a consumed step, and skipping the fall-through advance is
-			// what keeps the two from double-counting.
+			// what keeps the two from double-counting. A blocked call leaves
+			// `state.blocked` set so the run loop can park the thread.
 			return true;
 		}
 		if (dispatched == ExportCallResult::unresolved_export)
@@ -3032,6 +3434,7 @@ bool ppu_step(PpuState& state)
 	if (state.nia & 3)
 	{
 		state.illegal = true;
+		state.fetch_fault = true;
 		state.illegal_pc = static_cast<u32>(state.nia);
 		state.halted = true;
 		return false;
@@ -3040,12 +3443,14 @@ bool ppu_step(PpuState& state)
 	if (!state.mem.valid(ea, 4))
 	{
 		state.illegal = true;
+		state.fetch_fault = true;
 		state.illegal_pc = ea;
 		state.halted = true;
 		return false;
 	}
 	const u8* p = state.mem.cptr(ea);
 	const u32 word = (u32{p[0]} << 24) | (u32{p[1]} << 16) | (u32{p[2]} << 8) | u32{p[3]};
+	state.illegal_word = word;
 	const PpuInstruction inst = ppu_decode(word);
 
 	// A step is consumed even when the handler faults the thread (SC, traps):
@@ -3064,6 +3469,11 @@ PpuRunResult ppu_run(PpuState& state, u64 max_steps)
 	PpuRunResult result;
 	while (true)
 	{
+		if (state.blocked)
+		{
+			result.blocked = true;
+			break;
+		}
 		if (state.halted)
 		{
 			result.halted = true;
@@ -3081,7 +3491,9 @@ PpuRunResult ppu_run(PpuState& state, u64 max_steps)
 		result.steps++;
 	}
 	result.illegal = state.illegal;
+	result.fetch_fault = state.fetch_fault;
 	result.illegal_pc = static_cast<u32>(state.illegal_pc);
+	result.illegal_word = state.illegal_word;
 	return result;
 }
 

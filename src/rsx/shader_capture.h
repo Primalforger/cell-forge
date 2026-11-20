@@ -6,6 +6,7 @@
 #include "vertex_data_state.h"
 #include "vertex_stream.h"
 #include "cpu_rasterizer.h"
+#include "render_state.h"
 
 #include <array>
 #include <bitset>
@@ -54,6 +55,12 @@ public:
 
 	bool captured() const { return captured_; }
 	const std::string& json() const { return json_; }
+	// The frame most worth showing: the best visible draw candidate, or the
+	// first CPU-reference frame when no visibility scan found one.
+	const CpuRasterResult& presented_cpu_frame() const
+	{
+		return has_visible_candidate() ? visible_candidate_frame_ : first_cpu_frame_;
+	}
 	std::string first_cpu_frame_ppm() const;
 	bool shader_state_stable_after_first_draw() const { return !post_capture_shader_mutation_; }
 	bool shader_state_semantics_unchanged() const;
@@ -82,6 +89,7 @@ private:
 	std::array<u32, 16> constant_load_values_{};
 	std::array<u32, 4> viewport_offset_{};
 	std::array<u32, 4> viewport_scale_{};
+	PipelineState pipeline_state_;
 	struct CapturedAttribute
 	{
 		u32 index = 0;
@@ -132,6 +140,10 @@ private:
 	u32 snapshot_viewport_vertical_ = 0;
 	std::array<u32, 4> snapshot_viewport_offset_{};
 	std::array<u32, 4> snapshot_viewport_scale_{};
+	TextureState snapshot_texture_state_{};
+	// Retained so texture uploads can read guest memory when the CPU reference
+	// frame is rebuilt after the draw has completed.
+	AddressContext capture_context_{};
 	u32 surface_clip_horizontal_ = 0;
 	u32 surface_clip_vertical_ = 0;
 	u32 surface_format_ = 0;

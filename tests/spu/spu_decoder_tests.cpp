@@ -2,9 +2,9 @@
 
 #include <gtest/gtest.h>
 
-#include "decoder.h"
-#include "local_store.h"
-#include "spu_types.h"
+#include "../../src/spu/decoder.h"
+#include "../../src/spu/local_store.h"
+#include "../../src/spu/spu_types.h"
 
 using namespace cellforge::spu;
 

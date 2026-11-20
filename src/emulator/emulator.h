@@ -24,8 +24,21 @@ struct BootResult
 	// Execution outcome (only meaningful when a CPU ran).
 	bool halted = false;  // halted normally (SC / STOP / syscall / trap)
 	bool illegal = false; // hit an unknown instruction or faulted
+	bool fetch_fault = false; // `illegal` came from the fetch, not decode/dispatch
 	std::uint32_t illegal_pc = 0; // fetch address when `illegal`
+	std::uint32_t illegal_word = 0; // guest instruction word at `illegal_pc`
+	std::uint64_t illegal_lr = 0;
+	std::uint64_t illegal_ctr = 0;
+	std::uint64_t illegal_sp = 0;
+	std::string illegal_context;
+
+	bool watch_present = false;
+	std::uint32_t watch_ea = 0;
+	std::uint32_t watch_initial_word = 0;
+	std::uint32_t watch_final_word = 0;
+	std::string watched_import;
 	bool step_limit = false; // step budget exhausted
+	bool stopped = false;    // host frame callback stopped the run cleanly
 	std::uint64_t steps = 0;
 	std::uint32_t final_pc = 0; // PPU NIA of the active thread when the run stopped
 
@@ -43,8 +56,14 @@ struct BootResult
 	std::uint64_t rsx_draw_calls = 0; // draw calls decoded from guest GCM submissions
 	std::uint64_t rsx_vertex_bytes = 0;
 	std::uint64_t rsx_index_values = 0;
+	std::uint64_t rsx_flip_count = 0;
+	std::uint64_t rsx_run_ns = 0;
+	std::uint64_t rsx_command_trace_entries = 0;
+	std::uint64_t rsx_command_trace_dropped = 0;
 	std::string rsx_first_shader_capture_json;
 	std::string rsx_first_cpu_frame_ppm;
+	std::string rsx_stats_json;
+	std::string rsx_command_trace_json;
 	bool was_self = false;     // input was a decrypted SELF image
 	bool was_iso = false;      // input was an ISO containing PS3_GAME/USRDIR/EBOOT.BIN
 	std::uint16_t self_revision = 0;

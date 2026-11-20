@@ -18,6 +18,27 @@ struct PpuImport
 	u32 stub = 0;
 };
 
+struct PpuSegmentInfo
+{
+	u64 vaddr = 0;
+	u64 filesz = 0;
+	u64 memsz = 0;
+	bool executable = false;
+};
+
+// The image's PT_TLS image, as the PS3 process-entry ABI passes it to
+// sys_initialize_tls in r8/r9/r10. The runtime copies `size` bytes from
+// `vaddr` into the thread's static TLS window and zero-fills the rest of
+// `mem_size`. Titles rely on this: JoJo's initializes its current allocator
+// pool id to -1 (the default heap) from the first word of .tdata.
+struct PpuTlsInfo
+{
+	bool present = false;
+	u32 vaddr = 0;
+	u32 size = 0;
+	u32 mem_size = 0;
+};
+
 // Result of loading a PPU (PPE) executable image into a PpuState.
 struct PpuLoadResult
 {
@@ -25,7 +46,9 @@ struct PpuLoadResult
 	u64 entry = 0;
 	std::size_t loaded_segments = 0;
 	std::size_t loaded_bytes = 0;
+	std::vector<PpuSegmentInfo> segments;
 	std::vector<PpuImport> imports;
+	PpuTlsInfo tls;
 	std::string error;
 
 	explicit operator bool() const

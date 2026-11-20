@@ -440,6 +440,25 @@ TEST(Run, ZeroSyscallIdIsPlainHalt)
 	EXPECT_EQ(r.steps, 1u);
 }
 
+TEST(Run, HostTickIsStepGated)
+{
+	// An infinite loop exercises the step gate rather than an early exit. The
+	// first slice calls the host; the next call is only allowed after the
+	// interval, so a 65k-step run sees exactly two calls.
+	MemorySpace mem;
+	program(mem, 0x100, {(0x48000000u) /* b . */});
+	PpuState st{mem};
+	st.nia = 0x100;
+	PpuKernel k;
+	int calls = 0;
+	k.set_host_tick([&calls] { ++calls; });
+
+	const KernelRunResult r = k.run(st, kHostTickStepInterval + 10);
+	EXPECT_TRUE(r.step_limit);
+	EXPECT_EQ(r.steps, kHostTickStepInterval + 10);
+	EXPECT_EQ(calls, 2);
+}
+
 TEST(KernelBoot, HomebrewThroughLoaderExitsWith42)
 {
 	// Load the real homebrew fixture (tests/ppu/data/homebrew.elf: computes

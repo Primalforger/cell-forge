@@ -25,6 +25,12 @@ namespace cellforge::device {
 // handler sees a fixed-width slot per position rather than a signature.
 inline constexpr std::uint32_t kMaxCallArgs = 8;
 
+// Floating-point arguments use a separate register file: f1..f13, indexed from
+// 0 here. They are independent of the integer slots, so `cellAudioAddData` has
+// port/src/samples in arg 0..2 and its volume in float arg 0. FPRs hold doubles
+// in the PPU state; a single-precision argument is converted from that value.
+inline constexpr std::uint32_t kMaxFloatArgs = 13;
+
 // Guest arguments of one module call, indexed from r3.
 class CallArgs
 {
@@ -45,7 +51,24 @@ public:
 		return true;
 	}
 
+	// Records a floating-point argument, indexed from f1.
+	bool set_float(std::uint32_t index, double value)
+	{
+		if (index >= kMaxFloatArgs)
+		{
+			return false;
+		}
+		fpr_[index] = value;
+		if (index >= float_count_)
+		{
+			float_count_ = index + 1;
+		}
+		return true;
+	}
+
 	std::uint64_t raw(std::uint32_t index) const { return index < kMaxCallArgs ? gpr_[index] : 0; }
+	double f64_at(std::uint32_t index) const { return index < kMaxFloatArgs ? fpr_[index] : 0.0; }
+	float f32_at(std::uint32_t index) const { return static_cast<float>(f64_at(index)); }
 
 	// The usual shapes. Guest integers are 32-bit in practice even though the
 	// register is 64, so the narrow reads drop the high half deliberately.
@@ -54,10 +77,13 @@ public:
 	std::uint64_t address_at(std::uint32_t index) const { return raw(index); }
 
 	std::uint32_t count() const { return count_; }
+	std::uint32_t float_count() const { return float_count_; }
 
 private:
 	std::uint64_t gpr_[kMaxCallArgs] = {};
+	double fpr_[kMaxFloatArgs] = {};
 	std::uint32_t count_ = 0;
+	std::uint32_t float_count_ = 0;
 };
 
 // What a handler is allowed to reach outside its own arguments.

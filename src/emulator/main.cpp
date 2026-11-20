@@ -1,15 +1,266 @@
+#include "devices.h"
 #include "emulator.h"
+
+#include "../audio/guest_audio.h"
+#include "sdl_audio.h"
+#include "sdl_frame_presenter.h"
+#include "system_loop.h"
+
+#include "../input/sdl_controller.h"
 
 #include <fmt/format.h>
 
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <fstream>
+#include <memory>
+#include <span>
+#include <string>
 #include <string_view>
+#include <thread>
+#include <vector>
 
 namespace {
 
+struct Options
+{
+    bool version = false;
+    bool help = false;
+    std::string image;
+    std::string capture_rsx;
+    std::string dump_frame;
+    std::string rsx_stats;
+    std::string rsx_trace;
+    std::string audio_probe;
+    std::uint64_t run_frames = 0;
+    std::uint64_t max_steps = 0;
+    bool window = false;
+    bool audio = false;
+};
+
 void print_banner() {
     fmt::print("CellForge {} - PS3 emulator (research build)\n", cellforge::version());
-    fmt::print("Usage: cellforge [--version] [--capture-rsx <output.json>] <image.iso|EBOOT.BIN|file.elf>\n");
+    fmt::print("Usage: cellforge [options] <image.iso|EBOOT.BIN|file.elf>\n");
+    fmt::print("  --version                 print the version and exit\n");
+    fmt::print("  --capture-rsx <out.json>  write the first RSX draw capture\n");
+    fmt::print("  --dump-frame <out.ppm>    write the first CPU reference frame\n");
+    fmt::print("  --rsx-stats <out.json>    write RSX draw and frame statistics\n");
+    fmt::print("  --rsx-trace <out.json>    write the bounded RSX command trace\n");
+    fmt::print("  --audio-probe <out.json>  open the host audio device and write probe stats\n");
+    fmt::print("  --max-steps <n>           cap the PPU step budget for a diagnostic run\n");
+    fmt::print("  --run-frames <n>          run a paced host loop for n completed frames\n");
+    fmt::print("  --window                  present completed frames in an SDL window\n");
+    fmt::print("  --audio                   pump host audio from the system loop\n");
+}
+
+bool parse_options(int argc, char* argv[], Options& options, std::string& error) {
+    std::string frames_text;
+    std::string max_steps_text;
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg = argv[i];
+        if (arg == "--version") {
+            options.version = true;
+            continue;
+        }
+        if (arg == "--help" || arg == "-h") {
+            options.help = true;
+            continue;
+        }
+        if (arg == "--window") {
+            options.window = true;
+            continue;
+        }
+        if (arg == "--audio") {
+            options.audio = true;
+            continue;
+        }
+
+        const auto take = [&](std::string_view name, std::string& value) -> int {
+            if (arg != name) {
+                return 0;
+            }
+            if (i + 1 >= argc) {
+                error = fmt::format("{} requires a path", name);
+                return -1;
+            }
+            value = argv[++i];
+            return 1;
+        };
+
+        int matched = take("--capture-rsx", options.capture_rsx);
+        if (matched < 0) {
+            return false;
+        }
+        if (matched > 0) {
+            continue;
+        }
+        matched = take("--dump-frame", options.dump_frame);
+        if (matched < 0) {
+            return false;
+        }
+        if (matched > 0) {
+            continue;
+        }
+        matched = take("--rsx-stats", options.rsx_stats);
+        if (matched < 0) {
+            return false;
+        }
+        if (matched > 0) {
+            continue;
+        }
+        matched = take("--rsx-trace", options.rsx_trace);
+        if (matched < 0) {
+            return false;
+        }
+        if (matched > 0) {
+            continue;
+        }
+        matched = take("--audio-probe", options.audio_probe);
+        if (matched < 0) {
+            return false;
+        }
+        if (matched > 0) {
+            continue;
+        }
+        matched = take("--max-steps", max_steps_text);
+        if (matched < 0) {
+            return false;
+        }
+        if (matched > 0) {
+            try {
+                std::size_t used = 0;
+                options.max_steps = std::stoull(max_steps_text, &used);
+                if (used != max_steps_text.size() || options.max_steps == 0) {
+                    error = "--max-steps requires a positive step count";
+                    return false;
+                }
+            } catch (...) {
+                error = "--max-steps requires a positive step count";
+                return false;
+            }
+            continue;
+        }
+        matched = take("--run-frames", frames_text);
+        if (matched < 0) {
+            return false;
+        }
+        if (matched > 0) {
+            try {
+                std::size_t used = 0;
+                options.run_frames = std::stoull(frames_text, &used);
+                if (used != frames_text.size() || options.run_frames == 0) {
+                    error = "--run-frames requires a positive frame count";
+                    return false;
+                }
+            } catch (...) {
+                error = "--run-frames requires a positive frame count";
+                return false;
+            }
+            continue;
+        }
+
+        if (!arg.empty() && arg.front() == '-') {
+            error = fmt::format("unknown option {}", arg);
+            return false;
+        }
+        if (!options.image.empty()) {
+            error = "multiple image paths";
+            return false;
+        }
+        options.image = std::string(arg);
+    }
+    if ((options.window || options.audio) && options.run_frames == 0) {
+        error = "--window and --audio require --run-frames";
+        return false;
+    }
+    return true;
+}
+
+bool write_text(const std::string& path, const std::string& text, bool newline = true) {
+    std::ofstream out(path, std::ios::binary);
+    if (!out || !(out << text)) {
+        return false;
+    }
+    if (newline) {
+        out << '\n';
+    }
+    return static_cast<bool>(out);
+}
+
+// Exercises the host output path without a guest: open the default device, feed
+// it a short quiet tone at the model's 48 kHz rate, drain through the bounded
+// queue, and shutdown. The JSON is the same diagnostics a test or a future
+// runtime integration would assert on.
+int run_audio_probe(const std::string& path) {
+    namespace audio = cellforge::audio;
+    constexpr audio::u32 kRate = 48000;
+    constexpr int kBlocks = 128;
+
+    audio::SdlAudioSink sink;
+    audio::HostAudioOutput output(sink, kRate, audio::kDefaultBufferFrames,
+                                  audio::kDefaultMaxQueuedFrames);
+
+    if (!output.open()) {
+        fmt::print("audio probe : no output device: {}\n", sink.error());
+        write_text(path, "{\"opened\":false}");
+        return 1;
+    }
+
+    std::uint64_t sample = 0;
+    audio::AudioMixSource source = [&sample](std::vector<audio::f32>& block) {
+        block.resize(audio::kBlockSamples * audio::kOutputChannels);
+        constexpr double kTwoPi = 6.28318530717958647692;
+        for (audio::u32 i = 0; i < audio::kBlockSamples; i++) {
+            const auto value = static_cast<audio::f32>(
+                0.05 * std::sin(kTwoPi * 440.0 * static_cast<double>(sample) /
+                                static_cast<double>(kRate)));
+            block[static_cast<std::size_t>(i) * 2 + 0] = value;
+            block[static_cast<std::size_t>(i) * 2 + 1] = value;
+            ++sample;
+        }
+        return true;
+    };
+
+    if (!output.start()) {
+        fmt::print("audio probe : could not start the device: {}\n", sink.error());
+        output.shutdown();
+        write_text(path, "{\"opened\":true,\"started\":false}");
+        return 1;
+    }
+
+    for (int i = 0; i < kBlocks; i++) {
+        if (!output.pump(source, kRate)) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+
+    // Let the device consume what is queued, then close. Bounded so a device
+    // that never advances cannot hang the probe.
+    for (int i = 0; i < 200 && output.sink_queued_frames() > 0; i++) {
+        output.drain();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+
+    const char* driver = sink.driver_name();
+    output.shutdown();
+
+    const std::string json = fmt::format(
+        "{{\"opened\":true,\"started\":true,\"driver\":\"{}\",\"blocks\":{},"
+        "\"stats\":{}}}",
+        driver, kBlocks, output.stats_json());
+    if (!write_text(path, json)) {
+        fmt::print("audio probe : could not write {}\n", path);
+        return 1;
+    }
+
+    fmt::print("audio driver: {}\n", driver);
+    fmt::print("audio rate  : {} Hz\n", kRate);
+    fmt::print("audio blocks: {}\n", kBlocks);
+    fmt::print("audio probe : {}\n", path);
+    return 0;
 }
 
 void print_result(const cellforge::BootResult& r) {
@@ -34,22 +285,49 @@ void print_result(const cellforge::BootResult& r) {
         fmt::print("RSX vertex B : {}\n", r.rsx_vertex_bytes);
         fmt::print("RSX indices  : {}\n", r.rsx_index_values);
     }
+    if (r.rsx_flip_count != 0) {
+        fmt::print("RSX frames   : {}\n", r.rsx_flip_count);
+    }
+    if (r.rsx_run_ns != 0 && (r.rsx_flip_count != 0 || r.rsx_command_trace_entries != 0)) {
+        fmt::print("RSX run ms   : {:.3f}\n", static_cast<double>(r.rsx_run_ns) / 1'000'000.0);
+    }
+    if (r.rsx_command_trace_entries != 0) {
+        fmt::print("RSX trace    : {} entries ({} dropped)\n",
+                   r.rsx_command_trace_entries, r.rsx_command_trace_dropped);
+    }
     fmt::print("steps        : {}\n", r.steps);
+    if (r.watch_present) {
+        fmt::print("watch        : 0x{:08x} 0x{:08x} -> 0x{:08x}\n", r.watch_ea,
+                   r.watch_initial_word, r.watch_final_word);
+    }
+    if (!r.watched_import.empty()) {
+        fmt::print("import       : {}\n", r.watched_import);
+    }
     if (r.exited) {
         fmt::print("result       : exited with code {}\n", r.exit_code);
     } else if (r.illegal) {
         fmt::print("result       : illegal instruction at 0x{:08x}\n", r.illegal_pc);
+        fmt::print("fault        : {}\n", r.fetch_fault ? "fetch" : "decode");
+        fmt::print("instruction  : 0x{:08x}\n", r.illegal_word);
+        fmt::print("lr           : 0x{:08x}\n", r.illegal_lr);
+        fmt::print("ctr          : 0x{:08x}\n", r.illegal_ctr);
+        fmt::print("sp           : 0x{:08x}\n", r.illegal_sp);
+        if (!r.illegal_context.empty()) {
+            fmt::print("context      :\n{}", r.illegal_context);
+        }
         if (!r.unresolved_import.empty()) {
             fmt::print("import       : unresolved {}\n", r.unresolved_import);
         }
+    } else if (r.stopped) {
+        fmt::print("result       : stopped by host loop\n");
     } else if (r.halted) {
         fmt::print("result       : halted (syscall/signal {})\n", r.cpu_signal);
     } else if (r.step_limit) {
-		if (r.machine == 21) {
-			fmt::print("result       : step limit reached at 0x{:08x}\n", r.final_pc);
-		} else {
-			fmt::print("result       : step limit reached\n");
-		}
+        if (r.machine == 21) {
+            fmt::print("result       : step limit reached at 0x{:08x}\n", r.final_pc);
+        } else {
+            fmt::print("result       : step limit reached\n");
+        }
     }
     fmt::print("{}", r.loaded ? "exit: 0\n" : "exit: 1\n");
 }
@@ -59,41 +337,174 @@ void print_result(const cellforge::BootResult& r) {
 int main(int argc, char* argv[]) {
     cellforge::init_logging();
 
-    if (argc == 2 && std::string_view(argv[1]) == "--version") {
+    Options options;
+    std::string error;
+    if (!parse_options(argc, argv, options, error)) {
+        fmt::print("error: {}\n", error);
+        print_banner();
+        return 1;
+    }
+    if (options.version) {
         fmt::print("CellForge {}\n", cellforge::version());
         return 0;
     }
-
-    const bool capture_rsx = argc == 4 && std::string_view(argv[1]) == "--capture-rsx";
-    if (argc != 2 && !capture_rsx) {
+    if (options.help) {
+        print_banner();
+        return 0;
+    }
+    if (!options.audio_probe.empty()) {
+        return run_audio_probe(options.audio_probe);
+    }
+    if (options.image.empty()) {
         print_banner();
         return 1;
     }
 
-    const char* image = capture_rsx ? argv[3] : argv[1];
+    const bool debug_run = !options.capture_rsx.empty() || !options.dump_frame.empty() ||
+                           !options.rsx_stats.empty() || !options.rsx_trace.empty();
+    const std::uint64_t max_steps =
+        options.max_steps != 0
+            ? options.max_steps
+            : options.run_frames != 0 ? 1ull << 28 : debug_run ? 1ull << 26 : 1ull << 22;
+
+    cellforge::EmulatedDevices devices;
+    cellforge::input::sdl::InputSystem input(devices.pad());
+
+    std::unique_ptr<cellforge::audio::SdlAudioSink> audio_sink;
+    std::unique_ptr<cellforge::audio::HostAudioOutput> audio_output;
+    std::unique_ptr<cellforge::audio::GuestAudioBridge> audio_bridge;
+    std::unique_ptr<cellforge::SdlFramePresenter> presenter;
+    bool audio_ready = false;
+
+    cellforge::SystemLoop loop;
+    if (options.run_frames != 0) {
+        if (options.audio) {
+            audio_sink = std::make_unique<cellforge::audio::SdlAudioSink>();
+            audio_output = std::make_unique<cellforge::audio::HostAudioOutput>(*audio_sink);
+            if (!audio_output->open()) {
+                fmt::print("audio loop  : no output device: {}\n", audio_sink->error());
+            } else if (!audio_output->start()) {
+                fmt::print("audio loop  : could not start the device: {}\n", audio_sink->error());
+            } else {
+                audio_ready = true;
+                audio_bridge = std::make_unique<cellforge::audio::GuestAudioBridge>(
+                    devices.audio(), *audio_output);
+            }
+        }
+        if (options.window) {
+            presenter = std::make_unique<cellforge::SdlFramePresenter>();
+            if (!presenter->open("CellForge", 1280, 720)) {
+                fmt::print("window      : could not open: {}\n", presenter->error());
+            }
+        }
+
+        cellforge::SystemLoop::Config config;
+        config.max_frames = options.run_frames;
+        cellforge::SystemLoop::Hooks hooks;
+        hooks.pump_input = [&input] { input.poll(); };
+        if (audio_ready) {
+            hooks.pump_audio = [&] {
+                if (audio_bridge)
+                    audio_bridge->pump();
+            };
+        }
+        hooks.present = [&](const cellforge::FrameView& frame) {
+            if (presenter && !presenter->present(frame))
+                loop.request_stop();
+        };
+        hooks.shutdown = [&] {
+            audio_bridge.reset();
+            if (audio_output)
+                audio_output->shutdown();
+            audio_output.reset();
+            audio_sink.reset();
+            if (presenter)
+                presenter->close();
+        };
+        loop.set_config(config);
+        loop.set_hooks(hooks);
+
+        devices.set_frame_callback([&loop](const cellforge::kernel::GcmFrame& frame) {
+            cellforge::FrameView view;
+            view.number = frame.number;
+            view.width = frame.image_width != 0 ? frame.image_width : frame.width;
+            view.height = frame.image_height != 0 ? frame.image_height : frame.height;
+            view.guest_ns = frame.guest_ns;
+            if (frame.rgba8 && frame.image_width != 0 && frame.image_height != 0) {
+                const std::size_t bytes = static_cast<std::size_t>(frame.image_width) *
+                                          frame.image_height * 4;
+                view.rgba8 = std::span<const std::uint8_t>(frame.rgba8, bytes);
+            }
+            return loop.on_frame(view);
+        });
+    } else {
+        devices.set_host_tick([&input] { input.poll(); });
+    }
+
     const cellforge::BootResult r =
-        cellforge::boot_image(image, capture_rsx ? 1ull << 26 : 1ull << 22);
+        cellforge::boot_image(options.image, max_steps, &devices);
+    if (options.run_frames != 0)
+        loop.shutdown();
     print_result(r);
-    if (capture_rsx) {
+    if (options.run_frames != 0)
+        fmt::print("system loop  : {}\n", loop.stats_json());
+
+    bool missing_artifact = false;
+    if (!options.capture_rsx.empty()) {
         if (r.rsx_first_shader_capture_json.empty()) {
             fmt::print("RSX capture : no draw was captured\n");
-            return r.ok ? 2 : 1;
-        }
-        std::ofstream out(argv[2], std::ios::binary);
-        if (!out || !(out << r.rsx_first_shader_capture_json << '\n')) {
-            fmt::print("RSX capture : could not write {}\n", argv[2]);
+            missing_artifact = true;
+        } else if (!write_text(options.capture_rsx, r.rsx_first_shader_capture_json)) {
+            fmt::print("RSX capture : could not write {}\n", options.capture_rsx);
             return 1;
+        } else {
+            fmt::print("RSX capture : {}\n", options.capture_rsx);
         }
-        fmt::print("RSX capture : {}\n", argv[2]);
         if (!r.rsx_first_cpu_frame_ppm.empty()) {
-            const std::string frame_path = std::string(argv[2]) + ".ppm";
-            std::ofstream frame(frame_path, std::ios::binary);
-            if (!frame || !(frame << r.rsx_first_cpu_frame_ppm)) {
+            const std::string frame_path = options.capture_rsx + ".ppm";
+            if (!write_text(frame_path, r.rsx_first_cpu_frame_ppm, false)) {
                 fmt::print("RSX frame   : could not write {}\n", frame_path);
                 return 1;
             }
             fmt::print("RSX frame   : {}\n", frame_path);
         }
     }
-    return r.ok ? 0 : 1;
+
+    if (!options.dump_frame.empty()) {
+        if (r.rsx_first_cpu_frame_ppm.empty()) {
+            fmt::print("RSX frame   : no CPU frame was captured\n");
+            missing_artifact = true;
+        } else if (!write_text(options.dump_frame, r.rsx_first_cpu_frame_ppm, false)) {
+            fmt::print("RSX frame   : could not write {}\n", options.dump_frame);
+            return 1;
+        } else {
+            fmt::print("RSX frame   : {}\n", options.dump_frame);
+        }
+    }
+
+    if (!options.rsx_stats.empty()) {
+        if (r.rsx_stats_json.empty()) {
+            fmt::print("RSX stats   : no statistics were captured\n");
+            missing_artifact = true;
+        } else if (!write_text(options.rsx_stats, r.rsx_stats_json)) {
+            fmt::print("RSX stats   : could not write {}\n", options.rsx_stats);
+            return 1;
+        } else {
+            fmt::print("RSX stats   : {}\n", options.rsx_stats);
+        }
+    }
+
+    if (!options.rsx_trace.empty()) {
+        if (r.rsx_command_trace_json.empty()) {
+            fmt::print("RSX trace   : no command trace was captured\n");
+            missing_artifact = true;
+        } else if (!write_text(options.rsx_trace, r.rsx_command_trace_json)) {
+            fmt::print("RSX trace   : could not write {}\n", options.rsx_trace);
+            return 1;
+        } else {
+            fmt::print("RSX trace   : {}\n", options.rsx_trace);
+        }
+    }
+
+    return r.ok ? (missing_artifact ? 2 : 0) : 1;
 }

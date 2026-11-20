@@ -66,6 +66,10 @@ PpuInstruction ppu_decode(u32 w)
 		{
 			i.rc0 = true;
 		}
+		else if (primary == 0x0c)
+		{
+			i.rc0 = false;
+		}
 		if (primary == 0x02 || primary == 0x03)
 		{
 			i.bo = (w >> 21) & 0x1f; // TO field: bits 6..10 (MSB)
@@ -96,7 +100,50 @@ PpuInstruction ppu_decode(u32 w)
 
 	case 0x04: // VX-form
 		i.xo = w & 0x7ff;
-		i.op = i.xo == 0x4c4 ? PpuOpcode::VXOR : PpuOpcode::UNK;
+		switch (i.xo)
+		{
+		case 0x4c4: i.op = PpuOpcode::VXOR; break;
+		case 0x484: i.op = PpuOpcode::VOR; break;
+		case 0x38c: i.op = PpuOpcode::VSPLTISW; break;
+		case 0x34a: i.op = PpuOpcode::VCFSX; break;
+		case 0x184: i.op = PpuOpcode::VSLW; break;
+		case 0x28c: i.op = PpuOpcode::VSPLTW; break;
+		case 0x00a: i.op = PpuOpcode::VADDFP; break;
+		case 0x14a: i.op = PpuOpcode::VRSQRTEFP; break;
+		case 0x08c: i.op = PpuOpcode::VMRGHW; break;
+		case 0x18c: i.op = PpuOpcode::VMRGLW; break;
+		case 0x10a: i.op = PpuOpcode::VREFP; break;
+		case 0x04a: i.op = PpuOpcode::VSUBFP; break;
+		case 0x044: case 0x444: i.op = PpuOpcode::VANDC; break;
+		case 0x0c6: case 0x4c6: i.op = PpuOpcode::VCMPEQFP; break;
+		case 0x2c6: case 0x6c6: i.op = PpuOpcode::VCMPGTFP; break;
+		default:
+			if ((i.xo & 0x3f) == 0x2c)
+			{
+				i.op = PpuOpcode::VSLDOI;
+			}
+			else if ((i.xo & 0x3f) == 0x2e)
+			{
+				i.op = PpuOpcode::VMADDFP;
+			}
+			else if ((i.xo & 0x3f) == 0x2f)
+			{
+				i.op = PpuOpcode::VNMSUBFP;
+			}
+			else if ((i.xo & 0x3f) == 0x2a)
+			{
+				i.op = PpuOpcode::VSEL;
+			}
+			else if ((i.xo & 0x3f) == 0x2b)
+			{
+				i.op = PpuOpcode::VPERM;
+			}
+			else
+			{
+				i.op = PpuOpcode::UNK;
+			}
+			break;
+		}
 		break;
 
 	case 0x12: // B
@@ -187,6 +234,15 @@ PpuInstruction ppu_decode(u32 w)
 		case 0x056: i.op = PpuOpcode::DCBF; break;
 		case 0x057: i.op = PpuOpcode::LBZX; break;
 		case 0x067: i.op = PpuOpcode::LVX; break;
+		case 0x207: i.op = PpuOpcode::LVLX; break;
+		case 0x227: i.op = PpuOpcode::LVRX; break;
+		case 0x287: i.op = PpuOpcode::STVLX; break;
+		case 0x2a7: i.op = PpuOpcode::STVRX; break;
+		case 0x307: i.op = PpuOpcode::LVLX; break;
+		case 0x327: i.op = PpuOpcode::LVRX; break;
+		case 0x387: i.op = PpuOpcode::STVLX; break;
+		case 0x3a7: i.op = PpuOpcode::STVRX; break;
+		case 0x0c7: i.op = PpuOpcode::STVEWX; break;
 		case 0x068: i.op = PpuOpcode::NEG;  break;
 		case 0x077: i.op = PpuOpcode::LBZUX; break;
 		case 0x07c: i.op = PpuOpcode::NOR; break;
@@ -271,10 +327,15 @@ PpuInstruction ppu_decode(u32 w)
 		case 0x316: i.op = PpuOpcode::LHBRX; break;
 		case 0x318: i.op = PpuOpcode::SRAW; break;
 		case 0x31a: i.op = PpuOpcode::SRAD; break;
-		case 0x338: i.op = PpuOpcode::SRAWI; break;
+		case 0x338:
+			i.op = PpuOpcode::SRAWI;
+			i.sh32 = rb;
+			break;
 		case 0x33a:
 		case 0x33b:
-			i.op = PpuOpcode::SRADI; break;
+			i.op = PpuOpcode::SRADI;
+			i.sh64 = ((w >> 1) & 1) << 5 | rb;
+			break;
 		case 0x356: i.op = PpuOpcode::EIEIO; break;
 		case 0x396: i.op = PpuOpcode::STHBRX; break;
 		case 0x39a: i.op = PpuOpcode::EXTSH; break;

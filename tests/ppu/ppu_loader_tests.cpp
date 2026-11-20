@@ -456,6 +456,41 @@ TEST(PpuElfLoader, ReportsAnUnresolvedImport)
 	EXPECT_EQ(r.unresolved_import, expected.str());
 }
 
+TEST(PpuElfLoader, ResolvesNetworkingStartupImportsWithoutWedging)
+{
+	struct NetworkImport
+	{
+		std::string library;
+		u32 fnid;
+	};
+
+	const NetworkImport imports[] = {
+	    {"sys_net", cellforge::device::generate_fnid("sys_net_initialize_network_ex")},
+	    {"cellNetCtl", cellforge::device::generate_fnid("cellNetCtlInit")},
+	};
+
+	for (const NetworkImport& spec : imports)
+	{
+		SCOPED_TRACE(spec.library);
+		std::vector<u8> code;
+		append_word(code, testutil::b_form(0x100, false, true));
+		append_word(code, testutil::d_form(14, 11, 0, 3));
+		append_word(code, testutil::sc_form());
+		const std::vector<u8> elf = build_import_elf(code, {{spec.library, spec.fnid, 0x10100, false}});
+
+		const cellforge::BootResult r = cellforge::boot_elf(elf.data(), elf.size(), 64);
+		ASSERT_TRUE(r.ok) << r.error;
+		EXPECT_TRUE(r.loaded);
+		EXPECT_EQ(r.imports, 1u);
+		EXPECT_TRUE(r.exited);
+		EXPECT_EQ(r.exit_code, 0);
+		EXPECT_EQ(r.steps, 4u);
+		EXPECT_FALSE(r.illegal);
+		EXPECT_FALSE(r.step_limit);
+		EXPECT_TRUE(r.unresolved_import.empty());
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Synthetic negative / edge cases
 // ---------------------------------------------------------------------------

@@ -47,6 +47,8 @@ AudioError CellAudio::init() {
         return AudioError::already_init;
     }
     reset_ports();
+    global_counter_ = 0;
+    last_timestamp_us_ = 0;
     init_ = true;
     return AudioError::ok;
 }
@@ -56,6 +58,7 @@ AudioError CellAudio::quit() {
         return AudioError::not_init;
     }
     // Ports are left as they are; only the init flag drops (cellAudio.cpp:1233).
+    index_writer_ = nullptr;
     init_ = false;
     return AudioError::ok;
 }
@@ -92,6 +95,9 @@ AudioError CellAudio::port_open(const AudioPortParam& param, u32& port_num) {
                  static_cast<u32>(sizeof(f32));
     slot->samples.assign(slot->size / sizeof(f32), 0.0f);
     slot->cur_pos = 0;
+    slot->global_counter = global_counter_;
+    slot->active_counter = 0;
+    slot->timestamp_us = last_timestamp_us_;
 
     slot->level = (param.attr & kPortAttrInitLevel) ? param.level : 1.0f;
 
@@ -389,6 +395,176 @@ AudioError CellAudio::mix(std::vector<f32>& out, AudioChannelCount channels,
 
 AudioError CellAudio::mix_stereo(std::vector<f32>& out) const {
     return mix(out, AudioChannelCount::stereo, AudioChannelCount::stereo);
+}
+
+AudioError CellAudio::mix_and_advance(std::vector<f32>& out, AudioChannelCount channels,
+                                      AudioChannelCount downmix, u64 timestamp_us) {
+    const AudioError mixed = mix(out, channels, downmix);
+    if (mixed != AudioError::ok) {
+        return mixed;
+    }
+
+    for (AudioPort& p : ports_) {
+        if (p.state != PortState::started) {
+            continue;
+        }
+
+        const u32 base = p.block_offset(0);
+        const u32 count = p.block_size();
+        if (count != 0) {
+            std::fill(p.samples.begin() + base, p.samples.begin() + base + count, 0.0f);
+        }
+
+        p.global_counter = global_counter_;
+        ++p.active_counter;
+        p.timestamp_us = timestamp_us;
+        if (p.num_blocks != 0) {
+            p.cur_pos = (p.cur_pos + 1) % p.num_blocks;
+        }
+        if (index_writer_) {
+            index_writer_(p.number, static_cast<u32>(p.cur_pos));
+        }
+    }
+
+    last_timestamp_us_ = timestamp_us;
+    ++global_counter_;
+    dispatch_notify_events();
+    return AudioError::ok;
+}
+
+AudioError CellAudio::mix_stereo_and_advance(std::vector<f32>& out, u64 timestamp_us) {
+    return mix_and_advance(out, AudioChannelCount::stereo, AudioChannelCount::stereo,
+                           timestamp_us);
+}
+
+AudioError CellAudio::set_notify_event_queue(u64 key, u32 flags, u32 queue_id) {
+    if (!init_) {
+        return AudioError::not_init;
+    }
+    for (const NotifyQueue& q : notify_queues_) {
+        if (q.key == key) {
+            return AudioError::trans_event;
+        }
+    }
+
+    NotifyQueue q;
+    q.key = key;
+    q.flags = flags;
+    q.queue_id = queue_id;
+    q.source = kNotifySourceBase | (next_notify_source_++ & 0xffff'ffffull);
+    q.start_period = global_counter_;
+    notify_queues_.push_back(q);
+    return AudioError::ok;
+}
+
+AudioError CellAudio::remove_notify_event_queue(u64 key, u32 flags) {
+    if (!init_) {
+        return AudioError::not_init;
+    }
+    for (auto it = notify_queues_.begin(); it != notify_queues_.end(); ++it) {
+        if (it->key != key) {
+            continue;
+        }
+        if (it->flags != flags) {
+            return AudioError::trans_event;
+        }
+        notify_queues_.erase(it);
+        return AudioError::ok;
+    }
+    return AudioError::trans_event;
+}
+
+void CellAudio::send_ack(u64 data3) {
+    for (NotifyQueue& q : notify_queues_) {
+        if (q.source == data3) {
+            q.ack_timestamp = global_counter_;
+            return;
+        }
+    }
+}
+
+void CellAudio::dispatch_notify_events() {
+    if (notify_queues_.empty() || !notify_sink_) {
+        return;
+    }
+
+    const u64 period = global_counter_;
+    const std::vector<NotifyQueue> queues = notify_queues_;
+    for (const NotifyQueue& q : queues) {
+        if ((q.flags & kEventFlagNoMix) != 0) {
+            continue;
+        }
+
+        u64 periods = 1;
+        if ((q.flags & kEventFlagDecimate2) != 0) {
+            periods *= 2;
+        }
+        if ((q.flags & kEventFlagDecimate4) != 0) {
+            periods *= 4;
+        }
+        if (((period ^ q.start_period) & (periods - 1)) != 0) {
+            continue;
+        }
+
+        const u64 data3 = (q.flags & kEventFlagBeforeMix) != 0 ? q.source : 0;
+        notify_sink_(q.queue_id, q.source, kEventMix, 0, data3);
+    }
+}
+
+AudioError CellAudio::port_block_tag(u32 port_num, u64 block_no, u64& tag) const {
+    if (!init_) {
+        return AudioError::not_init;
+    }
+    if (port_num >= kPortCount) {
+        return AudioError::param;
+    }
+
+    const AudioPort& p = ports_[port_num];
+    if (p.state == PortState::closed) {
+        return AudioError::port_not_open;
+    }
+    if (block_no >= p.num_blocks) {
+        return AudioError::param;
+    }
+
+    // Kept in the reference's left-to-right order (cellAudio.cpp:1564), even
+    // though asking for a block behind the cursor underflows it.
+    tag = p.global_counter + block_no - p.cur_pos;
+    return AudioError::ok;
+}
+
+AudioError CellAudio::port_timestamp(u32 port_num, u64 tag, u64& stamp) const {
+    if (!init_) {
+        return AudioError::not_init;
+    }
+    if (port_num >= kPortCount) {
+        return AudioError::param;
+    }
+
+    const AudioPort& p = ports_[port_num];
+    if (p.state == PortState::closed) {
+        return AudioError::port_not_open;
+    }
+    if (p.global_counter < tag) {
+        return AudioError::tag_not_found;
+    }
+
+    const u64 delta = p.global_counter - tag;
+    stamp = p.timestamp_us - delta * kBlockPeriodUs;
+    return AudioError::ok;
+}
+
+AudioError CellAudio::bind_guest_memory(u64 buffer_base, u64 index_base) {
+    if (init_) {
+        return AudioError::already_init;
+    }
+    if (buffer_base == 0 || index_base == 0) {
+        return AudioError::param;
+    }
+
+    buffer_base_ = buffer_base;
+    index_base_ = index_base;
+    return AudioError::ok;
 }
 
 } // namespace cellforge::audio

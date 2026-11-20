@@ -101,6 +101,19 @@ TEST(PpuArithmetic, AddicCarry)
 	EXPECT_EQ(cr0(s), 0b0100);
 }
 
+TEST(PpuArithmetic, AddicDoesNotSetCr)
+{
+	MemorySpace mem;
+	PpuState s{mem};
+
+	s.gpr[4] = 0x05e00080;
+	s.cr_saturate_field(0, false, false, true, false);
+	auto r = run_inst(s, d_form(0x0c, 5, 4, 0x197f));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.gpr[5], 0x05e019ff);
+	EXPECT_EQ(cr0(s), 0b0010);
+}
+
 TEST(PpuArithmetic, Subfic)
 {
 	MemorySpace mem;
@@ -272,6 +285,27 @@ TEST(PpuArithmetic, Multiply)
 	r = run_inst(s, x_form(0x049, 3, 4, 5));
 	EXPECT_TRUE(executed_ok(r));
 	EXPECT_EQ(s.gpr[3], 0);
+
+	// mulhw r3, r4, r5 uses only the low 32 bits: 0x40000000 * 4 -> 1
+	s.gpr[4] = 0xdeadbeef40000000ull;
+	s.gpr[5] = 4;
+	r = run_inst(s, x_form(0x04b, 3, 4, 5));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.gpr[3], 1);
+
+	// mulhw of -1 * 2 -> 0xFFFFFFFF, zero-extended into the doubleword
+	s.gpr[4] = 0xffffffffull;
+	s.gpr[5] = 2;
+	r = run_inst(s, x_form(0x04b, 3, 4, 5));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.gpr[3], 0xffffffffull);
+
+	// mulhwu of 0xFFFFFFFF * 2 -> 0x1FFFFFFFE -> high 1
+	s.gpr[4] = 0x1ffffffffull;
+	s.gpr[5] = 2;
+	r = run_inst(s, x_form(0x00b, 3, 4, 5));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.gpr[3], 1);
 
 	// mullw r3, r4, r5 (32-bit operands): 3 * 2
 	s.gpr[4] = 0xdeadbeef00000003ull;
@@ -492,6 +526,36 @@ TEST(PpuArithmetic, Shifts)
 	r = run_inst(s, x_form(0x31a, 4, 3, 5));
 	EXPECT_TRUE(executed_ok(r));
 	EXPECT_EQ(s.gpr[3], U64);
+	EXPECT_FALSE(s.xer_ca());
+
+	// srawi r3, r4, 6 (X-form: the SH field sits in the rb slot)
+	s.gpr[4] = 0x10000;
+	r = run_inst(s, x_form(0x338, 4, 3, 6));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.gpr[3], 0x400ull);
+	EXPECT_FALSE(s.xer_ca());
+
+	// srawi r4, r4, 3 (rd == rs): -8 >> 3 = -1 exactly, CA clear
+	s.gpr[4] = 0xFFFFFFFFFFFFFFF8ull;
+	r = run_inst(s, x_form(0x338, 4, 4, 3));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.gpr[4], U64);
+	EXPECT_FALSE(s.xer_ca());
+
+	// srawi r3, r4, 1: -1 >> 1 = -1, CA set (non-zero bits shifted out)
+	s.gpr[4] = U64;
+	r = run_inst(s, x_form(0x338, 4, 3, 1));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.gpr[3], U64);
+	EXPECT_TRUE(s.xer_ca());
+
+	// sradi r3, r4, 40 (XS-form: SH bit 5 lives in bit 30 of the word)
+	s.gpr[4] = 1ull << 62;
+	r = run_inst(s,
+	             (31u << 26) | (4u << 21) | (3u << 16) | ((40 & 0x1f) << 11) |
+	                 (0x19du << 2) | (((40 >> 5) & 1) << 1));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.gpr[3], 1ull << 22);
 	EXPECT_FALSE(s.xer_ca());
 }
 

@@ -5,8 +5,10 @@
 
 namespace cellforge::pad {
 
-// Registers `cellPad` and every export the pad model implements, resolving
-// guest pointers through the registry's `MemorySpace`.
+// Registers `cellPad` and every export the input model implements, resolving
+// guest pointers through the registry's `MemorySpace`. The guest-visible
+// `sys_io` library carries the pad exports plus the keyboard and mouse entry
+// points, matching the console's export layout.
 //
 // The 19 exports registered here are the subset of RPCS3's 21 `cellPad*`
 // entry points that the model actually answers. `cellPadPeriphGetInfo`,

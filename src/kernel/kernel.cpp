@@ -14,9 +14,14 @@
 #include "../spu/state.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <sstream>
+#include <vector>
 
 namespace cellforge::kernel {
 
@@ -36,6 +41,70 @@ static bool read_guest_cstr(ppu::PpuState& s, u32 addr, std::string& out,
                             bool allow_empty = false);
 
 namespace {
+
+char ascii_lower(char c)
+{
+	return static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+}
+
+bool sysutil_send_failed(u32 result)
+{
+	return result == kCellSysutilErrorValue || result == kCellSysutilErrorBusy;
+}
+
+bool has_sysutil_callback(const u32 callbacks[4])
+{
+	return callbacks[0] != 0 || callbacks[1] != 0 || callbacks[2] != 0 || callbacks[3] != 0;
+}
+
+bool path_equal_ci(std::string_view a, std::string_view b)
+{
+	if (a.size() != b.size())
+	{
+		return false;
+	}
+	for (std::size_t i = 0; i < a.size(); ++i)
+	{
+		if (ascii_lower(a[i]) != ascii_lower(b[i]))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+bool path_starts_with_ci(std::string_view path, std::string_view prefix)
+{
+	if (path.size() < prefix.size())
+	{
+		return false;
+	}
+	return path_equal_ci(path.substr(0, prefix.size()), prefix);
+}
+
+void trace_syscall(const ppu::PpuState& s, const SyscallEntry& e)
+{
+	static const bool enabled = []() {
+		const char* value = std::getenv("CELLFORGE_TRACE_SYSCALLS");
+		return value != nullptr && value[0] != '\0';
+	}();
+	if (!enabled || std::strncmp(e.name.data(), "sys_fs_", 7) != 0)
+	{
+		return;
+	}
+	static std::size_t count = 0;
+	if (++count > 5000)
+	{
+		return;
+	}
+	std::fprintf(stderr,
+	             "syscall %s pc=0x%08x r3=0x%llx r4=0x%llx r5=0x%llx r6=0x%llx\n",
+	             e.name.data(), static_cast<u32>(s.nia),
+	             static_cast<unsigned long long>(s.gpr[3]),
+	             static_cast<unsigned long long>(s.gpr[4]),
+	             static_cast<unsigned long long>(s.gpr[5]),
+	             static_cast<unsigned long long>(s.gpr[6]));
+}
 
 // Copies one PpuState's register/control image into another. Both states must
 // share the same MemorySpace (the reference member is intentionally skipped).
@@ -110,6 +179,23 @@ bool write_be_u32(ppu::PpuState& s, u32 ea, u32 v)
 	return true;
 }
 
+// Writes a NUL-terminated guest string into a fixed-size buffer, zero-filling
+// the remainder so callers never leak stale guest bytes. An empty `size` or an
+// invalid range fails without touching guest memory.
+static bool write_guest_string(ppu::PpuState& s, u32 ea, u64 size,
+                               std::string_view value)
+{
+	if (ea == 0 || size == 0 || size > 0xffffffffull || !s.mem.valid(ea, static_cast<u32>(size)))
+	{
+		return false;
+	}
+	u8* p = s.mem.ptr(ea);
+	std::memset(p, 0, static_cast<std::size_t>(size));
+	const std::size_t n = std::min<std::size_t>(value.size(), static_cast<std::size_t>(size) - 1);
+	std::memcpy(p, value.data(), n);
+	return true;
+}
+
 u32 read_be_u32(ppu::PpuState& s, u32 ea)
 {
 	const u8* p = s.mem.cptr(ea);
@@ -149,6 +235,32 @@ u64 read_be_u64(ppu::PpuState& s, u32 ea)
 		v = (v << 8) | u64{p[i]};
 	}
 	return v;
+}
+
+// Resolve a PPU thread entry. On the ELFv1 ABI a function pointer is the
+// address of an 8-byte descriptor `{u32 code; u32 toc}`; sys_ppu_thread_create
+// callers pass that descriptor, not the code word. Hand-written fixtures pass
+// code directly, so fall back when the pointed-to words do not look like a
+// descriptor. RPCS3 does this in `ppu_thread_param_t::entry.opd()`.
+u64 resolve_entry_opd(ppu::PpuState& s, u64 entry, u64& toc)
+{
+	toc = 0;
+	if (entry > 0xffffffffull || !s.mem.valid(static_cast<u32>(entry), 8))
+	{
+		return entry;
+	}
+	const u32 code = read_be_u32(s, static_cast<u32>(entry));
+	const u32 candidate_toc = read_be_u32(s, static_cast<u32>(entry) + 4);
+	const bool toc_in_range = ((candidate_toc >= 0x00e00000u &&
+	                            candidate_toc < 0x01100000u) ||
+	                           (s.gpr[2] != 0 && candidate_toc == s.gpr[2])) &&
+	                          (candidate_toc & 3u) == 0;
+	if (code == 0 || (code & 3u) != 0 || code >= 0x10000000u || !toc_in_range)
+	{
+		return entry;
+	}
+	toc = candidate_toc;
+	return code;
 }
 
 // sys_event_flag_wait/trywait mode validation (RPCS3 `lv2_event_flag::check_mode`).
@@ -588,6 +700,7 @@ PpuKernel::PpuKernel()
 	  console_(&std::cerr)
 {
 	board_storage_.fill(0xFF); // RPCS3 seeds the board-storage flash with 0xFF
+	reset_storage_mounts();
 	reset_memory();
 	reset_mmapper();
 	reset_fs();
@@ -633,8 +746,72 @@ void PpuKernel::reset_memory()
 	mem_allocs_.clear();
 	mem_free_.clear();
 	mem_free_.push_back(KernelMemRange{kUserAllocStart, kUserAllocEnd - kUserAllocStart});
+	for (const KernelMemRange& r : mem_reserved_)
+	{
+		subtract_reserved_range(r);
+	}
 	mem_containers_.clear();
 	mem_default_used_ = kPrimaryStackSize; // primary stack reservation (RPCS3 take())
+}
+
+void PpuKernel::subtract_reserved_range(const KernelMemRange& res)
+{
+	std::vector<KernelMemRange> out;
+	const u64 ra = res.addr;
+	const u64 rb = ra + res.size;
+	for (const KernelMemRange& r : mem_free_)
+	{
+		const u64 a = r.addr;
+		const u64 b = a + r.size;
+		if (rb <= a || ra >= b)
+		{
+			out.push_back(r);
+			continue;
+		}
+		if (a < ra)
+		{
+			out.push_back(KernelMemRange{static_cast<u32>(a), static_cast<u32>(ra - a)});
+		}
+		if (rb < b)
+		{
+			out.push_back(KernelMemRange{static_cast<u32>(rb), static_cast<u32>(b - rb)});
+		}
+	}
+	mem_free_.swap(out);
+}
+
+void PpuKernel::reserve_user_memory_range(u32 addr, u64 size)
+{
+	const u64 start = std::max<u64>(addr, kUserAllocStart);
+	const u64 end = std::min<u64>(static_cast<u64>(addr) + size, kUserAllocEnd);
+	if (start >= end)
+	{
+		return;
+	}
+	mem_reserved_.push_back(KernelMemRange{static_cast<u32>(start), static_cast<u32>(end - start)});
+	std::sort(mem_reserved_.begin(), mem_reserved_.end(),
+	          [](const KernelMemRange& a, const KernelMemRange& b) { return a.addr < b.addr; });
+	std::vector<KernelMemRange> merged;
+	for (const KernelMemRange& r : mem_reserved_)
+	{
+		if (!merged.empty() &&
+		    static_cast<u64>(merged.back().addr) + merged.back().size >= r.addr)
+		{
+			const u64 merged_end = std::max<u64>(
+				static_cast<u64>(merged.back().addr) + merged.back().size,
+				static_cast<u64>(r.addr) + r.size);
+			merged.back().size = static_cast<u32>(merged_end - merged.back().addr);
+		}
+		else
+		{
+			merged.push_back(r);
+		}
+	}
+	mem_reserved_.swap(merged);
+	for (const KernelMemRange& r : mem_reserved_)
+	{
+		subtract_reserved_range(r);
+	}
 }
 
 void PpuKernel::reset_mmapper()
@@ -684,13 +861,22 @@ void PpuKernel::reset_run_state()
 	reset_mmapper();
 	reset_prx();
 	reset_gcm();
+	content_dir_.clear();
 	video_out_resolution_id_ = kCellVideoOutResolution720;
 	video_out_aspect_ = kCellVideoOutAspect16x9;
 	video_out_format_ = 0;
 	video_out_pitch_ = 1280u * 4u;
 	std::fill(std::begin(sysutil_callbacks_), std::end(sysutil_callbacks_), 0u);
 	std::fill(std::begin(sysutil_userdata_), std::end(sysutil_userdata_), 0u);
+	sysutil_pending_callbacks_.clear();
+	sysutil_callback_read_count_ = 0;
+	sysutil_drawing_cb_started_ = false;
+	sysutil_host_drawing_active_ = false;
+	sysutil_host_menu_active_ = false;
+	sysutil_host_exit_requested_ = false;
 	next_sync_id_ = 1;
+	sys_heaps_.clear();
+	next_sys_heap_id_ = 1;
 	process_sdk_version_ = 0;
 	processes_.clear();
 	next_pid_ = pid_ + 1;
@@ -719,6 +905,7 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	{
 		return {};
 	}
+	trace_syscall(state, *e);
 
 	// The thread and mutex/cond wait syscalls manage the scheduler table built
 	// by `run`; a bare state (no table) can only service the object creators,
@@ -1179,15 +1366,29 @@ s32 PpuKernel::find_raw_spu(u32 id) const
 
 u32 PpuKernel::pick_next_ready()
 {
-	// `ready_` is a FIFO; scan it for the minimum priority (lower = higher
-	// priority). Ties keep FIFO order because `best` only changes on a strict
-	// improvement.
-	u32 best = ready_.front();
+	// `ready_` is a FIFO; scan it for the minimum effective priority (lower =
+	// higher priority). Ties keep FIFO order because `best` only changes on a
+	// strict improvement. A waiting thread ages toward the best ready priority,
+	// so a busy high-priority thread cannot starve workers, while equal-priority
+	// peers keep FIFO turns.
+	u32 best_priority = threads_[ready_.front()].priority;
 	for (const u32 idx : ready_)
 	{
-		if (threads_[idx].priority < threads_[best].priority)
+		best_priority = std::min(best_priority, threads_[idx].priority);
+	}
+	u32 best = ready_.front();
+	u32 best_effective = threads_[best].priority -
+	                     std::min(threads_[best].ready_age,
+	                              threads_[best].priority - best_priority);
+	for (const u32 idx : ready_)
+	{
+		const u32 effective =
+		    threads_[idx].priority -
+		    std::min(threads_[idx].ready_age, threads_[idx].priority - best_priority);
+		if (effective < best_effective)
 		{
 			best = idx;
+			best_effective = effective;
 		}
 	}
 	return best;
@@ -1306,8 +1507,34 @@ DispatchResult PpuKernel::handle_ppu_thread_create(ppu::PpuState& s)
 		return DispatchResult::Continue;
 	}
 
-	const u32 tid = next_tid_++;
+	// Friendly sys_ppu_thread_create allocates a per-thread TLS block before
+	// entering LV2, mirroring rpcs3's ppu_alloc_tls(). The block belongs to the
+	// creator (like param->tls in sys 52) and includes the static 0x7000-byte
+	// window addressed at negative offsets from r13.
+	u32 tls_block = 0;
+	u32 tls_block_size = 0;
+	u32 tls_tp_offset = 0;
+	if (tls_mem_size_ != 0)
+	{
+		const u32 image_span = std::max(tls_mem_size_, kTlsStaticWindow);
+		tls_tp_offset = kTlsSysAreaSize + image_span;
+		tls_block_size = (tls_tp_offset + 15u) & ~15u;
+		tls_block = alloc_mem(tls_block_size, 16, 0);
+		if (tls_block == 0)
+		{
+			s.gpr[3] = kCellEnomem;
+			return DispatchResult::Continue;
+		}
+		u8* p = s.mem.ptr(tls_block);
+		std::memset(p, 0, tls_block_size);
+		if (tls_seg_size_ != 0 && tls_seg_ea_ != 0 &&
+		    s.mem.valid(tls_seg_ea_, tls_seg_size_))
+		{
+			std::memcpy(p + kTlsSysAreaSize, s.mem.ptr(tls_seg_ea_), tls_seg_size_);
+		}
+	}
 
+	const u32 tid = next_tid_++;
 	// Out-params are written into the caller's context *before* the table is
 	// grown: `push_back` may reallocate `threads_` and invalidate `s`. The tid
 	// is a u64 out-param (sys_ppu_thread_t), written big-endian like LV2.
@@ -1323,10 +1550,23 @@ DispatchResult PpuKernel::handle_ppu_thread_create(ppu::PpuState& s)
 	child.stack_size = stacksize;
 	child.name = name;
 	// Entry ABI: r3 = thread arg, r1 = top of stack, LR = 0 (the thread must
-	// call sys_ppu_thread_exit explicitly, like real LV2).
+	// call sys_ppu_thread_exit explicitly, like real LV2). `entry` names an
+	// ELFv1 function descriptor; its second word is the thread's TOC.
+	u64 entry_toc = 0;
+	child.ctx.nia = resolve_entry_opd(s, entry, entry_toc);
+	if (entry_toc != 0)
+	{
+		child.ctx.gpr[2] = entry_toc;
+	}
 	child.ctx.gpr[3] = arg;
 	child.ctx.gpr[1] = base + stacksize;
-	child.ctx.nia = entry;
+	if (tls_block != 0)
+	{
+		child.tls_ea = tls_block;
+		child.tls_size = tls_block_size;
+		child.tls_external = true;
+		child.ctx.gpr[13] = static_cast<u64>(tls_block) + tls_tp_offset;
+	}
 	// Host attachments are properties of the machine, not of one thread: a
 	// child must be able to reach the same far-jump table and the kernel that
 	// services its syscalls. The scheduler refreshes `kernel` each quantum, but
@@ -1497,7 +1737,12 @@ DispatchResult PpuKernel::handle_ppu_thread_create_debug(ppu::PpuState& s)
 	child.ctx.gpr[3] = arg;
 	child.ctx.gpr[4] = unk;
 	child.ctx.gpr[1] = base + stack_size;
-	child.ctx.nia = entry;
+	u64 entry_toc = 0;
+	child.ctx.nia = resolve_entry_opd(s, entry, entry_toc);
+	if (entry_toc != 0)
+	{
+		child.ctx.gpr[2] = entry_toc;
+	}
 	if (tls != 0)
 	{
 		// Pre-built TLS area from the creator: preset r13 at start, but mark
@@ -1905,13 +2150,47 @@ u32 PpuKernel::sync_try_lock(u32 mi, u32 t_idx)
 
 void PpuKernel::wake_thread(u32 idx)
 {
-	// Resume a (sync-)blocked thread at the sc word it halted on.
+	// Resume a (sync-)blocked thread at the sc word it halted on. A far jump
+	// that parked the thread already positioned `nia` at the continuation.
 	PpuVirtualThread& t = threads_[idx];
 	t.ctx.gpr[3] = kCellOk;
-	t.ctx.nia += 4;
+	if (!t.resume_no_advance)
+	{
+		t.ctx.nia += 4;
+	}
+	t.resume_no_advance = false;
+	t.ctx.blocked = false;
 	t.ctx.syscall = 0;
 	t.ctx.halted = false;
 	ready_.push_back(idx);
+}
+
+void PpuKernel::lwmutex_guest_update(ppu::PpuState& s, const KernelLwmutex& m,
+                                    u32 owner_tid)
+{
+	// PRX-created lwmutexes expose their owner/recursive depth in guest memory;
+	// the guest fast path and diagnostics read that block directly.
+	if (m.control_ea == 0 || !s.mem.valid(m.control_ea, 0x14))
+	{
+		return;
+	}
+	write_be_u32(s, m.control_ea + 0x00, owner_tid);
+	write_be_u32(s, m.control_ea + 0x0c, m.recursive_count);
+}
+
+void PpuKernel::wake_due_sleepers()
+{
+	for (u32 i = 0; i < threads_.size(); i++)
+	{
+		PpuVirtualThread& t = threads_[i];
+		if (!t.sleeping || t.sleep_until_ns > guest_time_ns_)
+		{
+			continue;
+		}
+		t.sleeping = false;
+		t.sleep_until_ns = 0;
+		wake_thread(i);
+	}
 }
 
 void PpuKernel::handoff_cond_waiter(u32 cond_i, u32 w)
@@ -1919,6 +2198,13 @@ void PpuKernel::handoff_cond_waiter(u32 cond_i, u32 w)
 	// A signaled cond waiter re-competes for the associated mutex: own it
 	// immediately if free, otherwise queue behind existing mutex waiters.
 	KernelMutex& m = mutexes_[find_mutex(conds_[cond_i].mutex_id)];
+	if (std::getenv("CELLFORGE_TRACE_SYNC") != nullptr)
+	{
+		std::fprintf(stderr,
+		             "cond_handoff cond=%u waiter=%u owned=%u owner=%u count=%u mwait=%zu\n",
+		             conds_[cond_i].id, w, m.owned ? 1u : 0u,
+		             static_cast<u32>(m.owner), m.lock_count, m.waiters.size());
+	}
 	if (!m.owned)
 	{
 		m.owned = true;
@@ -1936,6 +2222,13 @@ void PpuKernel::release_mutex(u32 mi)
 	// The current owner drops one hold; the final hold either transfers to the
 	// next mutex waiter (which resumes as the new owner) or frees the mutex.
 	KernelMutex& m = mutexes_[mi];
+	if (std::getenv("CELLFORGE_TRACE_SYNC") != nullptr)
+	{
+		std::fprintf(stderr,
+		             "mutex_release id=%u owner=%u count=%u mwait=%zu thread=%u\n",
+		             m.id, static_cast<u32>(m.owner), m.lock_count,
+		             m.waiters.size(), current_);
+	}
 	if (m.lock_count > 1)
 	{
 		m.lock_count--;
@@ -2031,6 +2324,13 @@ DispatchResult PpuKernel::handle_mutex_lock(ppu::PpuState& s)
 		s.gpr[3] = rc;
 		return DispatchResult::Continue;
 	}
+	if (std::getenv("CELLFORGE_TRACE_SYNC") != nullptr)
+	{
+		std::fprintf(stderr, "mutex_lock_block id=%u thread=%u owner=%u count=%u\n",
+		             mutexes_[static_cast<std::size_t>(i)].id, current_,
+		             static_cast<u32>(mutexes_[static_cast<std::size_t>(i)].owner),
+		             mutexes_[static_cast<std::size_t>(i)].lock_count);
+	}
 	mutexes_[static_cast<std::size_t>(i)].waiters.push_back(current_);
 	return DispatchResult::Blocked;
 }
@@ -2121,6 +2421,12 @@ DispatchResult PpuKernel::handle_cond_wait(ppu::PpuState& s)
 	// mutex. It is released (handed to the next mutex waiter if any) while the
 	// caller sleeps; a signal re-queues it on the mutex, ownership returning
 	// when the mutex next frees.
+	if (std::getenv("CELLFORGE_TRACE_SYNC") != nullptr)
+	{
+		std::fprintf(stderr, "cond_wait id=%u thread=%u lr=0x%08x\n",
+		             static_cast<u32>(s.gpr[3]), current_,
+		             static_cast<u32>(s.lr));
+	}
 	const s32 ci = find_cond(static_cast<u32>(s.gpr[3]));
 	if (ci < 0)
 	{
@@ -2158,6 +2464,12 @@ DispatchResult PpuKernel::handle_cond_wait(ppu::PpuState& s)
 
 DispatchResult PpuKernel::handle_cond_signal(ppu::PpuState& s)
 {
+	if (std::getenv("CELLFORGE_TRACE_SYNC") != nullptr)
+	{
+		std::fprintf(stderr, "cond_signal id=%u thread=%u lr=0x%08x\n",
+		             static_cast<u32>(s.gpr[3]), current_,
+		             static_cast<u32>(s.lr));
+	}
 	const s32 ci = find_cond(static_cast<u32>(s.gpr[3]));
 	if (ci < 0)
 	{
@@ -2263,6 +2575,12 @@ DispatchResult PpuKernel::handle_semaphore_create(ppu::PpuState& s)
 	sem.id = next_sync_id_++;
 	sem.count = initial_val;
 	sem.max = max_val;
+	if (std::getenv("CELLFORGE_TRACE_SYNC") != nullptr)
+	{
+		std::fprintf(stderr, "sem_create id=%u thread=%u init=%d max=%d lr=0x%08x\n",
+		             sem.id, current_, initial_val, max_val,
+		             static_cast<u32>(s.lr));
+	}
 
 	// Out-param, then grow (push_back may reallocate `semaphores_`).
 	write_be_u32(s, id_ptr, sem.id);
@@ -2334,6 +2652,12 @@ DispatchResult PpuKernel::handle_semaphore_post(ppu::PpuState& s)
 {
 	// sys_semaphore_post(id, count): each post token either wakes one waiter
 	// (FIFO) or adds to the available count. Overflow beyond `max` is EBUSY.
+	if (std::getenv("CELLFORGE_TRACE_SYNC") != nullptr)
+	{
+		std::fprintf(stderr, "sem_post id=%u count=%u lr=0x%08x\n",
+		             static_cast<u32>(s.gpr[3]), static_cast<u32>(s.gpr[4]),
+		             static_cast<u32>(s.lr));
+	}
 	const s32 i = find_sem(static_cast<u32>(s.gpr[3]));
 	if (i < 0)
 	{
@@ -2606,6 +2930,7 @@ DispatchResult PpuKernel::handle_event_queue_create(ppu::PpuState& s)
 	//                        u64 ipc_key, s32 size)
 	const u32 id_ptr = static_cast<u32>(s.gpr[3]);
 	const u32 attr_ptr = static_cast<u32>(s.gpr[4]);
+	const u64 ipc_key = s.gpr[5];
 	const s32 size = static_cast<s32>(s.gpr[6]);
 	if (id_ptr == 0 || attr_ptr == 0 || !s.mem.valid(id_ptr, 4) || !s.mem.valid(attr_ptr, 16))
 	{
@@ -2630,6 +2955,11 @@ DispatchResult PpuKernel::handle_event_queue_create(ppu::PpuState& s)
 		s.gpr[3] = kCellEinval;
 		return DispatchResult::Continue;
 	}
+	if (ipc_key != 0 && find_event_queue_by_key(ipc_key) != 0)
+	{
+		s.gpr[3] = kCellEexist;
+		return DispatchResult::Continue;
+	}
 
 	KernelEventQueue q;
 	q.alive = true;
@@ -2638,6 +2968,7 @@ DispatchResult PpuKernel::handle_event_queue_create(ppu::PpuState& s)
 	q.type = type;
 	q.size = static_cast<u32>(size);
 	q.name = read_be_u64(s, attr_ptr + 8); // name_u64
+	q.ipc_key = ipc_key;
 
 	// Out-param, then grow (push_back may reallocate `event_queues_`).
 	write_be_u32(s, id_ptr, q.id);
@@ -3268,13 +3599,32 @@ DispatchResult PpuKernel::handle_lwmutex_lock(ppu::PpuState& s)
 		return DispatchResult::Continue;
 	}
 	KernelLwmutex& m = lwmutexes_[static_cast<std::size_t>(i)];
+	if (m.owner == static_cast<s32>(current_))
+	{
+		if (m.recursive != kSyncRecursive)
+		{
+			s.gpr[3] = kCellEdeadlk;
+			return DispatchResult::Continue;
+		}
+		if (m.recursive_count == 0xffffffffu)
+		{
+			s.gpr[3] = kCellEkresource;
+			return DispatchResult::Continue;
+		}
+		++m.recursive_count;
+		lwmutex_guest_update(s, m, current_thread_id());
+		s.gpr[3] = kCellOk;
+		return DispatchResult::Continue;
+	}
 	const bool free = m.owner == kLwmutexNoOwner && m.waiters.empty();
 	if (free)
 	{
 		m.owner = static_cast<s32>(current_);
+		m.recursive_count = 0;
 		// A pending unlock2 shutdown bit makes this acquisition report EBUSY.
 		s.gpr[3] = m.ebusy_pending ? kCellEbusy : kCellOk;
 		m.ebusy_pending = false;
+		lwmutex_guest_update(s, m, current_thread_id());
 		return DispatchResult::Continue;
 	}
 	m.waiters.push_back(LwmutexWaiter{current_, false});
@@ -3294,6 +3644,8 @@ DispatchResult PpuKernel::handle_lwmutex_trylock(ppu::PpuState& s)
 	if (free && !m.ebusy_pending)
 	{
 		m.owner = static_cast<s32>(current_);
+		m.recursive_count = 0;
+		lwmutex_guest_update(s, m, current_thread_id());
 		s.gpr[3] = kCellOk;
 		return DispatchResult::Continue;
 	}
@@ -3317,12 +3669,16 @@ DispatchResult PpuKernel::handle_lwmutex_unlock(ppu::PpuState& s)
 		const u32 w = m.waiters.front().thread;
 		m.waiters.erase(m.waiters.begin());
 		m.owner = static_cast<s32>(w);
+		m.recursive_count = 0;
+		lwmutex_guest_update(s, m, threads_[w].id);
 		wake_thread(w); // resumes the blocked lock with CELL_OK
 		s.gpr[3] = kCellOk;
 		return DispatchResult::Continue;
 	}
 	m.owner = kLwmutexNoOwner;
+	m.recursive_count = 0;
 	m.ebusy_pending = false; // a plain unlock clears any pending unlock2 bit
+	lwmutex_guest_update(s, m, 0xFFFFFFFFu);
 	s.gpr[3] = kCellOk;
 	return DispatchResult::Continue;
 }
@@ -3343,13 +3699,17 @@ DispatchResult PpuKernel::handle_lwmutex_unlock2(ppu::PpuState& s)
 		const u32 w = m.waiters.front().thread;
 		m.waiters.erase(m.waiters.begin());
 		m.owner = static_cast<s32>(w);
+		m.recursive_count = 0;
+		lwmutex_guest_update(s, m, threads_[w].id);
 		wake_thread(w);
 		threads_[w].ctx.gpr[3] = kCellEbusy; // the woken lock reports EBUSY
 		s.gpr[3] = kCellOk;
 		return DispatchResult::Continue;
 	}
 	m.owner = kLwmutexNoOwner;
+	m.recursive_count = 0;
 	m.ebusy_pending = true;
+	lwmutex_guest_update(s, m, 0xFFFFFFFFu);
 	s.gpr[3] = kCellOk;
 	return DispatchResult::Continue;
 }
@@ -3811,8 +4171,24 @@ DispatchResult PpuKernel::handle_timer_disconnect_event_queue(ppu::PpuState& s)
 
 DispatchResult PpuKernel::handle_timer_usleep(ppu::PpuState& s)
 {
-	// sys_timer_usleep(u64 usec): advance the virtual clock and fire timers.
+	// sys_timer_usleep(u64 usec). With a scheduler table the caller leaves the
+	// ready queue until virtual time reaches the deadline; the idle path then
+	// fast-forwards to it, so lower-priority threads get a turn. A bare state
+	// (direct dispatch in tests) keeps the old advance-clock semantics.
+	service_gcm(s);
 	const u64 ns = s.gpr[3] * 1000;
+	if (!threads_.empty() && current_ < threads_.size())
+	{
+		if (ns != 0)
+		{
+			threads_[current_].sleeping = true;
+			threads_[current_].sleep_until_ns = guest_time_ns_ + ns;
+			s.gpr[3] = kCellOk;
+			return DispatchResult::Blocked;
+		}
+		s.gpr[3] = kCellOk;
+		return DispatchResult::ThreadYield;
+	}
 	if (ns != 0)
 	{
 		guest_time_ns_ += ns;
@@ -3824,9 +4200,22 @@ DispatchResult PpuKernel::handle_timer_usleep(ppu::PpuState& s)
 
 DispatchResult PpuKernel::handle_timer_sleep(ppu::PpuState& s)
 {
-	// sys_timer_sleep(u32 sec)
+	// sys_timer_sleep(u32 sec): same blocking model as sys_timer_usleep.
+	service_gcm(s);
 	const u32 secs = static_cast<u32>(s.gpr[3]);
 	const u64 ns = u64{secs} * 1000000000ull;
+	if (!threads_.empty() && current_ < threads_.size())
+	{
+		if (ns != 0)
+		{
+			threads_[current_].sleeping = true;
+			threads_[current_].sleep_until_ns = guest_time_ns_ + ns;
+			s.gpr[3] = kCellOk;
+			return DispatchResult::Blocked;
+		}
+		s.gpr[3] = kCellOk;
+		return DispatchResult::ThreadYield;
+	}
 	if (ns != 0)
 	{
 		guest_time_ns_ += ns;
@@ -5018,6 +5407,11 @@ DispatchResult PpuKernel::handle_process_exit2(ppu::PpuState& s)
 	// tables are about to be rebuilt below.
 	const s32 fi = find_fs_file(argv[0]);
 	if (fi < 0)
+	{
+		s.gpr[3] = kCellEnoent;
+		return DispatchResult::Continue;
+	}
+	if (!materialize_fs_file(static_cast<std::size_t>(fi)))
 	{
 		s.gpr[3] = kCellEnoent;
 		return DispatchResult::Continue;
@@ -6459,16 +6853,6 @@ static bool read_guest_name(ppu::PpuState& s, u32 addr, std::string& out)
 	return true;
 }
 
-// Strips trailing separators, keeping at least the root "/" (slice Q).
-static std::string normalize_fs_path(std::string path)
-{
-	while (path.size() > 1 && path.back() == '/')
-	{
-		path.pop_back();
-	}
-	return path;
-}
-
 // Returns the parent directory of a normalized path: "" for a top-level name
 // and "/" for a direct child of root (slice Q).
 static std::string fs_parent_path(std::string_view path)
@@ -6490,6 +6874,13 @@ s32 PpuKernel::find_fs_file(std::string_view path) const
 	for (std::size_t i = 0; i < fs_files_.size(); i++)
 	{
 		if (fs_files_[i].alive && fs_files_[i].path == path)
+		{
+			return static_cast<s32>(i);
+		}
+	}
+	for (std::size_t i = 0; i < fs_files_.size(); i++)
+	{
+		if (fs_files_[i].alive && path_equal_ci(fs_files_[i].path, path))
 		{
 			return static_cast<s32>(i);
 		}
@@ -6518,6 +6909,13 @@ s32 PpuKernel::find_fs_dir_entry(std::string_view path) const
 			return static_cast<s32>(i);
 		}
 	}
+	for (std::size_t i = 0; i < fs_dir_paths_.size(); i++)
+	{
+		if (path_equal_ci(fs_dir_paths_[i], path))
+		{
+			return static_cast<s32>(i);
+		}
+	}
 	return -1;
 }
 
@@ -6535,7 +6933,7 @@ bool PpuKernel::fs_is_dir(std::string_view path) const
 	prefix.push_back('/');
 	for (const KernelFsFile& f : fs_files_)
 	{
-		if (f.alive && f.path.compare(0, prefix.size(), prefix) == 0)
+		if (f.alive && path_starts_with_ci(f.path, prefix))
 		{
 			return true;
 		}
@@ -6553,19 +6951,120 @@ bool PpuKernel::fs_dir_has_children(std::string_view path) const
 	prefix.push_back('/');
 	for (const KernelFsFile& f : fs_files_)
 	{
-		if (f.alive && f.path.compare(0, prefix.size(), prefix) == 0)
+		if (f.alive && path_starts_with_ci(f.path, prefix))
 		{
 			return true;
 		}
 	}
 	for (const std::string& d : fs_dir_paths_)
 	{
-		if (d != path && d.compare(0, prefix.size(), prefix) == 0)
+		if (d != path && path_starts_with_ci(d, prefix))
 		{
 			return true;
 		}
 	}
 	return false;
+}
+
+u64 PpuKernel::fs_file_size(const KernelFsFile& file)
+{
+	return file.loaded ? static_cast<u64>(file.data.size()) : file.size;
+}
+
+bool PpuKernel::materialize_fs_file(std::size_t index)
+{
+	KernelFsFile& file = fs_files_[index];
+	if (file.loaded)
+	{
+		return true;
+	}
+	if (!storage_seed_.read_file)
+	{
+		return false;
+	}
+	std::vector<u8> data;
+	std::string error;
+	const std::string_view source = file.source_path.empty() ? file.path : file.source_path;
+	if (!storage_seed_.read_file(source, data, error))
+	{
+		return false;
+	}
+	file.data = std::move(data);
+	file.size = file.data.size();
+	file.loaded = true;
+	return true;
+}
+
+void PpuKernel::load_storage_seed()
+{
+	auto add_dir = [this](const std::string& path) {
+		if (path.empty() || path == "/")
+		{
+			return;
+		}
+		for (std::size_t slash = path.find('/', 1); slash != std::string::npos;
+		     slash = path.find('/', slash + 1))
+		{
+			if (find_fs_dir_entry(std::string_view(path).substr(0, slash)) < 0)
+			{
+				fs_dir_paths_.push_back(path.substr(0, slash));
+			}
+		}
+		if (find_fs_dir_entry(path) < 0)
+		{
+			fs_dir_paths_.push_back(path);
+		}
+	};
+
+	for (const StorageSeedEntry& entry : storage_seed_.entries)
+	{
+		std::string path;
+		std::string error;
+		if (!VirtualStorage::canonicalize(entry.path, path, error) || path.empty() ||
+		    path == "/")
+		{
+			continue;
+		}
+		if (entry.directory)
+		{
+			add_dir(path);
+			continue;
+		}
+		const std::size_t slash = path.rfind('/');
+		if (slash != std::string::npos && slash != 0)
+		{
+			add_dir(path.substr(0, slash));
+		}
+		if (find_fs_file(path) >= 0)
+		{
+			continue;
+		}
+		fs_files_.push_back(KernelFsFile{path, {}, entry.source_path.empty() ? path : entry.source_path,
+		                                 entry.size, false, true});
+	}
+	for (const StorageSeedFile& file : storage_seed_.files)
+	{
+		std::string path;
+		std::string error;
+		if (!VirtualStorage::canonicalize(file.path, path, error) || path.empty())
+		{
+			continue;
+		}
+		const s32 index = find_fs_file(path);
+		if (index < 0)
+		{
+			fs_files_.push_back(KernelFsFile{path, file.data, path, file.data.size(), true, true});
+		}
+		else
+		{
+			KernelFsFile& existing = fs_files_[static_cast<std::size_t>(index)];
+			existing.data = file.data;
+			existing.source_path = path;
+			existing.size = file.data.size();
+			existing.loaded = true;
+			existing.alive = true;
+		}
+	}
 }
 
 void PpuKernel::reset_fs()
@@ -6575,6 +7074,380 @@ void PpuKernel::reset_fs()
 	fs_dirs_.clear();
 	fs_fds_.clear();
 	next_fd_ = 1;
+	load_storage_seed();
+}
+
+bool PpuKernel::mount_storage(std::string guest_root, std::string source_root, bool read_only)
+{
+	return storage_.mount(std::move(guest_root), std::move(source_root), read_only);
+}
+
+void PpuKernel::reset_storage_mounts()
+{
+	storage_.clear();
+	storage_.mount("/dev_hdd0", "/dev_hdd0", false);
+	storage_.mount("/dev_bdvd", "/dev_bdvd", true);
+}
+
+bool PpuKernel::configure_title_storage(std::string title_id, std::string app_home_source,
+                                        std::string disc_root)
+{
+	if (title_id.empty() || title_id.find('/') != std::string::npos ||
+	    title_id.find('\\') != std::string::npos || title_id == "." || title_id == ".." ||
+	    title_id.find(':') != std::string::npos)
+	{
+		return false;
+	}
+	if (app_home_source.empty())
+	{
+		app_home_source = "/dev_hdd0/game/" + title_id + "/USRDIR";
+	}
+	if (disc_root.empty())
+	{
+		disc_root = "/dev_bdvd/PS3_GAME";
+	}
+	if (!mount_storage("/app_home", app_home_source, false))
+	{
+		return false;
+	}
+	const std::string save_root =
+	    "/dev_hdd0/home/00000001/savedata/" + title_id;
+	if (!seed_storage_directory(app_home_source) || !seed_storage_directory(disc_root) ||
+	    !seed_storage_directory(save_root))
+	{
+		return false;
+	}
+	title_id_ = std::move(title_id);
+	return true;
+}
+
+void PpuKernel::set_storage_seed(StorageSeed seed)
+{
+	storage_seed_ = std::move(seed);
+	reset_fs();
+}
+
+bool PpuKernel::seed_storage_file(std::string path, std::vector<u8> data)
+{
+	const ResolvedStoragePath resolved = storage_.resolve(path);
+	if (!resolved.valid || resolved.path.empty() || resolved.path == "/")
+	{
+		return false;
+	}
+	path = resolved.path;
+	const std::size_t slash = path.rfind('/');
+	if (slash != std::string::npos && slash != 0)
+	{
+		seed_storage_directory(path.substr(0, slash));
+	}
+	const s32 index = find_fs_file(path);
+	if (index < 0)
+	{
+		fs_files_.push_back(KernelFsFile{path, data, path, data.size(), true, true});
+	}
+	else
+	{
+		KernelFsFile& existing = fs_files_[static_cast<std::size_t>(index)];
+		existing.data = data;
+		existing.source_path = path;
+		existing.size = data.size();
+		existing.loaded = true;
+		existing.alive = true;
+	}
+
+	bool stored = false;
+	for (StorageSeedFile& file : storage_seed_.files)
+	{
+		if (file.path == path)
+		{
+			file.data = std::move(data);
+			stored = true;
+			break;
+		}
+	}
+	if (!stored)
+	{
+		storage_seed_.files.push_back(StorageSeedFile{path, std::move(data)});
+	}
+	return true;
+}
+
+bool PpuKernel::seed_storage_directory(std::string path)
+{
+	const ResolvedStoragePath resolved = storage_.resolve(path);
+	if (!resolved.valid)
+	{
+		return false;
+	}
+	path = resolved.path;
+	if (path.empty())
+	{
+		return true;
+	}
+	if (path == "/")
+	{
+		return true;
+	}
+
+	std::vector<std::string> directories;
+	for (std::size_t slash = path.find('/', 1); slash != std::string::npos;
+	     slash = path.find('/', slash + 1))
+	{
+		directories.push_back(path.substr(0, slash));
+	}
+	directories.push_back(path);
+	for (const std::string& directory : directories)
+	{
+		if (find_fs_dir_entry(directory) < 0)
+		{
+			fs_dir_paths_.push_back(directory);
+		}
+		bool in_seed = false;
+		for (const StorageSeedEntry& entry : storage_seed_.entries)
+		{
+			if (entry.path == directory)
+			{
+				in_seed = true;
+				break;
+			}
+		}
+		if (!in_seed)
+		{
+			storage_seed_.entries.push_back(StorageSeedEntry{directory, {}, 0, true});
+		}
+	}
+	return true;
+}
+
+StorageSeed PpuKernel::storage_snapshot()
+{
+	StorageSeed snapshot;
+	snapshot.read_file = storage_seed_.read_file;
+	for (const std::string& directory : fs_dir_paths_)
+	{
+		snapshot.entries.push_back(StorageSeedEntry{directory, {}, 0, true});
+	}
+	for (const KernelFsFile& file : fs_files_)
+	{
+		if (!file.alive)
+		{
+			continue;
+		}
+		snapshot.entries.push_back(StorageSeedEntry{
+			file.path, file.source_path.empty() ? file.path : file.source_path, fs_file_size(file),
+			false});
+		if (file.loaded)
+		{
+			snapshot.files.push_back(StorageSeedFile{file.path, file.data});
+		}
+	}
+	return snapshot;
+}
+
+bool PpuKernel::valid_save_data_name(std::string_view name, bool directory)
+{
+	const std::size_t max = directory ? kCellSaveDataDirNameMax : kCellSaveDataFileNameMax;
+	if (name.empty() || name.size() >= max || name == "." || name == "..")
+	{
+		return false;
+	}
+	if (directory)
+	{
+		if (name.front() == '_')
+		{
+			return false;
+		}
+		for (char c : name)
+		{
+			if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_')
+			{
+				continue;
+			}
+			return false;
+		}
+		return true;
+	}
+	if (name.front() == '.')
+	{
+		return false;
+	}
+	for (char c : name)
+	{
+		if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+		    (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.')
+		{
+			continue;
+		}
+		return false;
+	}
+	return true;
+}
+
+std::string PpuKernel::save_data_root() const
+{
+	if (title_id_.empty())
+	{
+		return {};
+	}
+	return "/dev_hdd0/home/00000001/savedata/" + title_id_;
+}
+
+bool PpuKernel::save_data_subpath(std::string_view dir_name, std::string_view file_name,
+                                  std::string& out) const
+{
+	if (!valid_save_data_name(dir_name, true))
+	{
+		return false;
+	}
+	const std::string root = save_data_root();
+	if (root.empty())
+	{
+		return false;
+	}
+	std::string guest = root + "/" + std::string(dir_name);
+	if (!file_name.empty())
+	{
+		if (!valid_save_data_name(file_name, false))
+		{
+			return false;
+		}
+		guest += "/" + std::string(file_name);
+	}
+	const ResolvedStoragePath root_resolved = storage_.resolve(root);
+	const ResolvedStoragePath resolved = storage_.resolve(guest);
+	if (!root_resolved.valid || root_resolved.read_only || !resolved.valid ||
+	    resolved.read_only)
+	{
+		return false;
+	}
+	if (resolved.path == root_resolved.path)
+	{
+		if (!file_name.empty())
+		{
+			return false;
+		}
+	}
+	else if (resolved.path.rfind(root_resolved.path + "/", 0) != 0)
+	{
+		return false;
+	}
+	out = resolved.path;
+	return true;
+}
+
+bool PpuKernel::save_data_directory_exists(std::string_view dir_name) const
+{
+	std::string path;
+	return save_data_subpath(dir_name, {}, path) && fs_is_dir(path);
+}
+
+bool PpuKernel::save_data_write_file(std::string_view dir_name, std::string_view file_name,
+                                     std::vector<u8> data)
+{
+	std::string path;
+	if (!save_data_subpath(dir_name, file_name, path))
+	{
+		return false;
+	}
+	return seed_storage_file(std::move(path), std::move(data));
+}
+
+bool PpuKernel::save_data_read_file(std::string_view dir_name, std::string_view file_name,
+                                    std::vector<u8>& out)
+{
+	std::string path;
+	if (!save_data_subpath(dir_name, file_name, path))
+	{
+		return false;
+	}
+	const s32 index = find_fs_file(path);
+	if (index < 0 || !materialize_fs_file(static_cast<std::size_t>(index)))
+	{
+		return false;
+	}
+	out = fs_files_[static_cast<std::size_t>(index)].data;
+	return true;
+}
+
+bool PpuKernel::save_data_delete(std::string_view dir_name)
+{
+	std::string path;
+	if (!save_data_subpath(dir_name, {}, path) || !fs_is_dir(path))
+	{
+		return false;
+	}
+	const std::string prefix = path + "/";
+	auto under = [&](const std::string& candidate) {
+		return candidate == path || candidate.rfind(prefix, 0) == 0;
+	};
+	for (KernelFsFile& file : fs_files_)
+	{
+		if (file.alive && under(file.path))
+		{
+			file.alive = false;
+		}
+	}
+	fs_dir_paths_.erase(std::remove_if(fs_dir_paths_.begin(), fs_dir_paths_.end(), under),
+	                    fs_dir_paths_.end());
+	storage_seed_.entries.erase(
+	    std::remove_if(storage_seed_.entries.begin(), storage_seed_.entries.end(),
+	                   [&](const StorageSeedEntry& entry) { return under(entry.path); }),
+	    storage_seed_.entries.end());
+	storage_seed_.files.erase(
+	    std::remove_if(storage_seed_.files.begin(), storage_seed_.files.end(),
+	                   [&](const StorageSeedFile& file) { return under(file.path); }),
+	    storage_seed_.files.end());
+	return true;
+}
+
+std::vector<std::string> PpuKernel::save_data_directories() const
+{
+	std::vector<std::string> out;
+	const std::string root = save_data_root();
+	if (root.empty())
+	{
+		return out;
+	}
+	const ResolvedStoragePath root_resolved = storage_.resolve(root);
+	if (!root_resolved.valid)
+	{
+		return out;
+	}
+	const std::string prefix = root_resolved.path + "/";
+	for (const std::string& path : fs_dir_paths_)
+	{
+		if (path.rfind(prefix, 0) != 0)
+		{
+			continue;
+		}
+		const std::string name = path.substr(prefix.size());
+		if (!name.empty() && name.find('/') == std::string::npos)
+		{
+			out.push_back(name);
+		}
+	}
+	std::sort(out.begin(), out.end());
+	out.erase(std::unique(out.begin(), out.end()), out.end());
+	return out;
+}
+
+u32 PpuKernel::save_data_size_kb(std::string_view dir_name)
+{
+	std::string path;
+	if (!save_data_subpath(dir_name, {}, path) || !fs_is_dir(path))
+	{
+		return 0;
+	}
+	const std::string prefix = path + "/";
+	u64 total = 0;
+	for (const KernelFsFile& file : fs_files_)
+	{
+		if (file.alive && file.path.rfind(prefix, 0) == 0)
+		{
+			total += fs_file_size(file);
+		}
+	}
+	return static_cast<u32>((total + 1023) / 1024);
 }
 
 DispatchResult PpuKernel::handle_fs_open(ppu::PpuState& s)
@@ -6583,7 +7456,8 @@ DispatchResult PpuKernel::handle_fs_open(ppu::PpuState& s)
 	// the guest path directly. `mode`/`arg`/`size` are only meaningful for
 	// sdata/edata files, which are out of scope here.
 	const u32 path_ptr = static_cast<u32>(s.gpr[3]);
-	const s32 flags = static_cast<s32>(static_cast<u32>(s.gpr[4]));
+	const s32 requested_flags = static_cast<s32>(static_cast<u32>(s.gpr[4]));
+	s32 flags = requested_flags;
 	const u32 fd_ptr = static_cast<u32>(s.gpr[5]);
 
 	if (fd_ptr == 0 || !s.mem.valid(fd_ptr, 4))
@@ -6599,12 +7473,29 @@ DispatchResult PpuKernel::handle_fs_open(ppu::PpuState& s)
 		s.gpr[3] = (path_ptr == 0 || !s.mem.valid(path_ptr, 1)) ? kCellEfault : kCellEinval;
 		return DispatchResult::Continue;
 	}
+	const ResolvedStoragePath resolved = storage_.resolve(path);
+	if (!resolved.valid)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	path = resolved.path;
+	if (std::getenv("CELLFORGE_TRACE_FS") != nullptr)
+	{
+		std::fprintf(stderr, "fs_open path=\"%s\" flags=0x%x\n", path.c_str(),
+		             static_cast<u32>(flags));
+	}
 	// Unknown flag bits and the reserved access mode (0000003) are EINVAL.
 	const s32 known = kFsOAccmode | kFsOCreat | kFsOExcl | kFsOTrunc | kFsOAppend | kFsOUnk;
 	if ((flags & ~known) != 0 || (flags & kFsOAccmode) == kFsOAccmode)
 	{
 		s.gpr[3] = kCellEinval;
 		return DispatchResult::Continue;
+	}
+	if (resolved.read_only)
+	{
+		flags &= ~(kFsOAccmode | kFsOCreat | kFsOExcl | kFsOTrunc | kFsOAppend);
+		flags |= kFsORdonly;
 	}
 
 	s32 fi = find_fs_file(path);
@@ -6615,12 +7506,17 @@ DispatchResult PpuKernel::handle_fs_open(ppu::PpuState& s)
 			s.gpr[3] = kCellEisdir;
 			return DispatchResult::Continue;
 		}
+		if (resolved.read_only && (requested_flags & kFsOCreat) != 0)
+		{
+			s.gpr[3] = kCellEperm;
+			return DispatchResult::Continue;
+		}
 		if ((flags & kFsOCreat) == 0)
 		{
 			s.gpr[3] = kCellEnoent;
 			return DispatchResult::Continue;
 		}
-		fs_files_.push_back(KernelFsFile{path, {}});
+		fs_files_.push_back(KernelFsFile{path, {}, path, 0, true, true});
 		fi = static_cast<s32>(fs_files_.size() - 1);
 	}
 	else if ((flags & kFsOCreat) != 0 && (flags & kFsOExcl) != 0)
@@ -6631,7 +7527,10 @@ DispatchResult PpuKernel::handle_fs_open(ppu::PpuState& s)
 
 	if ((flags & kFsOTrunc) != 0)
 	{
-		fs_files_[static_cast<std::size_t>(fi)].data.clear();
+		KernelFsFile& file = fs_files_[static_cast<std::size_t>(fi)];
+		file.data.clear();
+		file.size = 0;
+		file.loaded = true;
 	}
 
 	if (fs_open_fd_count() >= kFsMaxOpenFds)
@@ -6690,8 +7589,14 @@ DispatchResult PpuKernel::handle_fs_read(ppu::PpuState& s)
 	}
 
 	KernelFsFd& f = fs_fds_[static_cast<std::size_t>(xi)];
+	if (!materialize_fs_file(f.file))
+	{
+		write_be_u64(s, nread_ptr, 0);
+		s.gpr[3] = kCellEnoent;
+		return DispatchResult::Continue;
+	}
 	const std::vector<u8>& data = fs_files_[f.file].data;
-	const u64 remaining = data.size() - f.pos;
+	const u64 remaining = f.pos < data.size() ? data.size() - f.pos : 0;
 	const u32 n = static_cast<u32>(std::min<u64>(nbytes, remaining));
 	if (n != 0)
 	{
@@ -6746,13 +7651,20 @@ DispatchResult PpuKernel::handle_fs_write(ppu::PpuState& s)
 
 	KernelFsFd& f = fs_fds_[static_cast<std::size_t>(xi)];
 	KernelFsFile& file = fs_files_[f.file];
+	if (!materialize_fs_file(f.file))
+	{
+		write_be_u64(s, nwrite_ptr, 0);
+		s.gpr[3] = kCellEnoent;
+		return DispatchResult::Continue;
+	}
 	if ((f.flags & kFsOAppend) != 0)
 	{
 		f.pos = file.data.size();
 	}
-	file.data.resize(f.pos + nbytes);
+	file.data.resize(std::max<u64>(file.data.size(), f.pos + nbytes));
 	std::memcpy(file.data.data() + f.pos, s.mem.cptr(buf), static_cast<std::size_t>(nbytes));
 	f.pos += nbytes;
+	file.size = file.data.size();
 	write_be_u64(s, nwrite_ptr, nbytes);
 	s.gpr[3] = kCellOk;
 	return DispatchResult::Continue;
@@ -6819,7 +7731,7 @@ void PpuKernel::collect_fs_dir_entries(std::string_view path,
 		{
 			rest = f.path;
 		}
-		else if (f.path.compare(0, prefix.size(), prefix) == 0)
+		else if (path_starts_with_ci(f.path, prefix))
 		{
 			rest = std::string_view(f.path).substr(prefix.size());
 		}
@@ -6840,7 +7752,7 @@ void PpuKernel::collect_fs_dir_entries(std::string_view path,
 		{
 			rest = d;
 		}
-		else if (d.compare(0, prefix.size(), prefix) == 0)
+		else if (path_starts_with_ci(d, prefix))
 		{
 			rest = std::string_view(d).substr(prefix.size());
 		}
@@ -6881,7 +7793,13 @@ DispatchResult PpuKernel::handle_fs_opendir(ppu::PpuState& s)
 		s.gpr[3] = (path_ptr == 0 || !s.mem.valid(path_ptr, 1)) ? kCellEfault : kCellEinval;
 		return DispatchResult::Continue;
 	}
-	path = normalize_fs_path(std::move(path));
+	const ResolvedStoragePath resolved = storage_.resolve(path);
+	if (!resolved.valid)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	path = resolved.path;
 	if (find_fs_file(path) >= 0)
 	{
 		s.gpr[3] = kCellEnotdir;
@@ -7004,7 +7922,13 @@ DispatchResult PpuKernel::handle_fs_stat(ppu::PpuState& s)
 		s.gpr[3] = (path_ptr == 0 || !s.mem.valid(path_ptr, 1)) ? kCellEfault : kCellEinval;
 		return DispatchResult::Continue;
 	}
-	path = normalize_fs_path(std::move(path));
+	const ResolvedStoragePath resolved = storage_.resolve(path);
+	if (!resolved.valid)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	path = resolved.path;
 
 	if (path == "/")
 	{
@@ -7015,7 +7939,7 @@ DispatchResult PpuKernel::handle_fs_stat(ppu::PpuState& s)
 	const s32 fi = find_fs_file(path);
 	if (fi >= 0)
 	{
-		const u64 size = fs_files_[static_cast<std::size_t>(fi)].data.size();
+		const u64 size = fs_file_size(fs_files_[static_cast<std::size_t>(fi)]);
 		write_fs_stat(s, sb_ptr, kFsSIfreg | 0666, 0, 0, 0, 0, 0, size, kFsBlockSize);
 		s.gpr[3] = kCellOk;
 		return DispatchResult::Continue;
@@ -7048,7 +7972,7 @@ DispatchResult PpuKernel::handle_fs_fstat(ppu::PpuState& s)
 		s.gpr[3] = kCellEbadf;
 		return DispatchResult::Continue;
 	}
-	const u64 size = fs_files_[fs_fds_[xi].file].data.size();
+	const u64 size = fs_file_size(fs_files_[fs_fds_[xi].file]);
 	write_fs_stat(s, sb_ptr, kFsSIfreg | 0666, 0, 0, 0, 0, 0, size, kFsBlockSize);
 	s.gpr[3] = kCellOk;
 	return DispatchResult::Continue;
@@ -7084,7 +8008,7 @@ DispatchResult PpuKernel::handle_fs_lseek(ppu::PpuState& s)
 	KernelFsFd& f = fs_fds_[static_cast<std::size_t>(xi)];
 	const u64 base = whence == kFsSeekSet ? 0
 	                 : whence == kFsSeekCur ? f.pos
-	                                        : fs_files_[f.file].data.size();
+	                                        : fs_file_size(fs_files_[f.file]);
 	const u64 max_pos = 0x7fffffffffffffffull;
 	u64 result = 0;
 	if (offset < 0)
@@ -7125,7 +8049,19 @@ DispatchResult PpuKernel::handle_fs_truncate(ppu::PpuState& s)
 		s.gpr[3] = (path_ptr == 0 || !s.mem.valid(path_ptr, 1)) ? kCellEfault : kCellEinval;
 		return DispatchResult::Continue;
 	}
-	path = normalize_fs_path(std::move(path));
+	const ResolvedStoragePath resolved = storage_.resolve(path);
+	if (!resolved.valid)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	if (resolved.read_only)
+	{
+		s.gpr[3] = kCellErofs;
+		return DispatchResult::Continue;
+	}
+	path = resolved.path;
+
 	if (path == "/")
 	{
 		s.gpr[3] = kCellEisdir;
@@ -7139,7 +8075,16 @@ DispatchResult PpuKernel::handle_fs_truncate(ppu::PpuState& s)
 			s.gpr[3] = kCellEinval;
 			return DispatchResult::Continue;
 		}
-		fs_files_[static_cast<std::size_t>(fi)].data.resize(static_cast<std::size_t>(size));
+		const std::size_t index = static_cast<std::size_t>(fi);
+		if (size != 0 && !materialize_fs_file(index))
+		{
+			s.gpr[3] = kCellEnoent;
+			return DispatchResult::Continue;
+		}
+		KernelFsFile& file = fs_files_[index];
+		file.data.resize(static_cast<std::size_t>(size));
+		file.size = file.data.size();
+		file.loaded = true;
 		s.gpr[3] = kCellOk;
 		return DispatchResult::Continue;
 	}
@@ -7171,7 +8116,15 @@ DispatchResult PpuKernel::handle_fs_ftruncate(ppu::PpuState& s)
 		s.gpr[3] = kCellEinval;
 		return DispatchResult::Continue;
 	}
-	fs_files_[fs_fds_[xi].file].data.resize(static_cast<std::size_t>(size));
+	if (size != 0 && !materialize_fs_file(fs_fds_[xi].file))
+	{
+		s.gpr[3] = kCellEnoent;
+		return DispatchResult::Continue;
+	}
+	KernelFsFile& file = fs_files_[fs_fds_[xi].file];
+	file.data.resize(static_cast<std::size_t>(size));
+	file.size = file.data.size();
+	file.loaded = true;
 	s.gpr[3] = kCellOk;
 	return DispatchResult::Continue;
 }
@@ -7200,7 +8153,18 @@ DispatchResult PpuKernel::handle_fs_mkdir(ppu::PpuState& s)
 		s.gpr[3] = (path_ptr == 0 || !s.mem.valid(path_ptr, 1)) ? kCellEfault : kCellEinval;
 		return DispatchResult::Continue;
 	}
-	path = normalize_fs_path(std::move(path));
+	const ResolvedStoragePath resolved = storage_.resolve(path);
+	if (!resolved.valid)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	if (resolved.read_only)
+	{
+		s.gpr[3] = kCellErofs;
+		return DispatchResult::Continue;
+	}
+	path = resolved.path;
 
 	if (path == "/" || find_fs_file(path) >= 0 || fs_is_dir(path))
 	{
@@ -7243,8 +8207,20 @@ DispatchResult PpuKernel::handle_fs_rename(ppu::PpuState& s)
 		s.gpr[3] = (bad == 0 || !s.mem.valid(bad, 1)) ? kCellEfault : kCellEinval;
 		return DispatchResult::Continue;
 	}
-	from = normalize_fs_path(std::move(from));
-	to = normalize_fs_path(std::move(to));
+	const ResolvedStoragePath from_resolved = storage_.resolve(from);
+	const ResolvedStoragePath to_resolved = storage_.resolve(to);
+	if (!from_resolved.valid || !to_resolved.valid)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	if (from_resolved.read_only || to_resolved.read_only)
+	{
+		s.gpr[3] = kCellErofs;
+		return DispatchResult::Continue;
+	}
+	from = from_resolved.path;
+	to = to_resolved.path;
 
 	if (from == "/" || to == "/")
 	{
@@ -7328,7 +8304,18 @@ DispatchResult PpuKernel::handle_fs_rmdir(ppu::PpuState& s)
 		s.gpr[3] = (path_ptr == 0 || !s.mem.valid(path_ptr, 1)) ? kCellEfault : kCellEinval;
 		return DispatchResult::Continue;
 	}
-	path = normalize_fs_path(std::move(path));
+	const ResolvedStoragePath resolved = storage_.resolve(path);
+	if (!resolved.valid)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	if (resolved.read_only)
+	{
+		s.gpr[3] = kCellErofs;
+		return DispatchResult::Continue;
+	}
+	path = resolved.path;
 
 	if (path == "/")
 	{
@@ -7374,7 +8361,18 @@ DispatchResult PpuKernel::handle_fs_unlink(ppu::PpuState& s)
 		s.gpr[3] = (path_ptr == 0 || !s.mem.valid(path_ptr, 1)) ? kCellEfault : kCellEinval;
 		return DispatchResult::Continue;
 	}
-	path = normalize_fs_path(std::move(path));
+	const ResolvedStoragePath resolved = storage_.resolve(path);
+	if (!resolved.valid)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	if (resolved.read_only)
+	{
+		s.gpr[3] = kCellErofs;
+		return DispatchResult::Continue;
+	}
+	path = resolved.path;
 
 	if (path == "/" || fs_is_dir(path))
 	{
@@ -7422,7 +8420,18 @@ DispatchResult PpuKernel::handle_fs_utime(ppu::PpuState& s)
 		s.gpr[3] = (path_ptr == 0 || !s.mem.valid(path_ptr, 1)) ? kCellEfault : kCellEinval;
 		return DispatchResult::Continue;
 	}
-	path = normalize_fs_path(std::move(path));
+	const ResolvedStoragePath resolved = storage_.resolve(path);
+	if (!resolved.valid)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	if (resolved.read_only)
+	{
+		s.gpr[3] = kCellErofs;
+		return DispatchResult::Continue;
+	}
+	path = resolved.path;
 
 	if (path == "/")
 	{
@@ -7501,7 +8510,13 @@ DispatchResult PpuKernel::handle_fs_get_block_size(ppu::PpuState& s)
 		s.gpr[3] = (path_ptr == 0 || !s.mem.valid(path_ptr, 1)) ? kCellEfault : kCellEinval;
 		return DispatchResult::Continue;
 	}
-	path = normalize_fs_path(std::move(path));
+	const ResolvedStoragePath resolved = storage_.resolve(path);
+	if (!resolved.valid)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	path = resolved.path;
 
 	if (path == "/")
 	{
@@ -7668,6 +8683,13 @@ DispatchResult PpuKernel::handle_fs_fcntl(ppu::PpuState& s)
 			return DispatchResult::Continue;
 		}
 
+		if (!materialize_fs_file(f.file))
+		{
+			write_be_u32(s, arg + kFsFCntlRwOutCodeOff, kCellEnoent);
+			write_be_u64(s, arg + kFsFCntlRwOutSizeOff, 0);
+			s.gpr[3] = kCellOk;
+			return DispatchResult::Continue;
+		}
 		KernelFsFile& file = fs_files_[f.file];
 		u64 done = 0;
 		if (writing)
@@ -7675,6 +8697,7 @@ DispatchResult PpuKernel::handle_fs_fcntl(ppu::PpuState& s)
 			file.data.resize(std::max<u64>(file.data.size(), offset + nbytes));
 			std::memcpy(file.data.data() + offset, s.mem.cptr(buf),
 			            static_cast<std::size_t>(nbytes));
+			file.size = file.data.size();
 			done = nbytes;
 		}
 		else if (offset < file.data.size())
@@ -8415,6 +9438,9 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 	reset_run_state();
 	reset_fs();
 	guest_time_ns_ = 0;
+	next_host_tick_step_ = 0;
+	stop_requested_ = false;
+	gcm_frame_timing_.begin(rsx::host_now_ns());
 
 	PpuVirtualThread primary{state.mem};
 	copy_state(primary.ctx, state);
@@ -8434,9 +9460,60 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 
 	while (total.steps < max_steps)
 	{
+		if (stop_requested_)
+		{
+			// A host frame callback (frame cap, window close) asked for a clean
+			// stop. This is not a step limit or a guest fault.
+			total.stopped = true;
+			total.halted = true;
+			break;
+		}
+		if (gcm_vblank_handler_ea_ != 0 && gcm_next_vblank_ns_ != 0 &&
+		    guest_time_ns_ >= gcm_next_vblank_ns_)
+		{
+			service_gcm_vblank(threads_[0].ctx);
+		}
+		wake_due_sleepers();
 		if (ready_.empty())
 		{
-			// No runnable thread remains: every thread is blocked on a join.
+			// No runnable thread remains. A real console would keep advancing
+			// toward the next VBlank or sleep deadline, so fast-forward the
+			// virtual clock to the earliest pending event before declaring a
+			// deadlock.
+			u64 next_event_ns = ~u64{0};
+			if (gcm_vblank_handler_ea_ != 0)
+			{
+				if (gcm_next_vblank_ns_ == 0)
+				{
+					gcm_next_vblank_ns_ = guest_time_ns_ + gcm_vblank_period_ns_;
+				}
+				next_event_ns = std::min(next_event_ns, gcm_next_vblank_ns_);
+			}
+			for (const PpuVirtualThread& t : threads_)
+			{
+				if (t.sleeping)
+				{
+					next_event_ns = std::min(next_event_ns, t.sleep_until_ns);
+				}
+			}
+			if (next_event_ns != ~u64{0})
+			{
+				if (guest_time_ns_ < next_event_ns)
+				{
+					guest_time_ns_ = next_event_ns;
+					fire_due_timers();
+				}
+				wake_due_sleepers();
+				if (gcm_vblank_handler_ea_ != 0 &&
+				    guest_time_ns_ >= gcm_next_vblank_ns_)
+				{
+					service_gcm_vblank(threads_[0].ctx);
+				}
+				if (!ready_.empty())
+				{
+					continue;
+				}
+			}
 			if (!total.exited)
 			{
 				total.deadlock = true;
@@ -8445,7 +9522,24 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 			break;
 		}
 
+		// Host work is interleaved between slices, not inside one, so it can
+		// never change how many instructions a guest retires before its next
+		// syscall. The step gate keeps it bounded for both fast and slow guests.
+		if (host_tick_ && total.steps >= next_host_tick_step_)
+		{
+			host_tick_();
+			next_host_tick_step_ = total.steps + kHostTickStepInterval;
+		}
+
+		for (const u32 idx : ready_)
+		{
+			if (idx != current_ && threads_[idx].ready_age < threads_[idx].priority)
+			{
+				threads_[idx].ready_age++;
+			}
+		}
 		current_ = pick_next_ready();
+		threads_[current_].ready_age = 0;
 		ppu::PpuState& tctx = threads_[current_].ctx;
 		// Host attachment for module exports reached through this thread. The
 		// context is refreshed on every quantum because a child thread starts
@@ -8479,6 +9573,14 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 			}
 		}
 
+		// Guest timebase, sampled once per slice. Real hardware ticks at
+		// kTimebaseFrequency regardless of instruction flow; here the virtual
+		// clock plus retired instructions provides a monotonic, deterministic
+		// source. Without this, mftb-based spin loops never observe a non-zero
+		// low word and retire the entire step budget.
+		tctx.timebase = (guest_time_ns_ * kTimebaseFrequency) / 1'000'000'000ull +
+		                total.steps;
+
 		const ppu::PpuRunResult part = ppu::ppu_run(tctx, budget);
 		total.steps += part.steps;
 		total.illegal = part.illegal;
@@ -8488,11 +9590,25 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 			// Optional deterministic clock: advance with retired instructions.
 			guest_time_ns_ += static_cast<u64>(part.steps) * step_time_ns_;
 			fire_due_timers();
+			wake_due_sleepers();
+		}
+
+		if (part.blocked)
+		{
+			// A far jump parked this thread (e.g. sys_lwcond_wait). `nia` is
+			// already at the continuation; a wake will re-ready it.
+			remove_current_from_ready();
+			continue;
 		}
 
 		if (part.illegal)
 		{
+			total.fetch_fault = part.fetch_fault;
 			total.illegal_pc = part.illegal_pc;
+			total.illegal_word = part.illegal_word;
+			total.illegal_lr = tctx.lr;
+			total.illegal_ctr = tctx.ctr;
+			total.illegal_sp = tctx.gpr[1];
 			total.halted = true;
 			break;
 		}
@@ -8577,6 +9693,7 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 	{
 		total.final_pc = threads_[current_].ctx.nia;
 	}
+	gcm_frame_timing_.finish(rsx::host_now_ns());
 	return total;
 }
 
@@ -8908,6 +10025,60 @@ std::size_t PpuKernel::thread_count() const
 	return threads_.size();
 }
 
+std::string PpuKernel::thread_state_summary() const
+{
+	std::ostringstream out;
+	out << "scheduler: threads=" << threads_.size() << " ready=" << ready_.size()
+	    << " current=" << current_ << '\n';
+	for (std::size_t i = 0; i < threads_.size(); ++i)
+	{
+		const PpuVirtualThread& t = threads_[i];
+		std::string name;
+		for (const char c : t.name)
+		{
+			if (c == '\0')
+			{
+				break;
+			}
+			name.push_back(c);
+		}
+		out << "thread " << i << ": id=" << t.id << " name=\"" << name
+		    << "\" primary=" << (t.primary ? 1 : 0)
+		    << " exited=" << (t.exited ? 1 : 0)
+		    << " started=" << (t.started ? 1 : 0)
+		    << " halted=" << (t.ctx.halted ? 1 : 0)
+		    << " pc=0x" << std::hex << t.ctx.nia
+		    << " lr=0x" << t.ctx.lr
+		    << " syscall=" << std::dec << t.ctx.syscall
+		    << " r3=0x" << std::hex << t.ctx.gpr[3]
+		    << " r4=0x" << t.ctx.gpr[4]
+		    << " r5=0x" << t.ctx.gpr[5]
+		    << " r6=0x" << t.ctx.gpr[6]
+		    << " r28=0x" << std::hex << t.ctx.gpr[28]
+		    << " r29=0x" << t.ctx.gpr[29]
+		    << " r30=0x" << t.ctx.gpr[30]
+		    << " r31=0x" << t.ctx.gpr[31]
+		    << " join=" << std::dec << (t.join_active ? 1 : 0)
+		    << " wait_child=" << (t.wait_child_active ? 1 : 0) << '\n';
+	}
+	out << "gcm: vblank_count=" << gcm_vblank_count_
+	    << " next_vblank_ns=" << gcm_next_vblank_ns_
+	    << " guest_ns=" << guest_time_ns_ << '\n';
+	for (const KernelSem& sem : semaphores_)
+	{
+		out << "semaphore: id=" << sem.id << " alive=" << (sem.alive ? 1 : 0)
+		    << " count=" << sem.count << " max=" << sem.max
+		    << " waiters=" << sem.waiters.size() << '\n';
+	}
+	for (const KernelCond& cond : conds_)
+	{
+		out << "cond: id=" << cond.id << " alive=" << (cond.alive ? 1 : 0)
+		    << " mutex=" << cond.mutex_id
+		    << " waiters=" << cond.waiters.size() << '\n';
+	}
+	return out.str();
+}
+
 const PpuVirtualThread& PpuKernel::thread_at(std::size_t i) const
 {
 	return threads_.at(i);
@@ -8961,6 +10132,55 @@ std::size_t PpuKernel::event_queue_count() const
 const KernelEventQueue& PpuKernel::event_queue_at(std::size_t i) const
 {
 	return event_queues_.at(i);
+}
+
+s32 PpuKernel::create_event_queue(u64 ipc_key, u32 type, u32 size, u32& id)
+{
+	if (size == 0 || size > 127 || (type != kEventQueuePpu && type != kEventQueueSpu))
+	{
+		return kCellEinval;
+	}
+	if (ipc_key != 0 && find_event_queue_by_key(ipc_key) != 0)
+	{
+		return kCellEexist;
+	}
+
+	KernelEventQueue q;
+	q.alive = true;
+	q.id = next_sync_id_++;
+	q.protocol = kSyncProtocolFifo;
+	q.type = type;
+	q.size = size;
+	q.ipc_key = ipc_key;
+	id = q.id;
+	event_queues_.push_back(std::move(q));
+	return kCellOk;
+}
+
+s32 PpuKernel::find_event_queue_by_key(u64 ipc_key) const
+{
+	if (ipc_key == 0)
+	{
+		return 0;
+	}
+	for (const KernelEventQueue& q : event_queues_)
+	{
+		if (q.alive && q.ipc_key == ipc_key)
+		{
+			return static_cast<s32>(q.id);
+		}
+	}
+	return 0;
+}
+
+bool PpuKernel::post_event(u32 queue_id, const KernelEvent& e)
+{
+	const s32 i = find_event_queue(queue_id);
+	if (i < 0)
+	{
+		return false;
+	}
+	return event_queue_post(static_cast<u32>(i), e);
 }
 
 std::size_t PpuKernel::event_port_count() const
@@ -9076,6 +10296,16 @@ const KernelMemContainer& PpuKernel::mem_container_at(std::size_t i) const
 u64 PpuKernel::mem_default_used() const
 {
 	return mem_default_used_;
+}
+
+u32 PpuKernel::alloc_user_memory(u64 size, u32 align)
+{
+	return alloc_mem(size, align, 0);
+}
+
+bool PpuKernel::free_user_memory(u32 addr)
+{
+	return release_mem(addr);
 }
 
 std::size_t PpuKernel::mmap_area_count() const
@@ -9266,6 +10496,7 @@ u32 PpuKernel::initialize_process_tls(ppu::PpuState& s, u32 seg_ea, u32 seg_size
 	t.tls_ea = block;
 	t.tls_size = block_size;
 	t.tls_external = false;
+	tls_seg_ea_ = seg_size != 0 ? seg_ea : 0;
 	tls_seg_size_ = seg_size;
 	tls_mem_size_ = mem_size;
 
@@ -9339,6 +10570,37 @@ u32 PpuKernel::cell_fs_fstat_prx(ppu::PpuState& s, u32 fd, u32 stat_ea)
 	return static_cast<u32>(s.gpr[3]);
 }
 
+u32 PpuKernel::cell_fs_stat_prx(ppu::PpuState& s, u32 path_ea, u32 stat_ea)
+{
+	s.gpr[3] = path_ea;
+	s.gpr[4] = stat_ea;
+	(void)handle_fs_stat(s);
+	return static_cast<u32>(s.gpr[3]);
+}
+
+u32 PpuKernel::cell_fs_mkdir_prx(ppu::PpuState& s, u32 path_ea, u32 mode)
+{
+	s.gpr[3] = path_ea;
+	s.gpr[4] = mode;
+	(void)handle_fs_mkdir(s);
+	return static_cast<u32>(s.gpr[3]);
+}
+
+u32 PpuKernel::cell_fs_fsync_prx(ppu::PpuState& s, u32 fd)
+{
+	s.gpr[3] = fd;
+	(void)handle_fs_fsync(s);
+	return static_cast<u32>(s.gpr[3]);
+}
+
+u32 PpuKernel::cell_fs_ftruncate_prx(ppu::PpuState& s, u32 fd, u64 size)
+{
+	s.gpr[3] = fd;
+	s.gpr[4] = size;
+	(void)handle_fs_ftruncate(s);
+	return static_cast<u32>(s.gpr[3]);
+}
+
 u32 PpuKernel::process_atexitspawn_prx(u64 func)
 {
 	// RPCS3 stores the first function in g_ppu_atexitspawn and ignores later
@@ -9359,12 +10621,154 @@ u32 PpuKernel::process_at_exitspawn_prx(u64 func)
 	return kCellOk;
 }
 
+u32 PpuKernel::sys_heap_create_heap()
+{
+	const u32 heap = next_sys_heap_id_++;
+	sys_heaps_.push_back(heap);
+	return heap;
+}
+
+u32 PpuKernel::sys_heap_delete_heap(u32 heap)
+{
+	const auto it = std::find(sys_heaps_.begin(), sys_heaps_.end(), heap);
+	if (it != sys_heaps_.end())
+	{
+		sys_heaps_.erase(it);
+	}
+	return kCellOk;
+}
+
+u32 PpuKernel::sys_heap_malloc(u32 heap, u32 size)
+{
+	if (std::find(sys_heaps_.begin(), sys_heaps_.end(), heap) == sys_heaps_.end())
+	{
+		return 0;
+	}
+	return alloc_mem(size, 16);
+}
+
+u32 PpuKernel::sys_heap_free(u32 heap, u32 addr)
+{
+	if (std::find(sys_heaps_.begin(), sys_heaps_.end(), heap) == sys_heaps_.end())
+	{
+		return kCellOk;
+	}
+	release_mem(addr);
+	return kCellOk;
+}
+
+u32 PpuKernel::sys_strlen(ppu::PpuState& s, u32 ea)
+{
+	u32 len = 0;
+	while (s.mem.valid(ea + len, 1))
+	{
+		if (*s.mem.cptr(ea + len) == 0)
+		{
+			break;
+		}
+		len++;
+	}
+	return len;
+}
+
+bool PpuKernel::ensure_gcm_label_area(ppu::PpuState& s)
+{
+	if (gcm_label_addr_ != 0)
+	{
+		return true;
+	}
+	const u32 addr = alloc_mem(kGcmLabelAreaSize, 0x10);
+	if (addr == 0 || !s.mem.valid(addr, kGcmLabelAreaSize) || s.mem.ptr(addr) == nullptr)
+	{
+		if (addr != 0)
+		{
+			release_mem(addr);
+		}
+		return false;
+	}
+	std::memset(s.mem.ptr(addr), 0, kGcmLabelAreaSize);
+	gcm_label_addr_ = addr;
+	if (std::getenv("CELLFORGE_TRACE_GCM") != nullptr)
+	{
+		std::fprintf(stderr, "gcm_label_area base=0x%08x size=0x%x\n", addr,
+		             kGcmLabelAreaSize);
+	}
+	return true;
+}
+
+void PpuKernel::write_gcm_label(ppu::PpuState& s, u32 offset, u32 value)
+{
+	if (gcm_label_addr_ == 0 || offset > kGcmLabelAreaSize - 4u)
+	{
+		return;
+	}
+	write_be_u32(s, gcm_label_addr_ + offset, value);
+}
+
+u32 PpuKernel::read_gcm_label(ppu::PpuState& s, u32 offset) const
+{
+	if (gcm_label_addr_ == 0 || offset > kGcmLabelAreaSize - 4u)
+	{
+		return 0;
+	}
+	const u32 ea = gcm_label_addr_ + offset;
+	if (!s.mem.valid(ea, 4))
+	{
+		return 0;
+	}
+	return read_be_u32(s, ea);
+}
+
+void PpuKernel::retry_gcm_pending_semaphores(ppu::PpuState& s)
+{
+	for (std::size_t i = 0; i < gcm_pending_semaphores_.size();)
+	{
+		const rsx::SyncEvent& event = gcm_pending_semaphores_[i];
+		if (read_gcm_label(s, event.offset) == event.value)
+		{
+			gcm_pending_semaphores_.erase(gcm_pending_semaphores_.begin() +
+			                              static_cast<std::ptrdiff_t>(i));
+		}
+		else
+		{
+			++i;
+		}
+	}
+}
+
+void PpuKernel::process_gcm_sync_events(ppu::PpuState& s,
+                                        const std::vector<rsx::SyncEvent>& events)
+{
+	for (const rsx::SyncEvent& event : events)
+	{
+		if (event.type == rsx::SyncEventType::label_write)
+		{
+			if (std::getenv("CELLFORGE_TRACE_GCM") != nullptr)
+			{
+				std::fprintf(stderr,
+				             "gcm_label_write off=0x%x ea=0x%08x value=0x%08x\n",
+				             event.offset, gcm_label_addr_ + event.offset,
+				             event.value);
+			}
+			write_gcm_label(s, event.offset, event.value);
+		}
+		else if (event.type == rsx::SyncEventType::semaphore_acquire &&
+		         read_gcm_label(s, event.offset) != event.value)
+		{
+			gcm_pending_semaphores_.push_back(event);
+		}
+	}
+	retry_gcm_pending_semaphores(s);
+}
+
 void PpuKernel::reset_gcm()
 {
 	gcm_context_ea_ = 0;
 	gcm_control_ea_ = 0;
 	gcm_callback_stub_ea_ = 0;
 	gcm_callback_desc_ea_ = 0;
+	gcm_label_addr_ = 0;
+	gcm_pending_semaphores_.clear();
 	gcm_io_addr_ = 0;
 	gcm_io_size_ = 0;
 	gcm_cmd_begin_ = 0;
@@ -9376,12 +10780,24 @@ void PpuKernel::reset_gcm()
 	gcm_draw_calls_ = 0;
 	gcm_vertex_bytes_ = 0;
 	gcm_index_values_ = 0;
+	gcm_flip_count_ = 0;
+	gcm_draw_stats_.clear();
+	gcm_frame_timing_.clear();
 	gcm_flip_status_ = 0;
 	gcm_flip_mode_ = 0;
+	gcm_vblank_handler_ea_ = 0;
+	gcm_flip_handler_ea_ = 0;
+	gcm_user_handler_ea_ = 0;
+	gcm_next_vblank_ns_ = 0;
+	gcm_vblank_count_ = 0;
 	std::fill(std::begin(gcm_display_offset_), std::end(gcm_display_offset_), 0u);
 	std::fill(std::begin(gcm_display_pitch_), std::end(gcm_display_pitch_), 0u);
 	std::fill(std::begin(gcm_display_width_), std::end(gcm_display_width_), 0u);
 	std::fill(std::begin(gcm_display_height_), std::end(gcm_display_height_), 0u);
+	gcm_tiles_ = {};
+	gcm_zculls_ = {};
+	gcm_main_mappings_.clear();
+	gcm_next_io_page_ = 0;
 }
 
 u32 PpuKernel::cell_gcm_init_body(ppu::PpuState& s, u32 context_ea, u32 cmd_size,
@@ -9408,7 +10824,7 @@ u32 PpuKernel::cell_gcm_init_body(ppu::PpuState& s, u32 context_ea, u32 cmd_size
 		gcm_callback_stub_ea_ = alloc_mem(0x20, 0x10);
 	}
 	if (gcm_context_ea_ == 0 || gcm_control_ea_ == 0 ||
-	    gcm_callback_stub_ea_ == 0)
+	    gcm_callback_stub_ea_ == 0 || !ensure_gcm_label_area(s))
 	{
 		return kCellEnomem;
 	}
@@ -9440,6 +10856,7 @@ u32 PpuKernel::cell_gcm_init_body(ppu::PpuState& s, u32 context_ea, u32 cmd_size
 	const u32 io_pages = static_cast<u32>(
 	    (static_cast<u64>(io_size) + rsx::kIomapPageSize - 1) >> rsx::kIomapPageShift);
 	gcm_iomap_.map_pages(0, io_addr, io_pages);
+	gcm_next_io_page_ = io_pages;
 	auto address_context = rsx::make_memory_address_context(
 	    s.mem, kGcmLocalSize, static_cast<u32>(memory::MemorySpace::kRamSize),
 	    &gcm_iomap_);
@@ -9500,26 +10917,41 @@ bool PpuKernel::consume_gcm_commands(ppu::PpuState& s, u32 current_ea)
 	{
 		return true;
 	}
-	if (current_ea < gcm_cmd_current_ || current_ea < gcm_io_addr_ ||
+	if (current_ea < gcm_io_addr_ ||
 	    static_cast<u64>(current_ea) >
 	        static_cast<u64>(gcm_io_addr_) + gcm_io_size_)
 	{
 		return false;
 	}
-	const u32 size = current_ea - gcm_cmd_current_;
-	if ((size & 3u) != 0 || !s.mem.valid(gcm_cmd_current_, size))
+
+	const bool wrapped = current_ea < gcm_cmd_current_;
+	u32 start_ea = gcm_cmd_current_;
+	if (wrapped)
+	{
+		if (current_ea < gcm_cmd_begin_ ||
+		    gcm_cmd_current_ < gcm_cmd_begin_ ||
+		    static_cast<u64>(gcm_cmd_end_) + 4u >
+		        static_cast<u64>(gcm_io_addr_) + gcm_io_size_)
+		{
+			return false;
+		}
+		start_ea = gcm_cmd_begin_;
+	}
+	const u32 size = current_ea - start_ea;
+	if ((size & 3u) != 0 || !s.mem.valid(start_ea, size))
 	{
 		return false;
 	}
 	if (size == 0)
 	{
+		gcm_cmd_current_ = current_ea;
 		return true;
 	}
 
-	const u32 begin_offset = gcm_cmd_current_ - gcm_io_addr_;
+	const u32 begin_offset = start_ea - gcm_io_addr_;
 	const u32 end_offset = current_ea - gcm_io_addr_;
 	const u32 window_mask = rsx::kDmaWindowSize - 1;
-	const u8* source = s.mem.cptr(gcm_cmd_current_);
+	const u8* source = s.mem.cptr(start_ea);
 	if (source == nullptr)
 	{
 		return false;
@@ -9541,10 +10973,13 @@ bool PpuKernel::consume_gcm_commands(ppu::PpuState& s, u32 current_ea)
 		return mem.valid(ea, bytes);
 	};
 	const std::vector<rsx::ResolvedDraw> draws = gcm_pipeline_->run(gcm_fifo_);
+	process_gcm_sync_events(s, gcm_pipeline_->take_sync_events());
 	const rsx::IndexArrayType index_type = gcm_pipeline_->vertex_state().index_type;
 	for (const rsx::ResolvedDraw& draw : draws)
 	{
 		++gcm_draw_calls_;
+		u64 draw_vertex_bytes = 0;
+		u64 draw_index_values = 0;
 		for (const rsx::ResolvedRange& range : draw.ranges)
 		{
 			for (const rsx::ResolvedBlock& block : range.blocks)
@@ -9552,14 +10987,54 @@ bool PpuKernel::consume_gcm_commands(ppu::PpuState& s, u32 current_ea)
 				if (block.size != 0 && s.mem.valid(block.ea, block.size) &&
 				    s.mem.cptr(block.ea) != nullptr)
 				{
-					gcm_vertex_bytes_ += block.size;
+					draw_vertex_bytes += block.size;
 				}
 			}
-			gcm_index_values_ += rsx::read_range_indices(address_context, range,
-			                                               index_type).size();
+			draw_index_values += rsx::read_range_indices(address_context, range,
+			                                             index_type).size();
 		}
+		gcm_vertex_bytes_ += draw_vertex_bytes;
+		gcm_index_values_ += draw_index_values;
+		gcm_draw_stats_.observe(draw, draw_index_values, draw_vertex_bytes);
 	}
 	gcm_cmd_current_ = current_ea;
+	return true;
+}
+
+bool PpuKernel::service_gcm(ppu::PpuState& s)
+{
+	if (gcm_control_ea_ == 0 || gcm_context_ea_ == 0 || gcm_io_size_ == 0 ||
+	    !s.mem.valid(gcm_control_ea_, 12) || !s.mem.valid(gcm_context_ea_, 16))
+	{
+		return false;
+	}
+
+	const u32 put = read_be_u32(s, gcm_control_ea_ + 0);
+	if (put > gcm_io_size_)
+	{
+		return false;
+	}
+	const u32 current = gcm_io_addr_ + put;
+	if (std::getenv("CELLFORGE_TRACE_GCM") != nullptr &&
+	    current != gcm_cmd_current_)
+	{
+		std::fprintf(stderr,
+		             "gcm_service put=0x%x current=0x%08x from=0x%08x%s\n", put,
+		             current, gcm_cmd_current_,
+		             current < gcm_cmd_current_ ? " wrap" : "");
+	}
+	if (!consume_gcm_commands(s, current))
+	{
+		return false;
+	}
+	retry_gcm_pending_semaphores(s);
+
+	u32 reference = 0;
+	if (gcm_pipeline_ != nullptr && gcm_pipeline_->take_reference(reference))
+	{
+		write_be_u32(s, gcm_control_ea_ + 8, reference);
+	}
+	write_be_u32(s, gcm_control_ea_ + 4, put);
 	return true;
 }
 
@@ -9579,10 +11054,34 @@ u32 PpuKernel::cell_gcm_address_to_offset(ppu::PpuState& s, u32 address,
 	else if (address - gcm_io_addr_ < gcm_io_size_)
 	{
 		offset = address - gcm_io_addr_;
+		if (std::getenv("CELLFORGE_TRACE_GCM") != nullptr)
+		{
+			std::fprintf(stderr, "gcm_address_to_offset io 0x%08x -> 0x%x\n", address,
+			             offset);
+		}
 	}
 	else
 	{
-		return kCellGcmErrorFailure;
+		bool mapped = false;
+		for (const GcmMainMemoryMapping& mapping : gcm_main_mappings_)
+		{
+			if (address - mapping.ea < mapping.size)
+			{
+				offset = mapping.io_offset + (address - mapping.ea);
+				mapped = true;
+				break;
+			}
+		}
+		if (!mapped)
+		{
+			if (std::getenv("CELLFORGE_TRACE_GCM") != nullptr)
+			{
+				std::fprintf(stderr,
+				             "gcm_address_to_offset failed address=0x%08x io=0x%08x+0x%x\n",
+				             address, gcm_io_addr_, gcm_io_size_);
+			}
+			return kCellGcmErrorFailure;
+		}
 	}
 
 	write_be_u32(s, offset_ea, offset);
@@ -9607,6 +11106,20 @@ u32 PpuKernel::cell_gcm_get_configuration(ppu::PpuState& s, u32 config_ea)
 u32 PpuKernel::cell_gcm_get_control_register() const
 {
 	return gcm_control_ea_;
+}
+
+u32 PpuKernel::cell_gcm_get_label_address(u32 index) const
+{
+	return gcm_label_addr_ + ((index & 0xffu) * 0x10u);
+}
+
+u64 PpuKernel::cell_gcm_get_time_stamp(u32 index) const
+{
+	if (index >= 2048)
+	{
+		return 0;
+	}
+	return guest_time() / 1000;
 }
 
 u32 PpuKernel::cell_gcm_get_default_command_word_size() const
@@ -9639,6 +11152,60 @@ u32 PpuKernel::cell_gcm_set_display_buffer(u32 id, u32 offset, u32 pitch,
 	return kCellOk;
 }
 
+void PpuKernel::service_gcm_vblank(ppu::PpuState& s)
+{
+	if (gcm_vblank_handler_ea_ == 0)
+	{
+		return;
+	}
+	if (gcm_next_vblank_ns_ == 0)
+	{
+		gcm_next_vblank_ns_ = guest_time_ns_ + gcm_vblank_period_ns_;
+	}
+	if (guest_time_ns_ < gcm_next_vblank_ns_)
+	{
+		return;
+	}
+	++gcm_vblank_count_;
+	gcm_next_vblank_ns_ += gcm_vblank_period_ns_;
+	run_guest_callback(s, gcm_vblank_handler_ea_, 0, 0, 0);
+}
+
+void PpuKernel::publish_gcm_frame(u32 id)
+{
+	if (!frame_callback_ || stop_requested_)
+		return;
+
+	GcmFrame frame;
+	frame.number = gcm_flip_count_;
+	frame.display_id = id;
+	frame.offset = gcm_display_offset_[id];
+	frame.pitch = gcm_display_pitch_[id];
+	frame.width = gcm_display_width_[id];
+	frame.height = gcm_display_height_[id];
+	frame.guest_ns = guest_time_ns_;
+
+	if (gcm_pipeline_)
+	{
+		const rsx::CpuRasterResult& image = gcm_pipeline_->shader_capture().presented_cpu_frame();
+		const std::size_t expected = static_cast<std::size_t>(image.width) * image.height * 4;
+		if (image.valid && image.width != 0 && image.height != 0 && image.rgba8.size() >= expected)
+		{
+			frame.rgba8 = image.rgba8.data();
+			frame.image_width = image.width;
+			frame.image_height = image.height;
+		}
+	}
+
+	if (!frame_callback_(frame))
+	{
+		sysutil_host_drawing_end();
+		stop_requested_ = true;
+		return;
+	}
+	sysutil_host_drawing_begin();
+}
+
 u32 PpuKernel::cell_gcm_get_flip_status() const
 {
 	return gcm_flip_status_;
@@ -9656,6 +11223,150 @@ u32 PpuKernel::cell_gcm_set_flip_mode(u32 mode)
 	return kCellOk;
 }
 
+u32 PpuKernel::cell_gcm_get_tiled_pitch_size(u32 size) const
+{
+	static constexpr u32 tiled_pitches[] = {
+	    0x00000000, 0x00000200, 0x00000300, 0x00000400, 0x00000500,
+	    0x00000600, 0x00000700, 0x00000800, 0x00000a00, 0x00000c00,
+	    0x00000d00, 0x00000e00, 0x00001000, 0x00001400, 0x00001800,
+	    0x00001a00, 0x00001c00, 0x00002000, 0x00002800, 0x00003000,
+	    0x00003400, 0x00003800, 0x00004000, 0x00005000, 0x00006000,
+	    0x00006800, 0x00007000, 0x00008000, 0x0000a000, 0x0000c000,
+	    0x0000d000, 0x0000e000, 0x00010000,
+	};
+	for (std::size_t i = 0; i + 1 < std::size(tiled_pitches); ++i)
+	{
+		if (tiled_pitches[i] < size && size <= tiled_pitches[i + 1])
+		{
+			return tiled_pitches[i + 1];
+		}
+	}
+	return 0;
+}
+
+u32 PpuKernel::cell_gcm_set_tile_info(u32 index, u32 location, u32 offset,
+                                      u32 size, u32 pitch, u32 comp, u32 base,
+                                      u32 bank)
+{
+	if (index >= gcm_tiles_.size() || base >= 2048 || bank >= 4)
+	{
+		return kCellGcmErrorInvalidValue;
+	}
+	if ((offset & 0xffffu) != 0 || (size & 0xffffu) != 0 ||
+	    (pitch & 0xffu) != 0)
+	{
+		return kCellGcmErrorInvalidAlignment;
+	}
+	if (location >= 2 || (comp != 0 && (comp < 7 || comp > 12)))
+	{
+		return kCellGcmErrorInvalidEnum;
+	}
+
+	GcmTileInfo& tile = gcm_tiles_[index];
+	tile.location = location;
+	tile.offset = offset;
+	tile.size = size;
+	tile.pitch = pitch;
+	tile.comp = comp;
+	tile.base = base;
+	tile.bank = bank;
+	return kCellOk;
+}
+
+u32 PpuKernel::cell_gcm_bind_tile(u32 index)
+{
+	if (index >= gcm_tiles_.size())
+	{
+		return kCellGcmErrorInvalidValue;
+	}
+	gcm_tiles_[index].bound = true;
+	return kCellOk;
+}
+
+u32 PpuKernel::cell_gcm_unbind_tile(u32 index)
+{
+	if (index >= gcm_tiles_.size())
+	{
+		return kCellGcmErrorInvalidValue;
+	}
+	gcm_tiles_[index].bound = false;
+	return kCellOk;
+}
+
+u32 PpuKernel::cell_gcm_bind_zcull(u32 index, u32 offset, u32 width,
+                                   u32 height, u32 cull_start, u32 z_format,
+                                   u32 aa_format, u32 zcull_dir,
+                                   u32 zcull_format, u32 s_func, u32 s_ref,
+                                   u32 s_mask)
+{
+	if (index >= gcm_zculls_.size())
+	{
+		return kCellGcmErrorInvalidValue;
+	}
+	GcmZcullInfo& zcull = gcm_zculls_[index];
+	zcull.offset = offset;
+	zcull.width = width;
+	zcull.height = height;
+	zcull.cull_start = cull_start;
+	zcull.z_format = z_format;
+	zcull.aa_format = aa_format;
+	zcull.zcull_dir = zcull_dir;
+	zcull.zcull_format = zcull_format;
+	zcull.s_func = s_func;
+	zcull.s_ref = s_ref;
+	zcull.s_mask = s_mask;
+	zcull.bound = true;
+	return kCellOk;
+}
+
+u32 PpuKernel::cell_gcm_unbind_zcull(u32 index)
+{
+	if (index >= gcm_zculls_.size())
+	{
+		return kCellGcmErrorInvalidValue;
+	}
+	gcm_zculls_[index].bound = false;
+	return kCellOk;
+}
+
+u32 PpuKernel::cell_gcm_map_main_memory(ppu::PpuState& s, u32 ea, u32 size,
+                                        u32 offset_ea)
+{
+	if (offset_ea == 0 || !s.mem.valid(offset_ea, 4))
+	{
+		return kCellEfault;
+	}
+	if (gcm_io_size_ == 0)
+	{
+		return kCellGcmErrorFailure;
+	}
+	if (size == 0 || (ea & rsx::kIomapPageMask) != 0 ||
+	    (size & rsx::kIomapPageMask) != 0)
+	{
+		return kCellGcmErrorFailure;
+	}
+	for (const GcmMainMemoryMapping& mapping : gcm_main_mappings_)
+	{
+		if (ea < mapping.ea + mapping.size && mapping.ea < ea + size)
+		{
+			return kCellGcmErrorFailure;
+		}
+	}
+	const u32 pages = size >> rsx::kIomapPageShift;
+	if (pages == 0 || static_cast<u64>(gcm_next_io_page_) + pages >
+	                     rsx::kIomapPageCount)
+	{
+		return kCellGcmErrorFailure;
+	}
+
+	const u32 io_offset = gcm_next_io_page_ << rsx::kIomapPageShift;
+	gcm_iomap_.map_pages(gcm_next_io_page_, ea, pages);
+	gcm_main_mappings_.push_back({ea, io_offset, size});
+	gcm_next_io_page_ += pages;
+	write_be_u32(s, offset_ea, io_offset);
+	return kCellOk;
+}
+
 u32 PpuKernel::cell_gcm_set_flip_command(ppu::PpuState& s, u32 ctx_ea, u32 id)
 {
 	if (id > 7)
@@ -9668,7 +11379,17 @@ u32 PpuKernel::cell_gcm_set_flip_command(ppu::PpuState& s, u32 ctx_ea, u32 id)
 	{
 		return kCellEfault;
 	}
+	if (!ensure_gcm_label_area(s))
+	{
+		return kCellEnomem;
+	}
+	write_gcm_label(s, 0x10, 0);
+	retry_gcm_pending_semaphores(s);
+	++gcm_flip_count_;
+	gcm_frame_timing_.record_flip(rsx::host_now_ns(), guest_time_ns_);
 	gcm_flip_status_ = 0; // completed immediately; no RSX consumer yet
+	publish_gcm_frame(id);
+	run_guest_callback(s, gcm_flip_handler_ea_, 0, 0, 0);
 	return kCellOk;
 }
 
@@ -9685,13 +11406,38 @@ u32 PpuKernel::cell_gcm_set_flip_command_with_wait_label(
 	{
 		return kCellEfault;
 	}
+	if (!ensure_gcm_label_area(s))
+	{
+		return kCellEnomem;
+	}
+	write_gcm_label(s, 0x10, 0);
+	retry_gcm_pending_semaphores(s);
+	++gcm_flip_count_;
+	gcm_frame_timing_.record_flip(rsx::host_now_ns(), guest_time_ns_);
 	gcm_flip_status_ = 0;
+	publish_gcm_frame(id);
+	run_guest_callback(s, gcm_flip_handler_ea_, 0, 0, 0);
 	return kCellOk;
 }
 
 u32 PpuKernel::cell_gcm_func15(u32 /*ctx_ea*/)
 {
 	return kCellOk;
+}
+
+std::string PpuKernel::cell_gcm_stats_json() const
+{
+	const rsx::CommandTrace* trace = gcm_pipeline_ ? &gcm_pipeline_->command_trace() : nullptr;
+	const u64 invalid_primitives = gcm_pipeline_ ? gcm_pipeline_->invalid_primitive_count() : 0;
+	return rsx::to_rsx_stats_json(gcm_draw_stats_, gcm_frame_timing_, invalid_primitives,
+	                              trace ? trace->capacity() : 0,
+	                              trace ? trace->total_entries() : 0,
+	                              trace ? trace->dropped_entries() : 0);
+}
+
+std::string PpuKernel::cell_gcm_command_trace_json() const
+{
+	return gcm_pipeline_ ? gcm_pipeline_->command_trace().to_json() : std::string{};
 }
 
 namespace {
@@ -9838,6 +11584,1409 @@ u32 PpuKernel::cell_sysutil_register_callback(u32 slot, u32 func, u32 userdata)
 	return kCellOk;
 }
 
+u32 PpuKernel::cell_sysutil_unregister_callback(u32 slot)
+{
+	// cellSysutilUnregisterCallback(slot): RPCS3 clears one of the four
+	// callback slots, rejecting out-of-range indices with ERROR_VALUE.
+	if (slot >= 4)
+	{
+		return kCellSysutilErrorValue;
+	}
+	sysutil_callbacks_[slot] = 0;
+	sysutil_userdata_[slot] = 0;
+	return kCellOk;
+}
+
+u32 PpuKernel::sysutil_send_system_cmd(u64 status, u64 param)
+{
+	if (status == kCellSysutilDrawingBegin)
+	{
+		if (sysutil_drawing_cb_started_)
+		{
+			return kCellSysutilErrorBusy;
+		}
+		sysutil_drawing_cb_started_ = true;
+	}
+	else if (status == kCellSysutilDrawingEnd)
+	{
+		if (!sysutil_drawing_cb_started_)
+		{
+			return kCellSysutilErrorValue;
+		}
+		sysutil_drawing_cb_started_ = false;
+	}
+
+	u32 count = 0;
+	for (u32 slot = 0; slot < 4; ++slot)
+	{
+		const u32 func = sysutil_callbacks_[slot];
+		if (func == 0)
+		{
+			continue;
+		}
+		sysutil_pending_callbacks_.push_back(
+		    SysutilCallbackCall{func, status, param, sysutil_userdata_[slot]});
+		++count;
+	}
+	return count;
+}
+
+u32 PpuKernel::sysutil_host_drawing_begin()
+{
+	if (sysutil_host_drawing_active_ || !has_sysutil_callback(sysutil_callbacks_))
+		return kCellOk;
+	const u32 result = sysutil_send_system_cmd(kCellSysutilDrawingBegin, 0);
+	if (sysutil_send_failed(result))
+		return result;
+	sysutil_host_drawing_active_ = true;
+	return result;
+}
+
+u32 PpuKernel::sysutil_host_drawing_end()
+{
+	if (!sysutil_host_drawing_active_)
+		return kCellOk;
+	sysutil_host_drawing_active_ = false;
+	if (!has_sysutil_callback(sysutil_callbacks_))
+		return kCellOk;
+	return sysutil_send_system_cmd(kCellSysutilDrawingEnd, 0);
+}
+
+u32 PpuKernel::sysutil_host_open_system_menu()
+{
+	if (sysutil_host_menu_active_ || !has_sysutil_callback(sysutil_callbacks_))
+		return kCellOk;
+	u32 result = sysutil_host_drawing_begin();
+	if (sysutil_send_failed(result))
+		return result;
+	result = sysutil_send_system_cmd(kCellSysutilSystemMenuOpen, 0);
+	if (sysutil_send_failed(result))
+		return result;
+	sysutil_host_menu_active_ = true;
+	return result;
+}
+
+u32 PpuKernel::sysutil_host_close_system_menu()
+{
+	if (!sysutil_host_menu_active_)
+		return kCellOk;
+	sysutil_host_menu_active_ = false;
+	if (!has_sysutil_callback(sysutil_callbacks_))
+		return kCellOk;
+	const u32 result = sysutil_send_system_cmd(kCellSysutilSystemMenuClose, 0);
+	if (sysutil_send_failed(result))
+		return result;
+	return sysutil_host_drawing_end();
+}
+
+u32 PpuKernel::sysutil_host_request_exit_game()
+{
+	if (sysutil_host_exit_requested_ || !has_sysutil_callback(sysutil_callbacks_))
+		return kCellOk;
+	u32 result = sysutil_host_drawing_end();
+	if (sysutil_send_failed(result))
+		return result;
+	result = sysutil_send_system_cmd(kCellSysutilRequestExitGame, 0);
+	if (sysutil_send_failed(result))
+		return result;
+	sysutil_host_exit_requested_ = true;
+	return result;
+}
+
+u32 PpuKernel::cell_sysutil_check_callback(ppu::PpuState& s)
+{
+	while (!sysutil_pending_callbacks_.empty())
+	{
+		const SysutilCallbackCall call = sysutil_pending_callbacks_.front();
+		sysutil_pending_callbacks_.erase(sysutil_pending_callbacks_.begin());
+		++sysutil_callback_read_count_;
+		if (!run_guest_callback(s, call.func, call.status, call.param,
+		                        call.userdata))
+		{
+			return kCellSysutilErrorValue;
+		}
+	}
+	return kCellOk;
+}
+
+u32 PpuKernel::cell_sysutil_get_system_param_int(ppu::PpuState& s, u32 id, u32 value_ea)
+{
+	if (value_ea == 0)
+	{
+		return kCellSysutilErrorValue;
+	}
+	if (!s.mem.valid(value_ea, 4))
+	{
+		return kCellEfault;
+	}
+	u32 value = 0;
+	switch (id)
+	{
+	case 0x0111: value = 1; break; // LANG: English (US)
+	case 0x0112: value = 1; break; // ENTER_BUTTON_ASSIGN: cross
+	case 0x0114: value = 0; break; // DATE_FORMAT
+	case 0x0115: value = 1; break; // TIME_FORMAT: 24-hour
+	case 0x0116: value = 180; break; // TIMEZONE (RPCS3 default)
+	case 0x0117: value = 0; break; // SUMMERTIME
+	case 0x0121: value = 0; break; // GAME_PARENTAL_LEVEL
+	case 0x0122: value = 1; break; // LICENSE_AREA: SCEA
+	case 0x0123: value = 0; break; // GAME_PARENTAL_LEVEL0_RESTRICT
+	case 0x0141: value = 0; break; // CURRENT_USER_HAS_NP_ACCOUNT
+	case 0x0151: value = 0; break; // CAMERA_PLFREQ
+	case 0x0152: value = 1; break; // PAD_RUMBLE
+	case 0x0153: value = 0; break; // KEYBOARD_TYPE
+	case 0x0154: value = 0; break; // JAPANESE_KEYBOARD_ENTRY_METHOD
+	case 0x0155: value = 0; break; // CHINESE_KEYBOARD_ENTRY_METHOD
+	case 0x0156: value = 0; break; // PAD_AUTOOFF
+	case 0x0157: value = 0; break; // MAGNETOMETER
+	default:
+		return kCellSysutilErrorValue;
+	}
+	write_be_u32(s, value_ea, value);
+	return kCellOk;
+}
+
+u32 PpuKernel::cell_sysutil_get_system_param_string(ppu::PpuState& s, u32 id,
+                                                    u32 buf_ea, u64 size)
+{
+	constexpr u32 kNicknameSize = 0x80;
+	constexpr u32 kUsernameSize = 0x40;
+	u32 expected = 0;
+	std::string value;
+	switch (id)
+	{
+	case 0x0113: // NICKNAME
+		expected = kNicknameSize;
+		value = "CellForge";
+		break;
+	case 0x0131: // CURRENT_USERNAME
+		expected = kUsernameSize;
+		value = "CellForge";
+		{
+			const s32 index = find_fs_file("/dev_hdd0/home/00000001/localusername");
+			if (index >= 0 &&
+			    materialize_fs_file(static_cast<std::size_t>(index)))
+			{
+				const std::vector<u8>& raw = fs_files_[static_cast<std::size_t>(index)].data;
+				const std::size_t end =
+				    std::find(raw.begin(), raw.end(), static_cast<u8>(0)) - raw.begin();
+				if (end != 0)
+				{
+					value.assign(reinterpret_cast<const char*>(raw.data()), end);
+				}
+			}
+		}
+		break;
+	case 0x1008: expected = 4; break;
+	case 0x1011:
+	case 0x1012: expected = 0x400; break;
+	case 0x1024: expected = 0x100; break;
+	default:
+		return kCellSysutilErrorValue;
+	}
+	if (buf_ea == 0)
+	{
+		return kCellSysutilErrorValue;
+	}
+	if (size != expected)
+	{
+		return 0x8002b103u; // CELL_SYSUTIL_ERROR_SIZE
+	}
+	if (!write_guest_string(s, buf_ea, size, value))
+	{
+		return kCellEfault;
+	}
+	return kCellOk;
+}
+
+u32 PpuKernel::cell_game_boot_check(ppu::PpuState& s, u32 type_ea, u32 attributes_ea,
+                                    u32 size_ea, u32 dir_name_ea)
+{
+	if (type_ea == 0 || attributes_ea == 0 ||
+	    !s.mem.valid(type_ea, 4) || !s.mem.valid(attributes_ea, 4))
+	{
+		return (type_ea == 0 || attributes_ea == 0) ? kCellGameErrorParam : kCellEfault;
+	}
+	if (size_ea != 0 && !s.mem.valid(size_ea, 12))
+	{
+		return kCellEfault;
+	}
+	const bool disc = find_fs_file("/dev_bdvd/PS3_GAME/PARAM.SFO") >= 0;
+	if (std::getenv("CELLFORGE_TRACE_GAME") != nullptr)
+	{
+		std::fprintf(stderr, "game_boot disc=%d param_idx=%d title=\"%s\" files=%zu dirs=%zu\n",
+		             disc ? 1 : 0, find_fs_file("/dev_bdvd/PS3_GAME/PARAM.SFO"),
+		             title_id_.c_str(), fs_files_.size(), fs_dir_paths_.size());
+	}
+	if (!disc && dir_name_ea != 0 && !s.mem.valid(dir_name_ea, kCellGameDirNameSize))
+	{
+		return kCellEfault;
+	}
+	content_dir_ = disc ? "/dev_bdvd/PS3_GAME" : "/dev_hdd0/game/" + title_id_;
+	write_be_u32(s, type_ea, disc ? kCellGameTypeDisc : kCellGameTypeHdd);
+	write_be_u32(s, attributes_ea, 0);
+	if (size_ea != 0)
+	{
+		write_be_u32(s, size_ea + 0, 40u * 1024u * 1024u - 256u);
+		write_be_u32(s, size_ea + 4, kCellGameSizeKbNotCalc);
+		write_be_u32(s, size_ea + 8, 4);
+	}
+	if (!disc && dir_name_ea != 0)
+	{
+		std::string dir = title_id_;
+		if (dir.size() >= kCellGameDirNameSize)
+		{
+			dir.resize(kCellGameDirNameSize - 1);
+		}
+		write_guest_string(s, dir_name_ea, kCellGameDirNameSize, dir);
+	}
+	return kCellOk;
+}
+
+u32 PpuKernel::cell_game_get_param_int(ppu::PpuState& s, u32 id, u32 value_ea)
+{
+	if (value_ea == 0)
+	{
+		return kCellGameErrorParam;
+	}
+	if (!s.mem.valid(value_ea, 4))
+	{
+		return kCellEfault;
+	}
+	if (id != kCellGameParamParental && id != kCellGameParamResolution &&
+	    id != kCellGameParamSoundFormat)
+	{
+		return kCellGameErrorInvalidId;
+	}
+	const char* key = id == kCellGameParamParental ? "PARENTAL_LEVEL"
+	                  : id == kCellGameParamResolution ? "RESOLUTION"
+	                                                   : "SOUND_FORMAT";
+	u32 value = 0;
+	const auto it = storage_seed_.params.find(key);
+	if (it != storage_seed_.params.end() && it->second.size() >= 4)
+	{
+		const auto* p = reinterpret_cast<const u8*>(it->second.data());
+		value = static_cast<u32>(p[0]) | (static_cast<u32>(p[1]) << 8) |
+		        (static_cast<u32>(p[2]) << 16) | (static_cast<u32>(p[3]) << 24);
+	}
+	write_be_u32(s, value_ea, value);
+	return kCellOk;
+}
+
+u32 PpuKernel::cell_game_get_param_string(ppu::PpuState& s, u32 id, u32 buf_ea,
+                                          u64 size)
+{
+	if (buf_ea == 0 || size == 0)
+	{
+		return kCellGameErrorParam;
+	}
+	if (size > 0xffffffffull || !s.mem.valid(buf_ea, static_cast<u32>(size)))
+	{
+		return kCellEfault;
+	}
+	auto param = [this](std::string_view key) -> std::string {
+		const auto it = storage_seed_.params.find(std::string(key));
+		return it == storage_seed_.params.end() ? std::string() : it->second;
+	};
+	std::string value;
+	if (id == kCellGameParamTitle)
+	{
+		value = param("TITLE");
+	}
+	else if (id <= 19)
+	{
+		value = param("TITLE");
+	}
+	else if (id == kCellGameParamTitleId)
+	{
+		value = title_id_.empty() ? param("TITLE_ID") : title_id_;
+	}
+	else if (id == kCellGameParamVersion)
+	{
+		value = param("VERSION");
+	}
+	else if (id == 105)
+	{
+		value = param("PS3_SYSTEM_VER");
+	}
+	else if (id == 106)
+	{
+		value = param("APP_VER");
+	}
+	else
+	{
+		return kCellGameErrorInvalidId;
+	}
+	write_guest_string(s, buf_ea, size, value);
+	return kCellOk;
+}
+
+u32 PpuKernel::cell_game_data_check(ppu::PpuState& s, u32 type, u32 dir_name_ea,
+                                    u32 size_ea)
+{
+	if (type != kCellGameTypeDisc && type != kCellGameTypeHdd &&
+	    type != kCellGameTypeGameData)
+	{
+		return kCellGameErrorParam;
+	}
+	if (type == kCellGameTypeDisc)
+	{
+		return kCellGameErrorParam;
+	}
+	if (dir_name_ea == 0)
+	{
+		return kCellGameErrorParam;
+	}
+	std::string name;
+	if (!read_guest_cstr(s, dir_name_ea, name) || name.empty() ||
+	    name.find('/') != std::string::npos)
+	{
+		return kCellGameErrorParam;
+	}
+	if (size_ea != 0 && !s.mem.valid(size_ea, 12))
+	{
+		return kCellEfault;
+	}
+	const std::string dir = "/dev_hdd0/game/" + name;
+	const bool exists = find_fs_file(dir + "/PARAM.SFO") >= 0;
+	if (std::getenv("CELLFORGE_TRACE_GAME") != nullptr)
+	{
+		std::fprintf(stderr, "game_data_check type=%u name=\"%s\" dir=\"%s\" exists=%d\n",
+		             type, name.c_str(), dir.c_str(), exists ? 1 : 0);
+	}
+	content_dir_ = exists ? dir : std::string();
+	if (size_ea != 0)
+	{
+		write_be_u32(s, size_ea + 0, 40u * 1024u * 1024u - 256u);
+		write_be_u32(s, size_ea + 4,
+		             exists ? kCellGameSizeKbNotCalc : 0u);
+		write_be_u32(s, size_ea + 8, 0);
+	}
+	return exists ? kCellOk : kCellGameRetNone;
+}
+
+u32 PpuKernel::cell_game_content_permit(ppu::PpuState& s, u32 content_info_ea,
+                                        u32 usrdir_ea)
+{
+	if (std::getenv("CELLFORGE_TRACE_GAME") != nullptr)
+	{
+		std::fprintf(stderr, "game_content_permit title=\"%s\" content=\"%s\"\n",
+		             title_id_.c_str(), content_dir_.c_str());
+	}
+	if (title_id_.empty())
+	{
+		return kCellGameErrorFailure;
+	}
+	if (content_info_ea == 0 || usrdir_ea == 0)
+	{
+		return kCellGameErrorParam;
+	}
+	if (!s.mem.valid(content_info_ea, kCellGamePathMax) ||
+	    !s.mem.valid(usrdir_ea, kCellGamePathMax))
+	{
+		return kCellEfault;
+	}
+	std::string content = content_dir_;
+	if (content.empty())
+	{
+		const bool disc = find_fs_file("/dev_bdvd/PS3_GAME/PARAM.SFO") >= 0;
+		content = disc ? "/dev_bdvd/PS3_GAME" : "/dev_hdd0/game/" + title_id_;
+	}
+	write_guest_string(s, content_info_ea, kCellGamePathMax, content);
+	write_guest_string(s, usrdir_ea, kCellGamePathMax, content + "/USRDIR");
+	return kCellOk;
+}
+
+u32 PpuKernel::cell_save_data_get_list_item(ppu::PpuState& s, u32 user_id,
+                                            u32 dir_name_ea, u32 dir_stat_ea,
+                                            u32 sys_file_param_ea, u32 bind_ea,
+                                            u32 size_kb_ea)
+{
+	if (user_id != 0 && user_id != 1)
+	{
+		return kCellSaveDataErrorNoUser;
+	}
+	if (dir_name_ea == 0 || dir_stat_ea == 0 || sys_file_param_ea == 0 ||
+	    bind_ea == 0 || size_kb_ea == 0)
+	{
+		return kCellSaveDataErrorParam;
+	}
+	std::string dir;
+	if (!read_guest_cstr(s, dir_name_ea, dir))
+	{
+		return kCellSaveDataErrorParam;
+	}
+	if (!valid_save_data_name(dir, true))
+	{
+		return kCellSaveDataErrorParam;
+	}
+	if (!save_data_directory_exists(dir))
+	{
+		return kCellSaveDataErrorNoData;
+	}
+	constexpr u32 kDirStatSize = 56;      // 3 * s64 + dirName[32]
+	constexpr u32 kSysFileParamSize = 0x610; // CellSaveDataSystemFileParam
+	if (!s.mem.valid(dir_stat_ea, kDirStatSize) ||
+	    !s.mem.valid(sys_file_param_ea, kSysFileParamSize) ||
+	    !s.mem.valid(bind_ea, 4) || !s.mem.valid(size_kb_ea, 4))
+	{
+		return kCellEfault;
+	}
+	std::memset(s.mem.ptr(dir_stat_ea), 0, kDirStatSize);
+	std::memset(s.mem.ptr(sys_file_param_ea), 0, kSysFileParamSize);
+	std::string truncated = dir;
+	if (truncated.size() >= kCellSaveDataDirNameMax)
+	{
+		truncated.resize(kCellSaveDataDirNameMax - 1);
+	}
+	std::memcpy(s.mem.ptr(dir_stat_ea) + 24, truncated.data(), truncated.size());
+	write_be_u32(s, bind_ea, 0);
+	write_be_u32(s, size_kb_ea, save_data_size_kb(dir));
+	return kCellOk;
+}
+
+u32 PpuKernel::cell_save_data_auto(ppu::PpuState& s, bool load, u32 version,
+                                   u32 dir_name_ea, u32 err_dialog,
+                                   u32 set_buf_ea, u32 func_stat,
+                                   u32 func_file, u32 container,
+                                   u32 userdata, u32 user_id)
+{
+	if (!valid_save_data_user(user_id))
+	{
+		return kCellSaveDataErrorNoUser;
+	}
+	if (version > 1 || err_dialog > 2 || dir_name_ea == 0 ||
+	    set_buf_ea == 0 || func_stat == 0 || func_file == 0)
+	{
+		return kCellSaveDataErrorParam;
+	}
+	std::string dir;
+	if (!read_guest_cstr(s, dir_name_ea, dir) ||
+	    !valid_save_data_name(dir, true))
+	{
+		return kCellSaveDataErrorParam;
+	}
+	(void)container;
+	return save_data_callback_flow(s, load, dir, set_buf_ea, func_stat,
+	                               func_file, userdata);
+}
+
+u32 PpuKernel::cell_save_data_fixed(ppu::PpuState& s, bool load, u32 version,
+                                    u32 set_list_ea, u32 set_buf_ea,
+                                    u32 func_fixed, u32 func_stat,
+                                    u32 func_file, u32 container,
+                                    u32 userdata, u32 user_id)
+{
+	if (!valid_save_data_user(user_id))
+	{
+		return kCellSaveDataErrorNoUser;
+	}
+	if (version > 1 || set_list_ea == 0 || set_buf_ea == 0 ||
+	    func_fixed == 0 || func_stat == 0 || func_file == 0 ||
+	    !s.mem.valid(set_list_ea, 16))
+	{
+		return kCellSaveDataErrorParam;
+	}
+	(void)container;
+
+	constexpr u32 kScratchSize = 0x1000;
+	constexpr u32 kCbResultOff = 0x000;
+	constexpr u32 kFixedGetOff = 0x020;
+	constexpr u32 kFixedSetOff = 0x080;
+	const u32 scratch = alloc_user_memory(kScratchSize, 16);
+	if (scratch == 0)
+	{
+		return kCellSaveDataErrorInternal;
+	}
+	auto bail = [&](u32 code) {
+		free_user_memory(scratch);
+		return code;
+	};
+	std::memset(s.mem.ptr(scratch), 0, kScratchSize);
+
+	if (!s.mem.valid(set_buf_ea, 40))
+	{
+		return bail(kCellSaveDataErrorParam);
+	}
+	const u32 list_max = read_be_u32(s, set_buf_ea + 0);
+	const u32 buf_size = read_be_u32(s, set_buf_ea + 32);
+	const u32 buf_ea = read_be_u32(s, set_buf_ea + 36);
+
+	const std::vector<std::string> dirs = save_data_directories();
+	const u32 list_ea = scratch + kFixedGetOff;
+	write_be_u32(s, list_ea + 0, static_cast<u32>(dirs.size()));
+	write_be_u32(s, list_ea + 4,
+	             std::min<u32>(list_max, static_cast<u32>(dirs.size())));
+	if (list_max != 0 && buf_size >= list_max * 48 && buf_ea != 0 &&
+	    s.mem.valid(buf_ea, list_max * 48))
+	{
+		write_be_u32(s, list_ea + 8, buf_ea);
+	}
+
+	const u32 cb_result = scratch + kCbResultOff;
+	const u32 fixed_set = scratch + kFixedSetOff;
+	write_be_u32(s, cb_result + 16, userdata);
+	if (!run_guest_callback(s, func_fixed, cb_result, list_ea, fixed_set))
+	{
+		return bail(kCellSaveDataErrorInternal);
+	}
+	const s32 fixed_res = static_cast<s32>(read_be_u32(s, cb_result));
+	if (fixed_res == 1)
+	{
+		return bail(kCellOk);
+	}
+	if (fixed_res != 0)
+	{
+		return bail(kCellSaveDataErrorCbResult);
+	}
+
+	const u32 chosen_dir_ea = read_be_u32(s, fixed_set + 0);
+	const u32 option = read_be_u32(s, fixed_set + 8);
+	if (chosen_dir_ea == 0 || option > 1)
+	{
+		return bail(kCellSaveDataErrorParam);
+	}
+	std::string dir;
+	if (!read_guest_cstr(s, chosen_dir_ea, dir) ||
+	    !valid_save_data_name(dir, true))
+	{
+		return bail(kCellSaveDataErrorParam);
+	}
+	const u32 rc = save_data_callback_flow(s, load, dir, set_buf_ea, func_stat,
+	                                       func_file, userdata);
+	return bail(rc);
+}
+
+bool PpuKernel::valid_save_data_user(u32 user_id)
+{
+	return user_id == 0 || user_id == 1;
+}
+
+static u32 save_data_callback_result_error(s32 result)
+{
+	switch (result)
+	{
+	case -1: return kCellSaveDataErrorNoSpace;
+	case -2: return kCellSaveDataErrorFailure;
+	case -3: return kCellSaveDataErrorBroken;
+	case -4: return kCellSaveDataErrorNoData;
+	default: return kCellSaveDataErrorCbResult;
+	}
+}
+
+u32 PpuKernel::save_data_selection_flow(ppu::PpuState& s, bool fixed,
+                                        u32 set_list_ea, u32 set_buf_ea,
+                                        u32 callback, u32 userdata,
+                                        std::vector<std::string>& selected,
+                                        bool& completed)
+{
+	selected.clear();
+	completed = false;
+	if (set_list_ea == 0 || set_buf_ea == 0 || callback == 0 ||
+	    !s.mem.valid(set_list_ea, 16) || !s.mem.valid(set_buf_ea, 40))
+	{
+		return kCellSaveDataErrorParam;
+	}
+
+	constexpr u32 kScratchSize = 0x1000;
+	constexpr u32 kCbResultOff = 0x000;
+	constexpr u32 kListGetOff = 0x020;
+	constexpr u32 kSetOff = 0x080;
+	constexpr u32 kDirListEntrySize = 48;
+	constexpr u32 kMaxDirList = 2048;
+
+	const u32 sort_type = read_be_u32(s, set_list_ea + 0);
+	const u32 sort_order = read_be_u32(s, set_list_ea + 4);
+	const u32 prefix_ea = read_be_u32(s, set_list_ea + 8);
+	const u32 dir_list_max = read_be_u32(s, set_buf_ea + 0);
+	const u32 buf_size = read_be_u32(s, set_buf_ea + 32);
+	const u32 buf_ea = read_be_u32(s, set_buf_ea + 36);
+	if (sort_type > 1 || sort_order > 1 || dir_list_max > kMaxDirList)
+	{
+		return kCellSaveDataErrorParam;
+	}
+
+	std::vector<std::string> prefixes;
+	if (prefix_ea != 0)
+	{
+		std::string prefix;
+		if (!read_guest_cstr(s, prefix_ea, prefix, true))
+		{
+			return kCellSaveDataErrorParam;
+		}
+		std::size_t begin = 0;
+		while (true)
+		{
+			const std::size_t end = prefix.find('|', begin);
+			prefixes.push_back(prefix.substr(begin, end - begin));
+			if (end == std::string::npos)
+			{
+				break;
+			}
+			begin = end + 1;
+		}
+	}
+	if (prefixes.empty())
+	{
+		prefixes.emplace_back();
+	}
+
+	std::vector<std::string> dirs = save_data_directories();
+	dirs.erase(std::remove_if(dirs.begin(), dirs.end(), [&](const std::string& dir) {
+		return std::none_of(prefixes.begin(), prefixes.end(),
+		                    [&](const std::string& prefix) {
+			                    return prefix.empty() || prefix == "*" ||
+			                           dir.rfind(prefix, 0) == 0;
+		                    });
+	}), dirs.end());
+	const bool descending = sort_order == 0;
+	std::sort(dirs.begin(), dirs.end(), [descending](const std::string& a,
+	                                                  const std::string& b) {
+		return descending ? a > b : a < b;
+	});
+
+	const u32 scratch = alloc_user_memory(kScratchSize, 16);
+	if (scratch == 0)
+	{
+		return kCellSaveDataErrorInternal;
+	}
+	auto bail = [&](u32 code) {
+		free_user_memory(scratch);
+		return code;
+	};
+	std::memset(s.mem.ptr(scratch), 0, kScratchSize);
+
+	const u32 list_get = scratch + kListGetOff;
+	const u32 list_count = std::min<u32>(dir_list_max, static_cast<u32>(dirs.size()));
+	write_be_u32(s, list_get + 0, static_cast<u32>(dirs.size()));
+	write_be_u32(s, list_get + 4, list_count);
+	if (list_count != 0 && buf_ea != 0 &&
+	    buf_size >= list_count * kDirListEntrySize &&
+	    s.mem.valid(buf_ea, list_count * kDirListEntrySize))
+	{
+		write_be_u32(s, list_get + 8, buf_ea);
+		std::memset(s.mem.ptr(buf_ea), 0, list_count * kDirListEntrySize);
+		for (u32 i = 0; i < list_count; i++)
+		{
+			write_guest_string(s, buf_ea + i * kDirListEntrySize,
+			                   kCellSaveDataDirNameMax, dirs[i]);
+		}
+	}
+
+	const u32 cb_result = scratch + kCbResultOff;
+	const u32 set_ea = scratch + kSetOff;
+	if (!fixed)
+	{
+		write_be_u32(s, set_ea + 0, 1u);
+	}
+	write_be_u32(s, cb_result + 16, userdata);
+	if (!run_guest_callback(s, callback, cb_result, list_get, set_ea))
+	{
+		return bail(kCellSaveDataErrorInternal);
+	}
+	const s32 res = static_cast<s32>(read_be_u32(s, cb_result));
+	if (res == 1 || res == 2)
+	{
+		completed = true;
+		return bail(kCellOk);
+	}
+	if (res != 0)
+	{
+		return bail(save_data_callback_result_error(res));
+	}
+
+	auto add_selected = [&](const std::string& dir) {
+		if (!dir.empty() &&
+		    std::find(selected.begin(), selected.end(), dir) == selected.end())
+		{
+			selected.push_back(dir);
+		}
+	};
+
+	if (fixed)
+	{
+		const u32 dir_ea = read_be_u32(s, set_ea + 0);
+		const u32 option = read_be_u32(s, set_ea + 8);
+		if (dir_ea == 0 || option > 1)
+		{
+			return bail(kCellSaveDataErrorParam);
+		}
+		std::string dir;
+		if (!read_guest_cstr(s, dir_ea, dir) ||
+		    !valid_save_data_name(dir, true))
+		{
+			return bail(kCellSaveDataErrorParam);
+		}
+		add_selected(dir);
+		return bail(kCellOk);
+	}
+
+	const u32 fixed_count = read_be_u32(s, set_ea + 8);
+	const u32 fixed_list_ea = read_be_u32(s, set_ea + 12);
+	const u32 new_data_ea = read_be_u32(s, set_ea + 16);
+	const u32 focus = read_be_u32(s, set_ea + 0);
+	if (fixed_count > kMaxDirList ||
+	    (fixed_count != 0 &&
+	     (fixed_list_ea == 0 ||
+	      !s.mem.valid(fixed_list_ea, fixed_count * kDirListEntrySize))))
+	{
+		return bail(kCellSaveDataErrorParam);
+	}
+
+	std::vector<std::string> requested;
+	for (u32 i = 0; i < fixed_count; i++)
+	{
+		std::string dir;
+		if (!read_guest_cstr(s, fixed_list_ea + i * kDirListEntrySize, dir) ||
+		    !valid_save_data_name(dir, true))
+		{
+			return bail(kCellSaveDataErrorParam);
+		}
+		requested.push_back(dir);
+	}
+
+	std::string new_dir;
+	if (new_data_ea != 0)
+	{
+		if (!s.mem.valid(new_data_ea, 20))
+		{
+			return bail(kCellSaveDataErrorParam);
+		}
+		const u32 icon_position = read_be_u32(s, new_data_ea + 0);
+		const u32 new_dir_ea = read_be_u32(s, new_data_ea + 4);
+		if (icon_position > 1 || new_dir_ea == 0 ||
+		    !read_guest_cstr(s, new_dir_ea, new_dir) ||
+		    !valid_save_data_name(new_dir, true))
+		{
+			return bail(kCellSaveDataErrorParam);
+		}
+	}
+
+	if (!requested.empty())
+	{
+		for (const std::string& dir : requested)
+		{
+			if (std::find(dirs.begin(), dirs.end(), dir) != dirs.end())
+			{
+				add_selected(dir);
+			}
+		}
+		return bail(kCellOk);
+	}
+
+	switch (focus)
+	{
+	case 0:
+	{
+		const u32 focus_dir_ea = read_be_u32(s, set_ea + 4);
+		std::string dir;
+		if (focus_dir_ea == 0 || !read_guest_cstr(s, focus_dir_ea, dir) ||
+		    !valid_save_data_name(dir, true))
+		{
+			return bail(kCellSaveDataErrorParam);
+		}
+		if (std::find(dirs.begin(), dirs.end(), dir) != dirs.end())
+		{
+			add_selected(dir);
+		}
+		break;
+	}
+	case 1:
+	case 3:
+		if (!dirs.empty())
+		{
+			add_selected(dirs.front());
+		}
+		break;
+	case 2:
+	case 4:
+		if (!dirs.empty())
+		{
+			add_selected(dirs.back());
+		}
+		break;
+	case 5:
+		if (new_dir.empty())
+		{
+			return bail(kCellSaveDataErrorParam);
+		}
+		add_selected(new_dir);
+		break;
+	default:
+		return bail(kCellSaveDataErrorParam);
+	}
+	return bail(kCellOk);
+}
+
+u32 PpuKernel::save_data_delete_with_done(ppu::PpuState& s,
+                                          const std::vector<std::string>& dirs,
+                                          u32 func_done, u32 userdata)
+{
+	if (func_done == 0)
+	{
+		return kCellSaveDataErrorParam;
+	}
+	constexpr u32 kScratchSize = 0x200;
+	constexpr u32 kCbResultOff = 0x000;
+	constexpr u32 kDoneGetOff = 0x020;
+	constexpr u32 kDoneGetSize = 108;
+
+	const u32 scratch = alloc_user_memory(kScratchSize, 16);
+	if (scratch == 0)
+	{
+		return kCellSaveDataErrorInternal;
+	}
+	auto bail = [&](u32 code) {
+		free_user_memory(scratch);
+		return code;
+	};
+	std::memset(s.mem.ptr(scratch), 0, kScratchSize);
+
+	const u32 cb_result = scratch + kCbResultOff;
+	const u32 done_get = scratch + kDoneGetOff;
+	for (const std::string& dir : dirs)
+	{
+		const bool exists = save_data_directory_exists(dir);
+		const u32 size_kb = exists ? save_data_size_kb(dir) : 0u;
+		if (exists && !save_data_delete(dir))
+		{
+			return bail(kCellSaveDataErrorFailure);
+		}
+		std::memset(s.mem.ptr(cb_result), 0, 20);
+		std::memset(s.mem.ptr(done_get), 0, kDoneGetSize);
+		write_be_u32(s, cb_result + 16, userdata);
+		write_be_u32(s, done_get + 0,
+		             exists ? kCellOk : kCellSaveDataErrorNoData);
+		write_guest_string(s, done_get + 4, kCellSaveDataDirNameMax, dir);
+		write_be_u32(s, done_get + 36, size_kb);
+		write_be_u32(s, done_get + 40, 40u * 1024u * 1024u - 256u);
+		if (!run_guest_callback(s, func_done, cb_result, done_get))
+		{
+			return bail(kCellSaveDataErrorInternal);
+		}
+		const s32 res = static_cast<s32>(read_be_u32(s, cb_result));
+		if (res == 1 || res == 2)
+		{
+			return bail(kCellOk);
+		}
+		if (res != 0)
+		{
+			return bail(save_data_callback_result_error(res));
+		}
+	}
+	return bail(kCellOk);
+}
+
+u32 PpuKernel::cell_save_data_list(ppu::PpuState& s, bool load, u32 version,
+                                   u32 set_list_ea, u32 set_buf_ea,
+                                   u32 func_list, u32 func_stat,
+                                   u32 func_file, u32 container,
+                                   u32 userdata, u32 user_id)
+{
+	if (!valid_save_data_user(user_id))
+	{
+		return kCellSaveDataErrorNoUser;
+	}
+	(void)container;
+	if (version > 1 || set_list_ea == 0 || set_buf_ea == 0 ||
+	    func_list == 0 || func_stat == 0 || func_file == 0)
+	{
+		return kCellSaveDataErrorParam;
+	}
+	std::vector<std::string> selected;
+	bool completed = false;
+	const u32 selection = save_data_selection_flow(
+	    s, false, set_list_ea, set_buf_ea, func_list, userdata, selected,
+	    completed);
+	if (selection != kCellOk || completed)
+	{
+		return selection;
+	}
+	if (selected.empty())
+	{
+		return kCellSaveDataErrorNoData;
+	}
+	return save_data_callback_flow(s, load, selected.front(), set_buf_ea,
+	                               func_stat, func_file, userdata);
+}
+
+u32 PpuKernel::cell_save_data_list_auto(ppu::PpuState& s, bool load,
+                                        u32 version, u32 err_dialog,
+                                        u32 set_list_ea, u32 set_buf_ea,
+                                        u32 func_fixed, u32 func_stat,
+                                        u32 func_file, u32 container,
+                                        u32 userdata, u32 user_id)
+{
+	if (!valid_save_data_user(user_id))
+	{
+		return kCellSaveDataErrorNoUser;
+	}
+	(void)container;
+	if (version > 1 || err_dialog > 2 || set_list_ea == 0 ||
+	    set_buf_ea == 0 || func_fixed == 0 || func_stat == 0 ||
+	    func_file == 0)
+	{
+		return kCellSaveDataErrorParam;
+	}
+	std::vector<std::string> selected;
+	bool completed = false;
+	const u32 selection = save_data_selection_flow(
+	    s, true, set_list_ea, set_buf_ea, func_fixed, userdata, selected,
+	    completed);
+	if (selection != kCellOk || completed)
+	{
+		return selection;
+	}
+	if (selected.empty())
+	{
+		return kCellSaveDataErrorNoData;
+	}
+	return save_data_callback_flow(s, load, selected.front(), set_buf_ea,
+	                               func_stat, func_file, userdata);
+}
+
+u32 PpuKernel::cell_save_data_fixed_delete(ppu::PpuState& s, u32 set_list_ea,
+                                           u32 set_buf_ea, u32 func_fixed,
+                                           u32 func_done, u32 container,
+                                           u32 userdata, u32 user_id)
+{
+	if (!valid_save_data_user(user_id))
+	{
+		return kCellSaveDataErrorNoUser;
+	}
+	(void)container;
+	if (set_list_ea == 0 || set_buf_ea == 0 || func_fixed == 0 ||
+	    func_done == 0)
+	{
+		return kCellSaveDataErrorParam;
+	}
+	std::vector<std::string> selected;
+	bool completed = false;
+	const u32 selection = save_data_selection_flow(
+	    s, true, set_list_ea, set_buf_ea, func_fixed, userdata, selected,
+	    completed);
+	if (selection != kCellOk)
+	{
+		return selection;
+	}
+	if (completed)
+	{
+		return kCellOk;
+	}
+	return save_data_delete_with_done(s, selected, func_done, userdata);
+}
+
+u32 PpuKernel::cell_save_data_list_delete(ppu::PpuState& s, u32 set_list_ea,
+                                          u32 set_buf_ea, u32 func_list,
+                                          u32 func_done, u32 container,
+                                          u32 userdata, u32 user_id)
+{
+	if (!valid_save_data_user(user_id))
+	{
+		return kCellSaveDataErrorNoUser;
+	}
+	(void)container;
+	if (set_list_ea == 0 || set_buf_ea == 0 || func_list == 0 ||
+	    func_done == 0)
+	{
+		return kCellSaveDataErrorParam;
+	}
+	std::vector<std::string> selected;
+	bool completed = false;
+	const u32 selection = save_data_selection_flow(
+	    s, false, set_list_ea, set_buf_ea, func_list, userdata, selected,
+	    completed);
+	if (selection != kCellOk)
+	{
+		return selection;
+	}
+	if (completed)
+	{
+		return kCellOk;
+	}
+	return save_data_delete_with_done(s, selected, func_done, userdata);
+}
+
+u32 PpuKernel::cell_save_data_delete(u32 container)
+{
+	(void)container;
+	for (const std::string& dir : save_data_directories())
+	{
+		save_data_delete(dir);
+	}
+	return kCellOk;
+}
+
+bool PpuKernel::run_guest_callback(ppu::PpuState& caller, u32 func, u64 arg0,
+                                   u64 arg1, u64 arg2)
+{
+	if (func == 0)
+	{
+		return false;
+	}
+	constexpr u32 kCallbackStackSize = 0x4000;
+	constexpr u64 kReturnSentinel = 0x10000000ull;
+	constexpr u64 kStepLimit = 1ull << 20;
+	const u32 stack = alloc_user_memory(kCallbackStackSize, 16);
+	if (stack == 0)
+	{
+		return false;
+	}
+
+	u64 callback_toc = 0;
+	const u32 callback_code =
+	    static_cast<u32>(resolve_entry_opd(caller, func, callback_toc));
+
+	ppu::PpuState cb{caller.mem};
+	cb.far_jumps = caller.far_jumps;
+	cb.kernel = this;
+	cb.now_ms = caller.now_ms;
+	cb.gpr[1] = stack + kCallbackStackSize;
+	cb.gpr[2] = callback_toc != 0 ? callback_toc : caller.gpr[2];
+	cb.gpr[3] = arg0;
+	cb.gpr[4] = arg1;
+	cb.gpr[5] = arg2;
+	cb.lr = kReturnSentinel;
+	cb.nia = callback_code;
+
+	bool ok = false;
+	u64 steps = 0;
+	while (steps < kStepLimit)
+	{
+		if (cb.nia == kReturnSentinel)
+		{
+			ok = true;
+			break;
+		}
+		const ppu::PpuRunResult part =
+		    ppu::ppu_run(cb, std::min<u64>(10000, kStepLimit - steps));
+		steps += part.steps;
+		if (cb.nia == kReturnSentinel ||
+		    static_cast<u64>(cb.illegal_pc) == kReturnSentinel)
+		{
+			ok = true;
+			break;
+		}
+		if (part.step_limit)
+		{
+			continue;
+		}
+		if (!cb.halted || part.illegal)
+		{
+			break;
+		}
+		const DispatchOutcome outcome = dispatch(cb);
+		if (!outcome.handled)
+		{
+			break;
+		}
+		if (outcome.result != DispatchResult::Continue &&
+		    outcome.result != DispatchResult::ThreadYield)
+		{
+			break;
+		}
+		cb.nia += 4;
+		cb.syscall = 0;
+		cb.halted = false;
+	}
+	free_user_memory(stack);
+	return ok;
+}
+
+u32 PpuKernel::save_data_callback_flow(ppu::PpuState& s, bool load,
+                                       std::string_view dir_name,
+                                       u32 set_buf_ea, u32 func_stat,
+                                       u32 func_file, u32 userdata)
+{
+	constexpr u32 kScratchSize = 0x1000;
+	constexpr u32 kCbResultOff = 0x000; // 20 bytes
+	constexpr u32 kStatGetOff = 0x020;  // 1704 bytes
+	constexpr u32 kStatSetOff = 0x6d0;  // 12 bytes
+	constexpr u32 kFileGetOff = 0x6e0;  // 72 bytes
+	constexpr u32 kFileSetOff = 0x730;  // 48 bytes
+	constexpr u32 kStatGetSize = 1704;
+	constexpr u32 kFileListEntrySize = 56;
+	constexpr u32 kFileGetSize = 68;
+	constexpr u32 kFileSetSize = 48;
+	constexpr u32 kMaxCallbackIterations = 4096;
+
+	const u32 scratch = alloc_user_memory(kScratchSize, 16);
+	if (scratch == 0)
+	{
+		return kCellSaveDataErrorInternal;
+	}
+	auto bail = [&](u32 code) {
+		free_user_memory(scratch);
+		return code;
+	};
+	std::memset(s.mem.ptr(scratch), 0, kScratchSize);
+
+	if (!s.mem.valid(set_buf_ea, 40))
+	{
+		return bail(kCellSaveDataErrorParam);
+	}
+	const u32 file_list_max = read_be_u32(s, set_buf_ea + 4);
+	const u32 buf_size = read_be_u32(s, set_buf_ea + 32);
+	const u32 buf_ea = read_be_u32(s, set_buf_ea + 36);
+
+	std::string dir_path;
+	if (!save_data_subpath(dir_name, {}, dir_path))
+	{
+		return bail(kCellSaveDataErrorParam);
+	}
+
+	auto collect_files = [&]() {
+		struct Entry
+		{
+			std::string name;
+			u64 size = 0;
+		};
+		std::vector<Entry> files;
+		const std::string prefix = dir_path + "/";
+		for (const KernelFsFile& f : fs_files_)
+		{
+			if (!f.alive || !path_starts_with_ci(f.path, prefix))
+			{
+				continue;
+			}
+			const std::string name = f.path.substr(prefix.size());
+			if (name.empty() || name.find('/') != std::string::npos)
+			{
+				continue;
+			}
+			files.push_back({name, static_cast<u64>(f.data.size())});
+		}
+		std::sort(files.begin(), files.end(),
+		          [](const Entry& a, const Entry& b) { return a.name < b.name; });
+		return files;
+	};
+
+	std::vector<decltype(collect_files())::value_type> files = collect_files();
+	const bool is_new = !save_data_directory_exists(dir_name);
+
+	const u32 stat_get = scratch + kStatGetOff;
+	std::memset(s.mem.ptr(stat_get), 0, kStatGetSize);
+	write_be_u32(s, stat_get + 0, 40u * 1024u * 1024u - 256u);
+	write_be_u32(s, stat_get + 4, is_new ? 1u : 0u);
+	write_guest_string(s, stat_get + 32, 32, dir_name);
+	write_be_u32(s, stat_get + 1620,
+	             is_new ? 0u : save_data_size_kb(dir_name) + 35u);
+	write_be_u32(s, stat_get + 1624, 35u);
+	write_be_u32(s, stat_get + 1628, static_cast<u32>(files.size()));
+	const u32 list_count =
+	    std::min<u32>(file_list_max, static_cast<u32>(files.size()));
+	write_be_u32(s, stat_get + 1632, list_count);
+	if (list_count != 0 && buf_ea != 0 &&
+	    buf_size >= list_count * kFileListEntrySize &&
+	    s.mem.valid(buf_ea, list_count * kFileListEntrySize))
+	{
+		write_be_u32(s, stat_get + 1636, buf_ea);
+		for (u32 i = 0; i < list_count; i++)
+		{
+			const u32 stat_ea = buf_ea + i * kFileListEntrySize;
+			std::memset(s.mem.ptr(stat_ea), 0, kFileListEntrySize);
+			write_be_u32(s, stat_ea + 0, 1u);
+			write_be_u64(s, stat_ea + 8, files[i].size);
+			write_guest_string(s, stat_ea + 40, 13, files[i].name);
+		}
+	}
+
+	const u32 cb_result = scratch + kCbResultOff;
+	const u32 stat_set = scratch + kStatSetOff;
+	std::memset(s.mem.ptr(cb_result), 0, 20);
+	write_be_u32(s, cb_result + 16, userdata);
+	if (!run_guest_callback(s, func_stat, cb_result, stat_get, stat_set))
+	{
+		return bail(kCellSaveDataErrorInternal);
+	}
+	const s32 stat_res = static_cast<s32>(read_be_u32(s, cb_result));
+	if (stat_res == 1)
+	{
+		return bail(kCellOk);
+	}
+	if (stat_res != 0)
+	{
+		return bail(kCellSaveDataErrorCbResult);
+	}
+
+	const u32 set_param_ea = read_be_u32(s, stat_set + 0);
+	const u32 recreate_mode = read_be_u32(s, stat_set + 4);
+	if (set_param_ea != 0)
+	{
+		if (!s.mem.valid(set_param_ea, 0x610))
+		{
+			return bail(kCellSaveDataErrorParam);
+		}
+		if (read_be_u32(s, set_param_ea + 1280) > 1 ||
+		    read_be_u32(s, set_param_ea + 1284) > 11)
+		{
+			return bail(kCellSaveDataErrorParam);
+		}
+	}
+	const u32 mode = recreate_mode & ~0x00010000u;
+	if (mode > 3)
+	{
+		return bail(kCellSaveDataErrorParam);
+	}
+	if (mode >= 2)
+	{
+		if (set_param_ea == 0)
+		{
+			return bail(kCellSaveDataErrorParam);
+		}
+		save_data_delete(dir_name);
+		files.clear();
+	}
+
+	const u32 file_get = scratch + kFileGetOff;
+	const u32 file_set = scratch + kFileSetOff;
+	for (u32 i = 0; i < kMaxCallbackIterations; i++)
+	{
+		std::memset(s.mem.ptr(cb_result), 0, 16);
+		write_be_u32(s, cb_result + 16, userdata);
+		std::memset(s.mem.ptr(file_get), 0, kFileGetSize);
+		std::memset(s.mem.ptr(file_set), 0, kFileSetSize);
+		if (!run_guest_callback(s, func_file, cb_result, file_get, file_set))
+		{
+			return bail(kCellSaveDataErrorInternal);
+		}
+		const s32 res = static_cast<s32>(read_be_u32(s, cb_result));
+		const bool last = res == 1 || res == 2;
+		if (res != 0 && !last)
+		{
+			switch (res)
+			{
+			case -1: return bail(kCellSaveDataErrorNoSpace);
+			case -2: return bail(kCellSaveDataErrorFailure);
+			case -3: return bail(kCellSaveDataErrorBroken);
+			case -4: return bail(kCellSaveDataErrorNoData);
+			default: return bail(kCellSaveDataErrorCbResult);
+			}
+		}
+
+		const u32 op = read_be_u32(s, file_set + 0);
+		const u32 file_name_ea = read_be_u32(s, file_set + 28);
+		const u32 file_offset = read_be_u32(s, file_set + 32);
+		const u32 file_size = read_be_u32(s, file_set + 36);
+		const u32 file_buf_size = read_be_u32(s, file_set + 40);
+		const u32 file_buf_ea = read_be_u32(s, file_set + 44);
+		if (op > 3 || file_name_ea == 0)
+		{
+			return bail(kCellSaveDataErrorParam);
+		}
+		std::string file_name;
+		if (!read_guest_cstr(s, file_name_ea, file_name) ||
+		    !valid_save_data_name(file_name, false))
+		{
+			return bail(kCellSaveDataErrorParam);
+		}
+		if (file_size > file_buf_size)
+		{
+			return bail(kCellSaveDataErrorSizeOver);
+		}
+		if (file_size != 0 &&
+		    (file_buf_ea == 0 || !s.mem.valid(file_buf_ea, file_size)))
+		{
+			return bail(kCellSaveDataErrorParam);
+		}
+
+		if (op == 0)
+		{
+			std::vector<u8> data;
+			if (!save_data_read_file(dir_name, file_name, data) ||
+			    file_offset > data.size())
+			{
+				return bail(kCellSaveDataErrorFailure);
+			}
+			const u64 available = data.size() - file_offset;
+			const u32 n =
+			    static_cast<u32>(std::min<u64>(file_size, available));
+			if (n != 0)
+			{
+				std::memcpy(s.mem.ptr(file_buf_ea),
+				            data.data() + file_offset, n);
+			}
+			write_be_u32(s, file_get + 0, n);
+			if (last)
+			{
+				return bail(kCellOk);
+			}
+			continue;
+		}
+		if (op == 2)
+		{
+			std::vector<u8> data;
+			if (!save_data_read_file(dir_name, file_name, data))
+			{
+				return bail(kCellSaveDataErrorFailure);
+			}
+			std::string path;
+			if (!save_data_subpath(dir_name, file_name, path))
+			{
+				return bail(kCellSaveDataErrorParam);
+			}
+			for (KernelFsFile& f : fs_files_)
+			{
+				if (f.alive && f.path == path)
+				{
+					f.alive = false;
+				}
+			}
+			auto same_path = [&](const auto& e) { return e.path == path; };
+			storage_seed_.entries.erase(
+			    std::remove_if(storage_seed_.entries.begin(),
+			                   storage_seed_.entries.end(), same_path),
+			    storage_seed_.entries.end());
+			storage_seed_.files.erase(
+			    std::remove_if(storage_seed_.files.begin(),
+			                   storage_seed_.files.end(), same_path),
+			    storage_seed_.files.end());
+			write_be_u32(s, file_get + 0, 0u);
+			if (last)
+			{
+				return bail(kCellOk);
+			}
+			continue;
+		}
+
+		std::vector<u8> data(file_size);
+		if (file_size != 0)
+		{
+			std::memcpy(data.data(), s.mem.ptr(file_buf_ea), file_size);
+		}
+		std::vector<u8> existing;
+		save_data_read_file(dir_name, file_name, existing);
+		if (op == 1)
+		{
+			existing.resize(file_offset);
+			existing.insert(existing.end(), data.begin(), data.end());
+		}
+		else
+		{
+			if (existing.size() < file_offset)
+			{
+				existing.resize(file_offset);
+			}
+			if (existing.size() < file_offset + file_size)
+			{
+				existing.resize(file_offset + file_size);
+			}
+			std::copy(data.begin(), data.end(),
+			          existing.begin() + file_offset);
+		}
+		if (!save_data_write_file(dir_name, file_name, std::move(existing)))
+		{
+			return bail(kCellSaveDataErrorAccess);
+		}
+		write_be_u32(s, file_get + 0, file_size);
+		if (last)
+		{
+			return bail(kCellOk);
+		}
+	}
+	return bail(kCellSaveDataErrorFailure);
+}
+
 u32 PpuKernel::video_out_resolution_id() const
 {
 	return video_out_resolution_id_;
@@ -9861,6 +13010,25 @@ u32 PpuKernel::sysutil_callback(u32 slot) const
 u32 PpuKernel::sysutil_callback_userdata(u32 slot) const
 {
 	return slot < 4 ? sysutil_userdata_[slot] : 0;
+}
+
+u64 PpuKernel::sysutil_callback_read_count() const
+{
+	return sysutil_callback_read_count_;
+}
+
+std::size_t PpuKernel::sysutil_pending_callback_count() const
+{
+	return sysutil_pending_callbacks_.size();
+}
+
+std::vector<u64> PpuKernel::sysutil_pending_statuses() const
+{
+	std::vector<u64> statuses;
+	statuses.reserve(sysutil_pending_callbacks_.size());
+	for (const SysutilCallbackCall& call : sysutil_pending_callbacks_)
+		statuses.push_back(call.status);
+	return statuses;
 }
 
 u32 PpuKernel::sys_lwmutex_create_prx(ppu::PpuState& s, u32 lwmutex_ea, u32 attr_ea)
@@ -9892,7 +13060,9 @@ u32 PpuKernel::sys_lwmutex_create_prx(ppu::PpuState& s, u32 lwmutex_ea, u32 attr
 	m.alive = true;
 	m.id = next_sync_id_++;
 	m.protocol = protocol;
+	m.recursive = recursive;
 	m.name = name;
+	m.control_ea = lwmutex_ea;
 	write_be_u32(s, lwmutex_ea + 0x00, 0xFFFFFFFFu); // owner = lwmutex_free
 	write_be_u32(s, lwmutex_ea + 0x04, 0u);          // waiter
 	write_be_u32(s, lwmutex_ea + 0x08, recursive | protocol);
@@ -9914,14 +13084,76 @@ u32 PpuKernel::sys_lwmutex_lock_prx(ppu::PpuState& s, u32 lwmutex_ea, u64)
 		return kCellEsrch;
 	}
 	KernelLwmutex& m = lwmutexes_[static_cast<std::size_t>(i)];
-	if (m.owner != kLwmutexNoOwner || !m.waiters.empty())
+	if (m.owner == static_cast<s32>(current_))
+	{
+		// RPCS3 sys_lwmutex_lock fast path: recursive locks succeed, a
+		// non-recursive relock is EDEADLK, and depth overflow is EKRESOURCE.
+		if (m.recursive != kSyncRecursive)
+		{
+			return kCellEdeadlk;
+		}
+		if (m.recursive_count == 0xffffffffu)
+		{
+			return kCellEkresource;
+		}
+		++m.recursive_count;
+		lwmutex_guest_update(s, m, current_thread_id());
+		return kCellOk;
+	}
+	if (m.owner == kLwmutexNoOwner && m.waiters.empty())
+	{
+		m.owner = static_cast<s32>(current_);
+		m.recursive_count = 0;
+		const u32 result = m.ebusy_pending ? kCellEbusy : kCellOk;
+		m.ebusy_pending = false;
+		lwmutex_guest_update(s, m, current_thread_id());
+		return result;
+	}
+	if (threads_.empty() || current_ >= threads_.size())
+	{
+		// Bare-kernel import calls have no scheduler to park on.
+		return kCellEbusy;
+	}
+	m.waiters.push_back(LwmutexWaiter{current_, false});
+	threads_[current_].resume_no_advance = true;
+	s.blocked = true;
+	return kCellOk;
+}
+
+u32 PpuKernel::sys_lwmutex_trylock_prx(ppu::PpuState& s, u32 lwmutex_ea)
+{
+	if (lwmutex_ea == 0 || !s.mem.valid(lwmutex_ea, 0x14))
+	{
+		return kCellEfault;
+	}
+	const s32 i = find_lwmutex(read_be_u32(s, lwmutex_ea + 0x10));
+	if (i < 0)
+	{
+		return kCellEsrch;
+	}
+	KernelLwmutex& m = lwmutexes_[static_cast<std::size_t>(i)];
+	if (m.owner == static_cast<s32>(current_))
+	{
+		if (m.recursive != kSyncRecursive)
+		{
+			return kCellEdeadlk;
+		}
+		if (m.recursive_count == 0xffffffffu)
+		{
+			return kCellEkresource;
+		}
+		++m.recursive_count;
+		lwmutex_guest_update(s, m, current_thread_id());
+		return kCellOk;
+	}
+	if (m.owner != kLwmutexNoOwner || !m.waiters.empty() || m.ebusy_pending)
 	{
 		return kCellEbusy;
 	}
 	m.owner = static_cast<s32>(current_);
-	const u32 result = m.ebusy_pending ? kCellEbusy : kCellOk;
-	m.ebusy_pending = false;
-	return result;
+	m.recursive_count = 0;
+	lwmutex_guest_update(s, m, current_thread_id());
+	return kCellOk;
 }
 
 u32 PpuKernel::sys_lwmutex_unlock_prx(ppu::PpuState& s, u32 lwmutex_ea)
@@ -9936,16 +13168,34 @@ u32 PpuKernel::sys_lwmutex_unlock_prx(ppu::PpuState& s, u32 lwmutex_ea)
 		return kCellEsrch;
 	}
 	KernelLwmutex& m = lwmutexes_[static_cast<std::size_t>(i)];
+	if (m.owner != static_cast<s32>(current_))
+	{
+		return kCellEperm;
+	}
+	if (m.recursive_count != 0)
+	{
+		--m.recursive_count;
+		lwmutex_guest_update(s, m, current_thread_id());
+		return kCellOk;
+	}
 	if (!m.waiters.empty())
 	{
-		const u32 w = m.waiters.front().thread;
+		const LwmutexWaiter next = m.waiters.front();
 		m.waiters.erase(m.waiters.begin());
-		m.owner = static_cast<s32>(w);
-		wake_thread(w);
+		m.owner = static_cast<s32>(next.thread);
+		m.recursive_count = 0;
+		lwmutex_guest_update(s, m, threads_[next.thread].id);
+		wake_thread(next.thread);
+		if (next.ebusy)
+		{
+			threads_[next.thread].ctx.gpr[3] = kCellEbusy;
+		}
 		return kCellOk;
 	}
 	m.owner = kLwmutexNoOwner;
+	m.recursive_count = 0;
 	m.ebusy_pending = false;
+	lwmutex_guest_update(s, m, 0xFFFFFFFFu);
 	return kCellOk;
 }
 
@@ -9966,6 +13216,174 @@ u32 PpuKernel::sys_lwmutex_destroy_prx(ppu::PpuState& s, u32 lwmutex_ea)
 		return kCellEbusy;
 	}
 	m.alive = false;
+	return kCellOk;
+}
+
+u32 PpuKernel::sys_lwcond_create_prx(ppu::PpuState& s, u32 lwcond_ea,
+                                     u32 lwmutex_ea, u32 attr_ea)
+{
+	if (lwcond_ea == 0 || lwmutex_ea == 0 || attr_ea == 0 ||
+	    !s.mem.valid(lwcond_ea, 8) || !s.mem.valid(lwmutex_ea, 0x14) ||
+	    !s.mem.valid(attr_ea, 8))
+	{
+		return kCellEfault;
+	}
+	const u32 lwmutex_id = read_be_u32(s, lwmutex_ea + 0x10);
+	if (find_lwmutex(lwmutex_id) < 0)
+	{
+		return kCellEsrch;
+	}
+
+	KernelLwcond c;
+	c.alive = true;
+	c.id = next_sync_id_++;
+	c.lwmutex_id = lwmutex_id;
+	write_be_u32(s, lwcond_ea + 0, lwmutex_ea);
+	write_be_u32(s, lwcond_ea + 4, c.id);
+	lwconds_.push_back(std::move(c));
+	return kCellOk;
+}
+
+u32 PpuKernel::sys_lwcond_destroy_prx(ppu::PpuState& s, u32 lwcond_ea)
+{
+	if (lwcond_ea == 0 || !s.mem.valid(lwcond_ea, 8))
+	{
+		return kCellEfault;
+	}
+	const s32 i = find_lwcond(read_be_u32(s, lwcond_ea + 4));
+	if (i < 0)
+	{
+		return kCellEsrch;
+	}
+	KernelLwcond& c = lwconds_[static_cast<std::size_t>(i)];
+	if (!c.waiters.empty())
+	{
+		return kCellEbusy;
+	}
+	c.alive = false;
+	write_be_u32(s, lwcond_ea + 4, 0xfffffffeu); // lwmutex_dead
+	return kCellOk;
+}
+
+u32 PpuKernel::sys_lwcond_wait_prx(ppu::PpuState& s, u32 lwcond_ea, u64)
+{
+	if (lwcond_ea == 0 || !s.mem.valid(lwcond_ea, 8))
+	{
+		return kCellEfault;
+	}
+	const s32 ci = find_lwcond(read_be_u32(s, lwcond_ea + 4));
+	if (ci < 0)
+	{
+		return kCellEsrch;
+	}
+	KernelLwcond& c = lwconds_[static_cast<std::size_t>(ci)];
+	const s32 mi = find_lwmutex(c.lwmutex_id);
+	if (mi < 0)
+	{
+		return kCellEsrch;
+	}
+	KernelLwmutex& m = lwmutexes_[static_cast<std::size_t>(mi)];
+	if (m.owner != static_cast<s32>(current_))
+	{
+		return kCellEperm;
+	}
+
+	// Park on the cond first, then release the paired lwmutex exactly like the
+	// syscall variant: hand it to its own FIFO head or mark it free.
+	c.waiters.push_back(current_);
+	if (!m.waiters.empty())
+	{
+		const u32 w = m.waiters.front().thread;
+		m.waiters.erase(m.waiters.begin());
+		m.owner = static_cast<s32>(w);
+		wake_thread(w);
+	}
+	else
+	{
+		m.owner = kLwmutexNoOwner;
+	}
+	m.ebusy_pending = false;
+
+	// Stop this quantum. `nia` already points past the import stub, so a later
+	// wake must not advance it again.
+	threads_[current_].resume_no_advance = true;
+	s.blocked = true;
+	return kCellOk;
+}
+
+u32 PpuKernel::sys_lwcond_signal_prx(ppu::PpuState& s, u32 lwcond_ea)
+{
+	if (lwcond_ea == 0 || !s.mem.valid(lwcond_ea, 8))
+	{
+		return kCellEfault;
+	}
+	const s32 ci = find_lwcond(read_be_u32(s, lwcond_ea + 4));
+	if (ci < 0)
+	{
+		return kCellEsrch;
+	}
+	KernelLwcond& c = lwconds_[static_cast<std::size_t>(ci)];
+	if (c.waiters.empty())
+	{
+		return kCellOk;
+	}
+	const s32 mi = find_lwmutex(c.lwmutex_id);
+	if (mi < 0)
+	{
+		return kCellEsrch;
+	}
+	KernelLwmutex& m = lwmutexes_[static_cast<std::size_t>(mi)];
+
+	const u32 w = c.waiters.front();
+	c.waiters.erase(c.waiters.begin());
+	if (m.owner == kLwmutexNoOwner && m.waiters.empty())
+	{
+		m.owner = static_cast<s32>(w);
+		wake_thread(w);
+	}
+	else
+	{
+		m.waiters.push_back(LwmutexWaiter{w, false});
+	}
+	return kCellOk;
+}
+
+u32 PpuKernel::sys_lwcond_signal_all_prx(ppu::PpuState& s, u32 lwcond_ea)
+{
+	if (lwcond_ea == 0 || !s.mem.valid(lwcond_ea, 8))
+	{
+		return kCellEfault;
+	}
+	const s32 ci = find_lwcond(read_be_u32(s, lwcond_ea + 4));
+	if (ci < 0)
+	{
+		return kCellEsrch;
+	}
+	KernelLwcond& c = lwconds_[static_cast<std::size_t>(ci)];
+	if (c.waiters.empty())
+	{
+		return kCellOk;
+	}
+	const s32 mi = find_lwmutex(c.lwmutex_id);
+	if (mi < 0)
+	{
+		return kCellEsrch;
+	}
+	KernelLwmutex& m = lwmutexes_[static_cast<std::size_t>(mi)];
+
+	for (const u32 w : c.waiters)
+	{
+		if (m.owner == kLwmutexNoOwner && m.waiters.empty())
+		{
+			m.owner = static_cast<s32>(w);
+			wake_thread(w);
+		}
+		else
+		{
+			m.waiters.push_back(LwmutexWaiter{w, false});
+		}
+	}
+	c.waiters.clear();
 	return kCellOk;
 }
 

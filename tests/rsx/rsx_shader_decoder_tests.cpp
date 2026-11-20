@@ -200,6 +200,195 @@ TEST(RsxShaderInterpreter, CapturedVertexProgramTransformsPositionAndCopiesDiffu
 	EXPECT_GT(captured_vertex.outputs[0][3], 0.f);
 }
 
+VertexSource input_source(u32 index)
+{
+	VertexSource source;
+	source.type = VertexRegisterType::input;
+	source.index = index;
+	return source;
+}
+
+VertexInstructionIr math_instruction(u32 opcode, const char* name, std::array<VertexSource, 3> sources,
+                                     u32 result_register, bool end)
+{
+	VertexInstructionIr instruction;
+	instruction.vector_opcode = opcode;
+	instruction.vector_name = name;
+	instruction.vector_supported = true;
+	instruction.scalar_supported = true;
+	instruction.sources = sources;
+	instruction.result_register = result_register;
+	instruction.vector_result = true;
+	instruction.vector_writes_result = true;
+	instruction.vector_temporary = 0x3f;
+	instruction.vector_write_mask = 0xfu;
+	instruction.condition = 7;
+	instruction.end = end;
+	return instruction;
+}
+
+TEST(RsxShaderInterpreter, VectorAddUsesSourceZeroAndTwo)
+{
+	VertexProgramDecodeResult program;
+	program.valid = true;
+	program.instructions = {
+		math_instruction(3, "ADD", {input_source(0), input_source(1), input_source(2)}, 0, true),
+	};
+	VertexShaderInputs inputs;
+	inputs.attributes[0] = {1.f, 2.f, 3.f, 4.f};
+	inputs.attributes_valid.set(0);
+	inputs.attributes[1] = {100.f, 100.f, 100.f, 100.f};
+	inputs.attributes_valid.set(1);
+	inputs.attributes[2] = {0.5f, -1.f, 2.f, -2.f};
+	inputs.attributes_valid.set(2);
+
+	const auto result = execute_vertex_program(program, inputs);
+	ASSERT_TRUE(result.valid) << (result.errors.empty() ? "" : result.errors[0]);
+	EXPECT_EQ(result.outputs[0], (ShaderVec4{1.5f, 1.f, 5.f, 2.f}));
+}
+
+TEST(RsxShaderInterpreter, ScalarReciprocalWritesTemporaryAndResult)
+{
+	VertexInstructionIr reciprocal;
+	reciprocal.index = 0;
+	reciprocal.vector_supported = true;
+	reciprocal.scalar_opcode = 2;
+	reciprocal.scalar_name = "RCP";
+	reciprocal.scalar_supported = true;
+	reciprocal.sources[2] = input_source(0);
+	reciprocal.scalar_temporary = 1;
+	reciprocal.scalar_writes_result = true;
+	reciprocal.result_register = 0;
+	reciprocal.scalar_write_mask = 0xfu;
+	reciprocal.condition = 7;
+
+	VertexSource temporary;
+	temporary.type = VertexRegisterType::temporary;
+	temporary.index = 1;
+
+	VertexProgramDecodeResult program;
+	program.valid = true;
+	program.instructions = {
+		reciprocal,
+		math_instruction(1, "MOV", {temporary}, 1, true),
+	};
+
+	VertexShaderInputs inputs;
+	inputs.attributes[0] = {2.f, 4.f, 0.5f, -2.f};
+	inputs.attributes_valid.set(0);
+
+	const auto result = execute_vertex_program(program, inputs);
+	ASSERT_TRUE(result.valid) << (result.errors.empty() ? "" : result.errors[0]);
+	EXPECT_EQ(result.outputs[0], (ShaderVec4{0.5f, 0.25f, 2.f, -0.5f}));
+	EXPECT_EQ(result.outputs[1], result.outputs[0]);
+}
+
+TEST(RsxShaderInterpreter, ArithmeticVectorOpcodesModelFloorFractionAndMad)
+{
+	VertexProgramDecodeResult program;
+	program.valid = true;
+	program.instructions = {
+		math_instruction(15, "FLR", {input_source(0)}, 0, false),
+		math_instruction(14, "FRC", {input_source(1)}, 1, false),
+		math_instruction(2, "MUL", {input_source(2), input_source(3)}, 2, false),
+		math_instruction(4, "MAD", {input_source(4), input_source(5), input_source(6)}, 3, true),
+	};
+	VertexShaderInputs inputs;
+	auto set_attribute = [&](u32 index, ShaderVec4 value)
+	{
+		inputs.attributes[index] = value;
+		inputs.attributes_valid.set(index);
+	};
+	set_attribute(0, {-1.5f, 2.25f, 0.75f, 3.f});
+	set_attribute(1, {1.5f, -2.25f, 0.75f, 4.f});
+	set_attribute(2, {2.f, 3.f, 4.f, 5.f});
+	set_attribute(3, {0.5f, 0.5f, 0.5f, 0.5f});
+	set_attribute(4, {1.f, 2.f, 3.f, 4.f});
+	set_attribute(5, {2.f, 2.f, 2.f, 2.f});
+	set_attribute(6, {0.5f, 1.f, 1.5f, 2.f});
+
+	const auto result = execute_vertex_program(program, inputs);
+	ASSERT_TRUE(result.valid) << (result.errors.empty() ? "" : result.errors[0]);
+	EXPECT_EQ(result.outputs[0], (ShaderVec4{-2.f, 2.f, 0.f, 3.f}));
+	EXPECT_EQ(result.outputs[1], (ShaderVec4{0.5f, 0.75f, 0.75f, 0.f}));
+	EXPECT_EQ(result.outputs[2], (ShaderVec4{1.f, 1.5f, 2.f, 2.5f}));
+	EXPECT_EQ(result.outputs[3], (ShaderVec4{2.5f, 5.f, 7.5f, 10.f}));
+}
+
+FragmentSource fragment_input(u32 index, bool fp16 = false)
+{
+	FragmentSource source;
+	source.type = FragmentRegisterType::input;
+	source.index = index;
+	source.index_valid = true;
+	source.fp16 = fp16;
+	return source;
+}
+
+FragmentSource fragment_temporary(u32 index, bool fp16 = false)
+{
+	FragmentSource source;
+	source.type = FragmentRegisterType::temporary;
+	source.index = index;
+	source.index_valid = true;
+	source.fp16 = fp16;
+	return source;
+}
+
+FragmentInstructionIr fragment_instruction(u32 slot, u32 opcode, const char* name, u32 destination,
+                                           bool fp16_destination, u8 write_mask,
+                                           std::array<FragmentSource, 3> sources, bool end)
+{
+	FragmentInstructionIr instruction;
+	instruction.slot = slot;
+	instruction.opcode = opcode;
+	instruction.opcode_name = name;
+	instruction.known_opcode = true;
+	instruction.destination = destination;
+	instruction.fp16_destination = fp16_destination;
+	instruction.write_mask = write_mask;
+	instruction.sources = sources;
+	instruction.end = end;
+	return instruction;
+}
+
+TEST(RsxShaderInterpreter, DbFontStyleHalfBankSequenceModulatesColorAlpha)
+{
+	FragmentProgramDecodeResult program;
+	program.valid = true;
+	program.writes_color = true;
+	program.instructions = {
+		fragment_instruction(0, 0x17, "TEX", 0, false, 8,
+		                     {fragment_input(4), fragment_temporary(0), fragment_temporary(0)}, false),
+		fragment_instruction(1, 1, "MOV", 0, true, 15,
+		                     {fragment_input(1), fragment_temporary(0), fragment_temporary(0)}, false),
+		fragment_instruction(2, 2, "MUL", 0, false, 8,
+		                     {fragment_temporary(0, true), fragment_temporary(0), fragment_temporary(0)},
+		                     false),
+		fragment_instruction(3, 1, "MOV", 0, false, 7,
+		                     {fragment_temporary(0, true), fragment_temporary(0), fragment_temporary(0)},
+		                     true),
+	};
+	UploadedTexture texture;
+	texture.width = 1;
+	texture.height = 1;
+	texture.pixels = {{{0, 0, 0, 128}}};
+	FragmentShaderInputs inputs;
+	inputs.attributes[1] = {1.f, 0.5f, 0.25f, 0.5f};
+	inputs.attributes_valid.set(1);
+	inputs.attributes[4] = {0.5f, 0.5f, 0.f, 0.f};
+	inputs.attributes_valid.set(4);
+	inputs.textures[0].texture = &texture;
+
+	const auto result = execute_fragment_program(program, inputs);
+	ASSERT_TRUE(result.valid) << (result.errors.empty() ? "" : result.errors[0]);
+	ASSERT_TRUE(result.color_valid);
+	EXPECT_EQ(result.color[0], 1.f);
+	EXPECT_EQ(result.color[1], 0.5f);
+	EXPECT_EQ(result.color[2], 0.25f);
+	EXPECT_NEAR(result.color[3], 0.5f * (128.f / 255.f), 1e-6f);
+}
+
 TEST(RsxShaderInterpreter, CapturedFragmentMoveRequiresExplicitColorInput)
 {
 	const auto decoded = decode_fragment_program(kCapturedFragmentProgram, 0x02000440);
@@ -223,8 +412,8 @@ TEST(RsxShaderInterpreter, UnsupportedOperationsAreReportedWithoutOutput)
 {
 	auto vertex = decode_vertex_program(kCapturedVertexProgram);
 	ASSERT_TRUE(vertex.valid);
-	vertex.instructions[1].vector_opcode = 3;
-	vertex.instructions[1].vector_name = "ADD";
+	vertex.instructions[1].vector_opcode = 5;
+	vertex.instructions[1].vector_name = "DP3";
 	VertexShaderInputs vertex_inputs;
 	vertex_inputs.attributes_valid.set(3);
 	const auto vertex_result = execute_vertex_program(vertex, vertex_inputs);
@@ -241,6 +430,80 @@ TEST(RsxShaderInterpreter, UnsupportedOperationsAreReportedWithoutOutput)
 	EXPECT_FALSE(fragment_result.valid);
 	EXPECT_FALSE(fragment_result.color_valid);
 	EXPECT_NE(fragment_result.errors[0].find("unsupported opcode"), std::string::npos);
+}
+
+// Captured from captures/rsx/gs_gcm_cube_first_draw.json. Slot 0 samples TEX0,
+// slot 1 moves an inline constant, slot 3 is a fence, and slot 4 exports the
+// final color.
+constexpr std::array<u8, 80> kCapturedCubeFragmentProgram{
+	0x82, 0x00, 0x17, 0x00, 0xc8, 0x01, 0x1c, 0x9d,
+	0xc8, 0x00, 0x00, 0x01, 0xc8, 0x00, 0x3f, 0xe1,
+	0x14, 0x00, 0x01, 0x40, 0xa0, 0x02, 0x1c, 0x9c,
+	0xc8, 0x00, 0x00, 0x01, 0xc8, 0x00, 0x00, 0x01,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3f, 0x80,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x1e, 0x7e, 0x7e, 0x00, 0xc8, 0x00, 0x1c, 0x9d,
+	0xc8, 0x00, 0x00, 0x01, 0xc8, 0x00, 0x00, 0x01,
+	0x0a, 0x01, 0x01, 0x40, 0x00, 0x00, 0x1c, 0x9c,
+	0xc8, 0x00, 0x00, 0x01, 0xc8, 0x00, 0x00, 0x01,
+};
+
+TEST(RsxShaderInterpreter, FragmentAttributeMappingMatchesRpcs3VertexOutputTable)
+{
+	const std::array<u32, 14> expected{0, 1, 2, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 6};
+	for (u32 attribute = 0; attribute < expected.size(); ++attribute)
+	{
+		EXPECT_EQ(fragment_attribute_vertex_register(attribute), expected[attribute])
+		    << "fragment attribute " << attribute;
+	}
+	EXPECT_EQ(fragment_attribute_vertex_register(14), 0xffffffffu);
+}
+
+TEST(RsxShaderInterpreter, CapturedCubeProgramSamplesTextureAndInlineConstant)
+{
+	const auto decoded = decode_fragment_program(kCapturedCubeFragmentProgram, 0x0200440);
+	ASSERT_TRUE(decoded.valid) << fragment_program_ir_json(decoded);
+	ASSERT_EQ(decoded.instructions.size(), 4u);
+	EXPECT_TRUE(decoded.uses_texture);
+	ASSERT_EQ(decoded.instructions[0].opcode, 0x17u);
+	ASSERT_TRUE(decoded.instructions[1].has_constant_slot);
+	ASSERT_EQ(decoded.instructions[1].constant_words, (std::array<u32, 4>{0x0, 0x803f0000, 0x0, 0x0}));
+	ASSERT_EQ(decoded.instructions[2].opcode_name, "FENCB");
+
+	UploadedTexture texture;
+	texture.width = 2;
+	texture.height = 2;
+	texture.pixels = {
+	    std::array<u8, 4>{128, 64, 32, 255}, std::array<u8, 4>{0, 0, 0, 255},
+	    std::array<u8, 4>{0, 0, 0, 255}, std::array<u8, 4>{0, 0, 0, 255},
+	};
+	FragmentShaderInputs inputs;
+	inputs.attributes[4] = {0.f, 0.f, 0.f, 1.f};
+	inputs.attributes_valid.set(4);
+	inputs.textures[0].texture = &texture;
+	inputs.textures[0].sampler.mag_filter = TextureFilter::nearest;
+	inputs.textures[0].sampler.min_filter = TextureFilter::nearest;
+
+	const auto result = execute_fragment_program(decoded, inputs);
+	ASSERT_TRUE(result.valid) << (result.errors.empty() ? "" : result.errors[0]);
+	ASSERT_TRUE(result.color_valid);
+	const float red = 128.f / 255.f;
+	EXPECT_NEAR(result.color[0], red, 1e-6f);
+	EXPECT_NEAR(result.color[1], 0.f, 1e-6f);
+	EXPECT_NEAR(result.color[2], red, 1e-6f);
+	EXPECT_NEAR(result.color[3], 1.f, 1e-6f);
+}
+
+TEST(RsxShaderInterpreter, TextureSampleWithoutBindingIsReported)
+{
+	const auto decoded = decode_fragment_program(kCapturedCubeFragmentProgram, 0x0200440);
+	ASSERT_TRUE(decoded.valid);
+	FragmentShaderInputs inputs;
+	inputs.attributes[4] = {0.f, 0.f, 0.f, 1.f};
+	inputs.attributes_valid.set(4);
+	const auto result = execute_fragment_program(decoded, inputs);
+	EXPECT_FALSE(result.valid);
+	EXPECT_NE(result.errors[0].find("unbound texture unit"), std::string::npos);
 }
 
 } // namespace

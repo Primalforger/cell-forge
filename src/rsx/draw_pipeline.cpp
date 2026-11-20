@@ -1,8 +1,23 @@
 #include "draw_pipeline.h"
 
+#include <cstdlib>
+
 namespace cellforge::rsx {
 namespace {
 constexpr u32 kMaximumShaderEpochSnapshots = 64;
+}
+
+DrawPipeline::DrawPipeline(const AddressContext& ctx) : ctx_(ctx)
+{
+	if (const char* value = std::getenv("CELLFORGE_CAPTURE_DRAW"))
+	{
+		char* end = nullptr;
+		const unsigned long long index = std::strtoull(value, &end, 0);
+		if (end != value && *end == '\0')
+		{
+			set_capture_draw_index(index);
+		}
+	}
 }
 
 void DrawPipeline::set_register_value_present(u32 index, bool present)
@@ -25,6 +40,8 @@ void DrawPipeline::set_array_format(u32 index, const VertexArrayFormat& format)
 
 u32 DrawPipeline::submit(const RegisterPair& pair)
 {
+	command_trace_.record(pair);
+
 	// The three modifier registers behave differently depending on whether a
 	// draw is in progress. Inside one, the reference rolls the register back and
 	// defers the change to the current range, so the change flag is raised only
@@ -245,7 +262,6 @@ std::vector<ResolvedDraw> DrawPipeline::run(FifoControl& fifo)
 	// defaults.
 	RegisterPair pair;
 	std::vector<ResolvedDraw> out;
-	bool capture_vertex_inputs = true;
 	while (processor_.next(fifo, pair))
 	{
 		shader_capture_.observe(pair);
@@ -259,12 +275,16 @@ std::vector<ResolvedDraw> DrawPipeline::run(FifoControl& fifo)
 			auto completed = processor_.take_draws();
 			if (!completed.empty())
 			{
-				shader_capture_.capture_first_draw(ctx_, &completed.front());
 				// Resolve each completed draw before consuming later register
 				// writes. This preserves the vertex-array state that was active
 				// when the guest issued the draw.
 				for (const DrawCall& draw : completed)
 				{
+					if (resolved_draw_index_ == capture_draw_index_)
+					{
+						shader_capture_.capture_first_draw(ctx_, &draw);
+					}
+					const bool capture_vertex_inputs = resolved_draw_index_ == capture_draw_index_;
 					bool epoch_started = false;
 					if (!epoch_capture_ && visible_draw_scan_enabled_)
 					{
@@ -309,7 +329,6 @@ std::vector<ResolvedDraw> DrawPipeline::run(FifoControl& fifo)
 						                                           : std::span<const ResolvedBlock>{});
 					}
 					if (shader_capture_.has_visible_candidate()) visible_draw_scan_enabled_ = false;
-					capture_vertex_inputs = false;
 					++resolved_draw_index_;
 				}
 				pending_flags_ = 0;
@@ -319,9 +338,13 @@ std::vector<ResolvedDraw> DrawPipeline::run(FifoControl& fifo)
 	auto completed = processor_.take_draws();
 	if (!completed.empty())
 	{
-		shader_capture_.capture_first_draw(ctx_, &completed.front());
 		for (const DrawCall& draw : completed)
 		{
+			if (resolved_draw_index_ == capture_draw_index_)
+			{
+				shader_capture_.capture_first_draw(ctx_, &draw);
+			}
+			const bool capture_vertex_inputs = resolved_draw_index_ == capture_draw_index_;
 			bool epoch_started = false;
 			if (!epoch_capture_ && visible_draw_scan_enabled_)
 			{
@@ -366,7 +389,6 @@ std::vector<ResolvedDraw> DrawPipeline::run(FifoControl& fifo)
 				                                           : std::span<const ResolvedBlock>{});
 			}
 			if (shader_capture_.has_visible_candidate()) visible_draw_scan_enabled_ = false;
-			capture_vertex_inputs = false;
 			++resolved_draw_index_;
 		}
 		pending_flags_ = 0;

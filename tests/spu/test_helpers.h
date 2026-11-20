@@ -3,10 +3,10 @@
 #include <cstdint>
 #include <cstdlib>
 
-#include "decoder.h"
-#include "interpreter.h"
-#include "local_store.h"
-#include "spu_types.h"
+#include "../../src/spu/decoder.h"
+#include "../../src/spu/interpreter.h"
+#include "../../src/spu/local_store.h"
+#include "../../src/spu/spu_types.h"
 
 namespace cellforge::spu {
 namespace testutil {
