@@ -14,7 +14,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1761 tests across four labeled tiers)
+- Testing (GoogleTest, 1766 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1528,6 +1528,17 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   wall-clock timing, host utilization, FPS/Hz, latency or speedup claim, adapter
   registration, runtime mode, emulator semantic change, benchmark TSV schema
   change, or capture artifact was added.
+- CUDA-04 adds a header-only Benchmark B vector multiply/add model for the SPU
+  reference interpreter and CPU JIT. The canonical four-lane program uses `IL`,
+  `MPYA`, and `STOP` instructions and reuses CUDA-02 baseline records plus
+  CUDA-03 transfer accounting with three input vectors and one output vector.
+  It records bounded abstract launch, input-transfer, output-transfer,
+  execution, and total work-unit counters; launch and transfer are deterministic
+  accounting units, not elapsed time. Five focused benchmark tests and the full
+  1,766-test suite pass; no CUDA toolkit, GPU execution, wall-clock timing, host
+  utilization, FPS/Hz, latency or speedup claim, adapter registration, runtime
+  mode, emulator semantic change, benchmark TSV schema change, or capture
+  artifact was added.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
 

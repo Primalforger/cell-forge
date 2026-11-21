@@ -94,7 +94,7 @@ exposing host sockets. This snapshot follows the repository state on
 
 ## Active slice
 
-CUDA-04 - Benchmark B: vector multiply/add.
+CUDA-05 - Benchmark C: matrix/vector operations.
 
 ## Last completed slice
 
@@ -148,6 +148,24 @@ reproducible, include bounded launch and bidirectional transfer accounting, and
 can be reused as the input/output shape for a later CUDA comparison. Tier counts
 are now 506 unit, 1,143 component, 99 integration, and 13 differential, with
 1,761 tests total.
+
+### CUDA-04 - Benchmark B: vector multiply/add.
+
+- [x] Added a header-only canonical four-lane SPU vector multiply/add benchmark
+  with `IL`, `MPYA`, and `STOP` instructions, three input vectors, one output
+  vector, and deterministic abstract launch, input-transfer, output-transfer,
+  execution, and total work units.
+- [x] Reused CUDA-02 baseline records and CUDA-03 transfer accounting without
+  changing emulator execution, runtime modes, adapter registration, benchmark TSV
+  schemas, or existing test identities.
+- [x] Kept CUDA execution, CUDA toolkit dependencies, GPU reports, wall-clock
+  timing, host utilization, FPS/Hz, and latency/speedup claims out of scope.
+
+**Acceptance:** met for CPU-only Benchmark B. The interpreter and JIT records are
+reproducible, include bounded launch and bidirectional transfer accounting for a
+three-input/one-output shape, and can be reused as the input/output shape for a
+later CUDA comparison. Tier counts are now 506 unit, 1,148 component, 99
+integration, and 13 differential, with 1,766 tests total.
 
 ### VAL-11 - Add explicit build/runtime modes for debug, trace, validation,
 deterministic behavior, benchmark, and GPU validation.
@@ -1195,7 +1213,11 @@ matches the CPU reference within the documented tolerance, and a
   Canonical four-lane CPU-only vector-add records with bounded abstract launch
   and transfer work units are implemented; tier counts are 506 unit, 1,143
   component, 99 integration, and 13 differential, with 1,761 tests total.
-- [ ] CUDA-04 — Benchmark B: vector multiply/add.
+- [x] CUDA-04 — Benchmark B: vector multiply/add. Canonical four-lane MPYA
+  CPU-only records with three input vectors, one output vector, and bounded
+  abstract launch and transfer work units are implemented; tier counts are 506
+  unit, 1,148 component, 99 integration, and 13 differential, with 1,766 tests
+  total.
 - [ ] CUDA-05 — Benchmark C: matrix/vector operations.
 - [ ] CUDA-06 — Benchmark D: SPU-style loop.
 - [ ] CUDA-07 — Benchmark E: multiple independent SPU programs.
@@ -1334,4 +1356,5 @@ The checklist above carries the full roadmap into actionable slices:
 | 2026-11-20 | CUDA-01 adapter isolation | Added a generic execution adapter descriptor/registry with a CPU-only default and an unavailable CUDA adapter stub isolated from emulator logic. Runtime backend availability uses the generic seam; the CUDA option remains feature metadata, no CUDA toolkit is required, and runtime reports, normal boots, CLI behavior, and CPU fallback are unchanged. | Debug build; 9 focused adapter tests passed; tier counts are 506 unit, 1,133 component, 99 integration, and 13 differential; full 1,751-test suite passed. |
 | 2026-11-20 | CUDA-02 CPU baselines | Added header-only SPU interpreter/CPU JIT baseline records with workload identity, retired-step counters, termination flags, and register/local-store digests. No CUDA toolkit, GPU execution, runtime mode, adapter registration, emulator semantic change, benchmark TSV schema change, or capture artifact was added. | Debug build; 5 focused `CpuBaseline` tests passed; tier counts are 506 unit, 1,138 component, 99 integration, and 13 differential; full 1,756-test suite passed. |
 | 2026-11-20 | CUDA-03 vector-add benchmark | Added a header-only canonical four-lane SPU vector-add benchmark that reuses interpreter/JIT baseline samples and adds bounded abstract launch, input-transfer, output-transfer, execution, and total work-unit counters. No CUDA toolkit, GPU execution, wall-clock timing, host utilization, FPS/Hz, latency/speedup claim, adapter registration, runtime mode, emulator semantic change, benchmark TSV schema change, or capture artifact was added. | Debug build; 5 focused `VectorAddBenchmark` tests passed; tier counts are 506 unit, 1,143 component, 99 integration, and 13 differential; full 1,761-test suite passed. |
+| 2026-11-20 | CUDA-04 vector multiply/add benchmark | Added a header-only canonical four-lane SPU Benchmark B model using `IL`, `MPYA`, and `STOP`, reusing interpreter/JIT baseline samples and CUDA-03 transfer accounting for three input vectors and one output vector. Added bounded abstract launch, input-transfer, output-transfer, execution, and total work-unit counters. No CUDA toolkit, GPU execution, wall-clock timing, host utilization, FPS/Hz, latency/speedup claim, adapter registration, runtime mode, emulator semantic change, benchmark TSV schema change, or capture artifact was added. | Debug build; 5 focused `VectorMultiplyAddBenchmark` tests passed; tier counts are 506 unit, 1,148 component, 99 integration, and 13 differential; full 1,766-test suite passed. |
 

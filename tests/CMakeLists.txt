@@ -15,6 +15,7 @@ add_executable(cellforge_tests
     emulator/execution_adapter_tests.cpp
     emulator/cpu_execution_baseline_tests.cpp
     emulator/vector_add_benchmark_tests.cpp
+    emulator/vector_multiply_add_benchmark_tests.cpp
     emulator/ppu_dump_tests.cpp
     emulator/spu_dump_tests.cpp
     emulator/memory_dump_tests.cpp
