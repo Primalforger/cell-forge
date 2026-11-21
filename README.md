@@ -14,7 +14,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1821 tests across four labeled tiers)
+- Testing (GoogleTest, 1826 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1642,6 +1642,15 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   1,821-test suite pass; no wall-clock measurement, toolkit dependency, GPU
   execution path, runtime coupling, emulator semantic change, benchmark TSV
   schema change, or capture artifact was added.
+- CUDA-16 adds a header-only bounded workload profiler with deterministic
+  instruction-mix, size, and independent-task records. It builds profiles
+  directly or from CUDA-safe SPU IR translations, classifies scalar, vector,
+  branch, memory, DMA, synchronization, and other instructions, validates
+  branch/sync counts, size totals, bounds, and overflow, and emits stable
+  timing-free JSON. Five focused profiler tests and the full 1,826-test suite
+  pass; no toolkit dependency, GPU execution path, runtime coupling, emulator
+  semantic change, benchmark TSV schema change, wall-clock timing, host
+  utilization, FPS/Hz, latency or speedup claim, or capture artifact was added.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
 

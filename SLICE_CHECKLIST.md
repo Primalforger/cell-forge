@@ -94,7 +94,7 @@ exposing host sockets. This snapshot follows the repository state on
 
 ## Active slice
 
-CUDA-16 - Implement workload profiling for instruction mix, branches, memory, DMA, synchronization, size, and independent task count.
+CUDA-17 - Start with deterministic classifier rules for short, branching, synchronization-heavy, and data-parallel workloads.
 
 ## Last completed slice
 
@@ -282,6 +282,27 @@ exercise explicit SPU synchronization retirements, and can be reused as the
 synchronization shape for a later CUDA comparison. Tier counts are now 506
 unit, 1,178 component, 99 integration, and 13 differential, with 1,796 tests
 total.
+
+### CUDA-16 - Implement workload profiling for instruction mix, branches, memory, DMA, synchronization, size, and independent task count.
+
+- [x] Added a header-only bounded workload profile with scalar, vector, branch,
+  memory, DMA, synchronization, and other instruction-mix counters plus program,
+  input, output, local-store, and total size counters.
+- [x] Added direct profile construction and a safe-subset SPU IR builder with
+  deterministic program digest, branch/sync count checks, overflow rejection,
+  bounded instructions, sizes, and independent task count.
+- [x] Added stable timing-free JSON and validation requiring the instruction mix
+  and size totals to match their recorded totals with nonzero identity fields.
+- [x] Kept the profiler isolated from runtime modes, adapter registration,
+  emulator semantics, benchmark TSV schemas, toolkit dependencies, GPU execution
+  paths, wall-clock timing, host utilization, FPS/Hz, latency or speedup claims,
+  and capture artifacts.
+
+**Acceptance:** met for CUDA-16 as a CPU-only deterministic profile. The model
+captures the requested instruction mix, branch and synchronization shape, memory
+and DMA shape, size, and independent task count without timing or emulator
+coupling. Tier counts are now 506 unit, 1,208 component, 99 integration, and 13
+differential, with 1,826 tests total.
 
 ### CUDA-15 - Separate launch, copy, synchronization, and kernel cost accounts.
 
@@ -1473,8 +1494,13 @@ matches the CPU reference within the documented tolerance, and a
   overflow rejection, comparison-gated decisions, strict profitability, and
   stable timing-free JSON; tier counts are 506 unit, 1,203 component, 99
   integration, and 13 differential, with 1,821 tests total.
-- [ ] CUDA-16 — Implement workload profiling for instruction mix, branches,
-  memory, DMA, synchronization, size, and independent task count.
+- [x] CUDA-16 — Implement workload profiling for instruction mix, branches,
+  memory, DMA, synchronization, size, and independent task count. Implemented as
+  a header-only bounded workload profile with deterministic instruction-mix and
+  size counters, safe-subset SPU IR translation, overflow rejection, identity
+  validation, independent task count, and stable timing-free JSON; tier counts
+  are 506 unit, 1,208 component, 99 integration, and 13 differential, with 1,826
+  tests total.
 - [ ] CUDA-17 — Start with deterministic classifier rules for short, branching,
   synchronization-heavy, and data-parallel workloads.
 - [ ] CUDA-18 — Implement a cost model comparing CPU decode/execute/memory
@@ -1608,4 +1634,5 @@ The checklist above carries the full roadmap into actionable slices:
 | 2026-11-21 | CUDA-13 SPU IR translation | Added a header-only translation model for the bounded CUDA-safe SPU subset used by canonical benchmarks: immediate loads, word arithmetic, multiply-add-low, compare, conditional branches, synchronization, and terminal STOP. Added program-size and local-store bounds, deterministic digest, operand preservation, branch-target validation, explicit rejection reasons, safe-subset query, comparison, and stable timing-free JSON. Kept the IR isolated from interpreter execution, CPU JIT, benchmark baselines, adapter registration, runtime modes, emulator semantics, CUDA toolkit dependencies, GPU execution paths, and capture artifacts. | Debug build; 5 focused `SpuIrTranslation` tests passed; tier counts are 506 unit, 1,193 component, 99 integration, and 13 differential; full 1,811-test suite passed. |
 | 2026-11-21 | CUDA-14 result comparison | Added a header-only abstract result model for interpreter, CPU JIT, single-CUDA, and batched-CUDA roles with deterministic digests for registers, local store, memory, DMA, channels, and status. Added metadata validation, payload comparison, canonical mismatch reporting, comparison equality, and stable timing-free JSON. Kept CUDA labels as abstract record roles with no toolkit dependency, GPU execution path, adapter registration, runtime mode, emulator semantic change, benchmark TSV schema change, or capture artifact. | Debug build; 5 focused `CudaResultComparison` tests passed; tier counts are 506 unit, 1,198 component, 99 integration, and 13 differential; full 1,816-test suite passed. |
 | 2026-11-21 | CUDA-15 CPU-only cost model | Added a header-only deterministic cost-unit model with separate launch, copy, synchronization, and kernel accounts plus CPU decode, execute, and memory accounts. Added bounded totals, overflow rejection, result-comparison gating, metadata checks, explicit offload decisions, strict CPU-versus-offload profitability, and stable timing-free JSON. Kept the model isolated from wall-clock measurement, toolkit dependencies, GPU execution paths, adapter registration, runtime modes, emulator semantics, benchmark TSV schemas, and capture artifacts. | Debug build; 5 focused `CudaWorkloadCostModel` tests passed; tier counts are 506 unit, 1,203 component, 99 integration, and 13 differential; full 1,821-test suite passed. |
+| 2026-11-21 | CUDA-16 workload profiler | Added a header-only bounded workload profile with deterministic scalar, vector, branch, memory, DMA, synchronization, and other instruction counters plus program, input, output, local-store, and total size counters. Added direct construction and safe-subset SPU IR translation with program digest, branch/sync count checks, overflow rejection, bounded instructions, sizes, and independent task count, plus stable timing-free JSON. Kept the profiler isolated from runtime modes, adapter registration, emulator semantics, benchmark TSV schemas, toolkit dependencies, GPU execution paths, wall-clock timing, host utilization, FPS/Hz, latency or speedup claims, and capture artifacts. | Debug build; 5 focused `WorkloadProfiler` tests passed; tier counts are 506 unit, 1,208 component, 99 integration, and 13 differential; full 1,826-test suite passed. |
 
