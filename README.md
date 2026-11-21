@@ -14,7 +14,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1786 tests across four labeled tiers)
+- Testing (GoogleTest, 1791 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1578,6 +1578,16 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   GPU execution, wall-clock timing, host utilization, FPS/Hz, latency or
   speedup claim, adapter registration, runtime mode, emulator semantic change,
   benchmark TSV schema change, or capture artifact was added.
+- CUDA-09 adds a header-only Benchmark G branch-heavy model built from a
+  deterministic 10-word SPU program with taken backward loop branches, a
+  not-taken final loop branch, and a taken forward branch that skips dead work.
+  It records bounded launch, branch-instruction, execution, and total work
+  units, plus iteration and accumulator shape counters, using interpreter/JIT
+  parity and stable digests. Five focused benchmark tests and the full 1,791-test
+  suite pass; no CUDA toolkit, GPU execution, wall-clock timing, host
+  utilization, FPS/Hz, latency or speedup claim, adapter registration, runtime
+  mode, emulator semantic change, benchmark TSV schema change, or capture
+  artifact was added.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
 

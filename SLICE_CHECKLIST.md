@@ -94,7 +94,7 @@ exposing host sockets. This snapshot follows the repository state on
 
 ## Active slice
 
-CUDA-09 - Benchmark G: branch-heavy workload.
+CUDA-10 - Benchmark H: synchronization-heavy workload.
 
 ## Last completed slice
 
@@ -241,6 +241,26 @@ include bounded abstract transfer and DMA-command accounting around a known
 compute shape, and can be reused as the data-movement shape for a later CUDA
 comparison. Tier counts are now 506 unit, 1,168 component, 99 integration, and
 13 differential, with 1,786 tests total.
+
+### CUDA-09 - Benchmark G: branch-heavy workload.
+
+- [x] Added a header-only branch-heavy benchmark built from a deterministic
+  ten-word SPU program with a taken backward loop branch, a not-taken final
+  loop branch, and a taken forward branch that skips dead work. The record
+  includes bounded launch, branch-instruction, execution, and total work units
+  plus iteration and accumulator shape counters.
+- [x] Verified interpreter/JIT parity, canonical instruction encodings, branch
+  outcomes, final registers, step count, bounded work units, stable JSON, and
+  rejection of invalid baselines without changing emulator execution, runtime
+  modes, adapter registration, benchmark TSV schemas, or existing test
+  identities.
+- [x] Kept CUDA execution, CUDA toolkit dependencies, GPU reports, wall-clock
+  timing, host utilization, FPS/Hz, and latency/speedup claims out of scope.
+
+**Acceptance:** met for CPU-only Benchmark G. The records are reproducible,
+exercise both taken and untaken control flow paths, and can be reused as the
+control-flow shape for a later CUDA comparison. Tier counts are now 506 unit,
+1,173 component, 99 integration, and 13 differential, with 1,791 tests total.
 
 ### VAL-11 - Add explicit build/runtime modes for debug, trace, validation,
 deterministic behavior, benchmark, and GPU validation.
@@ -1309,7 +1329,10 @@ matches the CPU reference within the documented tolerance, and a
   abstract GET/PUT commands and bounded transfer work units are implemented;
   tier counts are 506 unit, 1,168 component, 99 integration, and 13
   differential, with 1,786 tests total.
-- [ ] CUDA-09 — Benchmark G: branch-heavy workload.
+- [x] CUDA-09 — Benchmark G: branch-heavy workload. Deterministic taken and
+  untaken SPU branch records with bounded branch work units are implemented;
+  tier counts are 506 unit, 1,173 component, 99 integration, and 13
+  differential, with 1,791 tests total.
 - [ ] CUDA-10 — Benchmark H: synchronization-heavy workload.
 - [ ] CUDA-11 — Implement a narrow hand-written CUDA kernel for a proven,
   data-parallel SPU workload.
@@ -1448,4 +1471,5 @@ The checklist above carries the full roadmap into actionable slices:
 | 2026-11-21 | CUDA-06 SPU-style loop | Added a header-only canonical four-iteration SPU Benchmark D model using `IL`, `AI`, `SF`, `CGTI`, `BRNZ`, and `STOP`, reusing interpreter/JIT baseline records. Added bounded abstract launch, iteration, execution, and total work-unit counters and verified the canonical stop signal and 20-step retirement count. No CUDA toolkit, GPU execution, wall-clock timing, host utilization, FPS/Hz, latency/speedup claim, adapter registration, runtime mode, emulator semantic change, benchmark TSV schema change, or capture artifact was added. | Debug build; 5 focused `SpuLoopBenchmark` tests passed; tier counts are 506 unit, 1,158 component, 99 integration, and 13 differential; full 1,776-test suite passed. |
 | 2026-11-21 | CUDA-07 multi-program benchmark | Added a header-only canonical Benchmark E model aggregating three independent SPU baselines for vector add, the four-iteration SPU loop, and matrix-vector work. Added bounded abstract launch, transfer, iteration, execution, and total work-unit counters without adding a scheduler, runtime mode, adapter registration, emulator semantic change, benchmark TSV schema change, or capture artifact. | Debug build; 5 focused `MultiProgramBenchmark` tests passed; tier counts are 506 unit, 1,163 component, 99 integration, and 13 differential; full 1,781-test suite passed. |
 | 2026-11-21 | CUDA-08 DMA plus compute benchmark | Added a header-only canonical Benchmark F model pairing a vector-add compute baseline with abstract input/output byte counts and GET/PUT command counts. Added bounded abstract launch, transfer, DMA-command, execution, and total work-unit counters without executing MFC channel instructions or changing emulator execution, runtime modes, adapter registration, benchmark TSV schemas, or existing test identities. | Debug build; 5 focused `DmaComputeBenchmark` tests passed; tier counts are 506 unit, 1,168 component, 99 integration, and 13 differential; full 1,786-test suite passed. |
+| 2026-11-21 | CUDA-09 branch-heavy benchmark | Added a header-only canonical Benchmark G model built from a deterministic ten-word SPU program with a taken backward loop branch, a not-taken final loop branch, and a taken forward branch that skips dead work. The record includes bounded launch, branch-instruction, execution, and total work units plus iteration and accumulator shape counters, with interpreter/JIT parity verified and no changes to emulator execution, runtime modes, adapter registration, benchmark TSV schemas, or existing test identities. | Debug build; 5 focused `BranchHeavyBenchmark` tests passed; tier counts are 506 unit, 1,173 component, 99 integration, and 13 differential; full 1,791-test suite passed. |
 
