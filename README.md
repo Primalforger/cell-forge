@@ -5,6 +5,8 @@ Research-grade PlayStation 3 emulator with hardware-adaptive CPU/GPU execution.
 See `CellForge_Full_PS3_Emulator_Roadmap.md` (parent directory) for the full
 roadmap, milestones, and development rules.
 
+See `docs/COMPATIBILITY.md` for the local-evidence compatibility matrix.
+
 ## Current state
 
 Foundation is in place and the CPU/memory/kernel slices are implemented:
@@ -12,7 +14,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1689 tests across four labeled tiers)
+- Testing (GoogleTest, 1703 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1167,8 +1169,8 @@ Tiered test runs use the same executable with mutually exclusive CTest labels:
 & D:\web_apps\ps3\downloads\tools\cmake\cmake-4.0.2-windows-x86_64\bin\ctest.exe --preset windows-vs-debug-differential --output-on-failure
 ```
 
-Expected tier counts are 506 unit, 1,079 component, 97 integration, and 13
-differential, totaling 1,695 tests. The `test_all`, `test_unit`,
+Expected tier counts are 506 unit, 1,087 component, 97 integration, and 13
+differential, totaling 1,703 tests. The `test_all`, `test_unit`,
 `test_component`, `test_integration`, and `test_differential` build targets run
 the full suite or a single tier and depend on `cellforge_tests`.
 
@@ -1394,6 +1396,11 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   real homebrew callbacks in `gs_gcm_handle_system_cmd.elf` dispatch without
   sysutil errors. Four focused sysutil/GCM tests and the full 1,626-test suite
   pass. No exports were added.
+- VAL-05 adds a local-evidence compatibility matrix with machine-readable data,
+  documentation, and validation tests. Five homebrew rows record only observed
+  boot and bounded graphics evidence, and the one local commercial ISO row keeps
+  every compatibility field `UNKNOWN` with no playability claim. Eight focused
+  matrix tests and the full 1,703-test suite pass.
 - VAL-06 adds a two-frame system-loop regression sweep over the five local GCM
   homebrew ELFs. Each sample is checked for resolved imports, draw and flip
   progress, valid host frames, clean stop, and sysutil callback reachability;

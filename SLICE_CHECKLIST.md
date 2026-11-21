@@ -79,23 +79,44 @@ output now separates normal exit, unsupported import, memory fault, illegal
 instruction, deadlock, and step-limit terminations while retaining the existing
 process exit codes. The suite now exposes unit, component, integration, and
 differential tiers as labeled CTest targets and presets, with counts of 506,
-1,079, 97, and 13 covering all 1,695 existing tests without renaming any of
+1,087, 97, and 13 covering all 1,703 existing tests without renaming any of
 them. Mutation checks sweep PPU/SPU decoder fields, ELF header bounds, 64-bit
 endian round-trips, and SPU status lifecycles. Reusable differential harnesses
 now cover PPU/SPU interpreter-versus-JIT parity and generic CPU-reference frame
 comparison for future CUDA backends. Floating-point edge tests now cover
 PPU/SPU rounding, NaN, infinity, signed zero, denormals, fused operations,
-conversion, and saturation paths. No local guest image imports
+conversion, and saturation paths. A local-evidence compatibility matrix records
+observed homebrew results while keeping the local commercial ISO field values
+`UNKNOWN`. No local guest image imports
 networking, so SYS-08 preserves the unresolved-import boundary instead of
 exposing host sockets. This snapshot follows the repository state on
 2026-11-20; generated `captures/` artifacts remain untracked.
 
 ## Active slice
 
-VAL-05 - Keep a title compatibility matrix for boot, menu, gameplay, graphics,
-audio, input, save, performance, and known issues.
+VAL-07 - Record PPU/SPU throughput, workload latency, DMA bandwidth, memory
+bandwidth, synchronization, frame time, stutter, and utilization.
 
 ## Last completed slice
+
+### VAL-05 - Keep a title compatibility matrix for boot, menu, gameplay, graphics,
+audio, input, save, performance, and known issues.
+
+- [x] Added `docs/COMPATIBILITY.md` and canonical TSV data covering boot, menu,
+  gameplay, graphics, audio, input, save, performance, and known issues for the
+  five local GCM homebrew samples plus the local commercial ISO inventory row.
+- [x] Added eight validation tests that check the schema, status vocabulary,
+  conservative homebrew statuses, evidence paths, documentation mirroring, and
+  the absence of the roadmap's example row.
+- [x] Kept all existing test identities unchanged; tier counts are now 506 unit,
+  1,087 component, 97 integration, and 13 differential. Eight focused matrix
+  tests and the full 1,703-test suite pass.
+
+**Acceptance:** met for a maintained local-evidence matrix. The homebrew rows
+record only observed boot and bounded graphics evidence, and the commercial ISO
+row makes no playability or compatibility claim.
+
+## Previously completed slices
 
 ### VAL-04 - Cover rounding, NaN, infinity, signed zero, denormals, fused
 operations, conversion, and saturation for floating-point paths.
@@ -114,8 +135,6 @@ operations, conversion, and saturation for floating-point paths.
 **Acceptance:** met for floating-point edge coverage. PPU and SPU tests now
 exercise the requested special values and fused/conversion paths at the
 interpreter level without broad changes to partial FPSCR modeling.
-
-## Previously completed slices
 
 ### VAL-03 - Build reusable differential harnesses for PPU/SPU interpreter versus
 JIT and later CPU versus CUDA.
@@ -985,8 +1004,10 @@ matches the CPU reference within the documented tolerance, and a
   operations, conversion, and saturation for floating-point paths. Six focused
   PPU/SPU edge tests pass; tier counts are 506 unit, 1,079 component, 97
   integration, and 13 differential, with 1,695 tests total.
-- [ ] VAL-05 — Keep a title compatibility matrix for boot, menu, gameplay,
-  graphics, audio, input, save, performance, and known issues.
+- [x] VAL-05 — Keep a title compatibility matrix for boot, menu, gameplay,
+  graphics, audio, input, save, performance, and known issues. Eight focused
+  matrix tests pass; tier counts are 506 unit, 1,087 component, 97 integration,
+  and 13 differential, with 1,703 tests total.
 - [x] VAL-06 — Expand homebrew/regression suite before progressing to complex
   commercial titles. All five local GCM samples now have two-frame boot, import,
   draw/flip, host-stop, and sysutil callback sweep coverage.
@@ -1137,4 +1158,5 @@ The checklist above carries the full roadmap into actionable slices:
 | 2026-11-20 | VAL-02 mutation checks | Added deterministic mutation coverage for PPU/SPU decoder fields, PPU/SPU ELF header bounds, 64-bit big-endian guest-memory round-trips, and SPU status lifecycle transitions. Mutations verify invalid headers are rejected, stable opcodes survive operand-bit flips, and stale status bits cannot restart an SPU. | Debug build; 6 focused mutation tests passed; tier counts are 500 unit, 1,079 component, 97 integration, and 10 differential; full 1,686-test suite passed. |
 | 2026-11-20 | VAL-03 differential harnesses | Added shared differential reporting/runner helpers, broad PPU/SPU interpreter-versus-JIT harnesses, and a generic CPU-reference frame comparator that wraps Vulkan now and can wrap CUDA later. Added three differential-tier harness tests without renaming existing tests. The PPU harness exposed a real parity gap, so `ppu_run_jit` now propagates `fetch_fault` and `illegal_word` from `PpuState` into `PpuRunResult`. | Debug build; 3 focused harness tests passed; tier counts are 500 unit, 1,079 component, 97 integration, and 13 differential; full 1,689-test suite passed. |
 | 2026-11-20 | VAL-04 floating-point edges | Added PPU/SPU interpreter edge coverage for rounding ties, NaN, infinity, signed zero, denormals, fused operations, conversion saturation, and special-value load/store or widen/narrow paths. Six new unit tests keep all existing test identities unchanged. | Debug build; 27 focused PPU/SPU FP tests passed; tier counts are 506 unit, 1,079 component, 97 integration, and 13 differential; full 1,695-test suite passed. |
+| 2026-11-20 | VAL-05 compatibility matrix | Added a local-evidence `docs/COMPATIBILITY.md` matrix, canonical TSV data, and validation tests for the required fields, status vocabulary, evidence paths, docs mirroring, conservative homebrew values, and exclusion of the roadmap example row. The local commercial ISO row records the title inventory without making a playability claim. | Debug build; 8 focused matrix tests passed; tier counts are 506 unit, 1,087 component, 97 integration, and 13 differential; full 1,703-test suite passed. |
 
