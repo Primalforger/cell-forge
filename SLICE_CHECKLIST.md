@@ -94,7 +94,7 @@ exposing host sockets. This snapshot follows the repository state on
 
 ## Active slice
 
-CUDA-27 - Consider dynamic kernel generation/JIT only after fixed kernels, IR translation, and specialization have measured justification.
+PROD-01 - Normal CLI boot for ISO, SELF/EBOOT, and ELF with clear result and configuration handling.
 
 ## Last completed slice
 
@@ -282,6 +282,29 @@ exercise explicit SPU synchronization retirements, and can be reused as the
 synchronization shape for a later CUDA comparison. Tier counts are now 506
 unit, 1,178 component, 99 integration, and 13 differential, with 1,796 tests
 total.
+
+### CUDA-27 - Consider dynamic kernel generation/JIT only after fixed kernels, IR translation, and specialization have measured justification.
+
+- [x] Added a header-only bounded dynamic kernel generation gate.
+- [x] Added workload, kernel, program, profile, and hardware identity with bounded
+  sample counts, fixed-kernel/IR-translation/specialization prerequisites,
+  established and dynamic cost units, required benefit, and baseline/generated
+  differential result digests.
+- [x] Added a minimum sample requirement and explicit prerequisite checks.
+- [x] Added differential digest matching plus strict end-to-end benefit checks with
+  invalid, insufficient, missing-prerequisite, differential-mismatch, no-benefit,
+  and below-threshold rejections.
+- [x] Added stable timing-free JSON for decisions and cost units.
+- [x] Kept the model isolated from code generation, runtime coupling, adapter
+  registration, scheduler execution, toolkit dependencies, GPU execution paths,
+  wall-clock timing, host utilization, FPS/Hz, latency or speedup claims, emulator
+  semantic changes, benchmark TSV schema changes, or capture artifacts.
+
+**Acceptance:** met for CUDA-27 as a CPU-only dynamic generation consideration
+gate. Generation is considered only with sufficient evidence, established
+prerequisites, matching differential results, and strict end-to-end benefit. Tier
+counts are now 506 unit, 1,263 component, 99 integration, and 13 differential,
+with 1,881 tests total.
 
 ### CUDA-26 - Add profiled kernel specialization only when it improves the end-to-end workload while preserving differential correctness.
 
@@ -1778,8 +1801,14 @@ matches the CPU reference within the documented tolerance, and a
   required benefit threshold, explicit rejections, and stable timing-free JSON;
   tier counts are 506 unit, 1,258 component, 99 integration, and 13 differential,
   with 1,876 tests total.
-- [ ] CUDA-27 — Consider dynamic kernel generation/JIT only after fixed kernels,
-  IR translation, and specialization have measured justification.
+- [x] CUDA-27 — Consider dynamic kernel generation/JIT only after fixed kernels,
+  IR translation, and specialization have measured justification. Implemented as a
+  header-only bounded gate over workload/kernel identity, minimum sample count,
+  fixed-kernel/IR-translation/specialization prerequisites, established and
+  dynamic cost units, required benefit threshold, differential result-digest
+  match, strict end-to-end benefit, explicit rejections, and stable timing-free
+  JSON; tier counts are 506 unit, 1,263 component, 99 integration, and 13
+  differential, with 1,881 tests total.
 
 ### 11. End-to-end production and success gates
 
@@ -1902,4 +1931,5 @@ The checklist above carries the full roadmap into actionable slices:
 | 2026-11-21 | CUDA-24 portable execution tuning | Added a header-only bounded CPU-only portable execution tuning model gated on verified specialized adapter eligibility and bounded cost-unit evidence. Added workload/adapter/profile/comparison/result/hardware identity matching, explicit invalid/mismatched/ineligible rejections, deterministic bounded stream/batch/resident-limit plans, CPU fallback when offload is not beneficial, overflow guards, and stable timing-free JSON. Kept the model isolated from runtime coupling, adapter registration, scheduler execution, toolkit dependencies, GPU execution paths, wall-clock timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic changes, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `PortableExecutionTuning` tests passed; tier counts are 506 unit, 1,248 component, 99 integration, and 13 differential; full 1,866-test suite passed. |
 | 2026-11-21 | CUDA-25 experimental workload fallback | Added a header-only bounded CPU-only fallback policy for experimental and unknown workloads. Added bounded familiarity, profile, workload, adapter, program/comparison/result identity, hardware identity, and cost-unit evidence; explicit CPU forcing for experimental, unknown, and unprofiled workloads; CPU fallback after result, eligibility, plan identity, and non-beneficial plan mismatches; and stable timing-free JSON. Kept the model isolated from runtime coupling, adapter registration, scheduler execution, toolkit dependencies, GPU execution paths, wall-clock timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic changes, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `ExperimentalWorkloadFallback` tests passed; tier counts are 506 unit, 1,253 component, 99 integration, and 13 differential; full 1,871-test suite passed. |
 | 2026-11-21 | CUDA-26 profiled kernel specialization | Added a header-only bounded CPU-only profiled kernel specialization gate with workload/kernel/program/profile/hardware identity, minimum sample count, baseline and specialized end-to-end cost units, required benefit, and baseline/specialized differential result digests. Added explicit invalid, insufficient, differential-mismatch, no-benefit, and below-threshold rejections, strict end-to-end benefit checks, and stable timing-free JSON. Kept the model isolated from runtime coupling, adapter registration, scheduler execution, toolkit dependencies, GPU execution paths, wall-clock timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic changes, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `ProfiledKernelSpecialization` tests passed; tier counts are 506 unit, 1,258 component, 99 integration, and 13 differential; full 1,876-test suite passed. |
+| 2026-11-21 | CUDA-27 dynamic kernel generation gate | Added a header-only bounded CPU-only dynamic kernel generation gate with workload/kernel/program/profile/hardware identity, minimum sample count, fixed-kernel/IR-translation/specialization prerequisites, established and dynamic cost units, required benefit, and baseline/generated differential result digests. Added explicit invalid, insufficient, missing-prerequisite, differential-mismatch, no-benefit, and below-threshold rejections, strict end-to-end benefit checks, and stable timing-free JSON. Kept the model isolated from code generation, runtime coupling, adapter registration, scheduler execution, toolkit dependencies, GPU execution paths, wall-clock timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic changes, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `DynamicKernelGenerationGate` tests passed; tier counts are 506 unit, 1,263 component, 99 integration, and 13 differential; full 1,881-test suite passed. |
 

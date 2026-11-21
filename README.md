@@ -14,7 +14,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1876 tests across four labeled tiers)
+- Testing (GoogleTest, 1881 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1748,6 +1748,15 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   GPU execution path, runtime coupling, adapter registration, scheduler execution,
   wall-clock timing, host utilization, FPS/Hz, latency or speedup claim, emulator
   semantic change, benchmark TSV schema change, or capture artifact was added.
+- CUDA-27 adds a header-only CPU-only dynamic kernel generation gate. It requires
+  sufficient samples, fixed-kernel/IR-translation/specialization prerequisites,
+  matching differential result digests, and strict end-to-end cost-unit benefit
+  above a required threshold before allowing generation consideration, and emits
+  stable timing-free JSON. Five focused generation tests and the full 1,881-test
+  suite pass; no code generation, toolkit dependency, GPU execution path, runtime
+  coupling, adapter registration, scheduler execution, wall-clock timing, host
+  utilization, FPS/Hz, latency or speedup claim, emulator semantic change,
+  benchmark TSV schema change, or capture artifact was added.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
 
