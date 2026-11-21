@@ -14,7 +14,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1742 tests across four labeled tiers)
+- Testing (GoogleTest, 1751 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1504,6 +1504,13 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   1,742-test suite pass. CUDA/adaptive backends remain configuration-only, GPU
   validation reports deterministic CPU fallback, and no host CPU/GPU
   utilization or wall-clock accelerator latency claims are made.
+- CUDA-01 adds a generic execution adapter descriptor/registry and an
+  unavailable CUDA adapter stub isolated outside emulator logic. The existing
+  CELLFORGE_ENABLE_CUDA option remains feature metadata only, no CUDA toolkit is
+  required, and the default CPU backend, runtime reports, normal boots, and CPU
+  fallback behavior are unchanged. Nine focused adapter tests and the full
+  1,751-test suite pass; no host CPU/GPU utilization or wall-clock accelerator
+  latency claims are made.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
 
@@ -1549,3 +1556,5 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   configuration; only `cpu` is currently available. `--mode benchmark` requires
   `--benchmark <report.json>`. The runtime report contains fixed-order mode,
   build-type/feature, backend availability, and fallback diagnostic fields.
+  The generic adapter registry still reports only `cpu` as available; CUDA and
+  adaptive remain configuration-only.

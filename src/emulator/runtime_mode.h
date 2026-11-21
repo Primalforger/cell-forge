@@ -6,6 +6,8 @@
 #include <string_view>
 #include <vector>
 
+#include "../accelerator/adapter/execution_adapter.h"
+
 #include "accelerator_fallback.h"
 
 #ifndef CELLFORGE_BUILD_TYPE
@@ -102,9 +104,17 @@ inline bool parse_runtime_backend(std::string_view text, std::string& backend, s
 	return true;
 }
 
+inline bool runtime_backend_available(const std::string& backend,
+                                      const ExecutionAdapterRegistry& adapters)
+{
+	const ExecutionAdapterDescriptor* descriptor = adapters.find(backend);
+	return descriptor != nullptr &&
+	       descriptor->state == ExecutionAdapterState::available;
+}
+
 inline bool runtime_backend_available(const std::string& backend)
 {
-	return backend == "cpu";
+	return runtime_backend_available(backend, make_cpu_execution_adapter_registry());
 }
 
 inline RuntimeModeConfig make_runtime_mode_config(RuntimeMode mode,

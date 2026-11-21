@@ -94,10 +94,27 @@ exposing host sockets. This snapshot follows the repository state on
 
 ## Active slice
 
-CUDA-01 - Keep CUDA optional and isolate it behind the execution adapter
-boundary.
+CUDA-02 - Establish CPU interpreter and CPU JIT baselines before GPU
+comparisons.
 
 ## Last completed slice
+
+### CUDA-01 - Keep CUDA optional and isolate it behind the execution adapter
+boundary.
+
+- [x] Added a generic execution adapter descriptor/registry and a CPU-only
+  default registry. Runtime backend availability now uses that generic seam
+  without changing cpu, cuda, adaptive, report, boot, or CLI behavior.
+- [x] Added an unavailable CUDA adapter stub with no CUDA toolkit dependency.
+  The CELLFORGE_ENABLE_CUDA option remains metadata only and the stub never
+  registers itself into the default CPU registry.
+- [x] Added nine focused adapter tests. Tier counts are now 506 unit, 1,133
+  component, 99 integration, and 13 differential.
+
+**Acceptance:** met for optional CUDA isolation. CPU-only builds remain the
+default, CUDA/adaptive remain unavailable/configuration-only, the CUDA stub has
+no execution entry point or toolkit dependency, CPU fallback policy is unchanged,
+and no host CPU/GPU utilization or wall-clock accelerator latency claims are made.
 
 ### VAL-11 - Add explicit build/runtime modes for debug, trace, validation,
 deterministic behavior, benchmark, and GPU validation.
@@ -1133,8 +1150,10 @@ matches the CPU reference within the documented tolerance, and a
 
 ### 10. CUDA research adapter
 
-- [ ] CUDA-01 — Keep CUDA optional and isolate it behind the execution adapter
-  boundary.
+- [x] CUDA-01 — Keep CUDA optional and isolate it behind the execution adapter
+  boundary. Generic adapter boundary and unavailable CUDA stub are implemented;
+  tier counts are 506 unit, 1,133 component, 99 integration, and 13 differential,
+  with 1,751 tests total.
 - [ ] CUDA-02 — Establish CPU interpreter and CPU JIT baselines before GPU
   comparisons.
 - [ ] CUDA-03 — Benchmark A: vector addition; include launch and transfer cost.
@@ -1274,4 +1293,5 @@ The checklist above carries the full roadmap into actionable slices:
 | 2026-11-20 | VAL-09 regression thresholds | Added local TSV threshold rows, strict parsing with duplicate-label rejection, absolute inclusive delta evaluation over the five VAL-08 baseline counters, ordered violation JSON, and opt-in `--benchmark-thresholds <file.tsv>` CLI validation with exit 3 for valid regressions. Improvements pass, boot failures skip evaluation, and no-threshold behavior is unchanged. | Debug build; 20 focused VAL-07/VAL-08/VAL-09 tests passed; tier counts are 506 unit, 1,106 component, 99 integration, and 13 differential; full 1,724-test suite passed; CLI smoke exited 0 with `thresholds pass` for `homebrew_ppu_16` and exited 3 with two ordered violations for a mismatched workload. |
 | 2026-11-20 | VAL-10 accelerator fallback | Added header-only `AcceleratorFallbackPolicy`, deterministic RGBA8 validation, exact workload/backend disable state, bounded JSON/text diagnostics, and `execute_with_cpu_fallback()` with CPU fallback for mismatch, unavailable accelerator, and disabled pairs. Missing CPU reference rejects without invoking the accelerator; normal boot and CLI behavior are unchanged. | Debug build; 9 focused fallback tests passed; tier counts are 506 unit, 1,115 component, 99 integration, and 13 differential; full 1,733-test suite passed. |
 | 2026-11-20 | VAL-11 explicit modes | Added header-only runtime mode parsing/effective-mode expansion, explicit `--mode` and alias flags, backend configuration, additive build/runtime reports, and deterministic GPU-validation CPU fallback diagnostics. Added compile-time build type/feature definitions; normal boot, existing flags, and exit-code meanings are unchanged. | Debug build; 9 focused mode tests passed; tier counts are 506 unit, 1,124 component, 99 integration, and 13 differential; full 1,742-test suite passed; CLI smokes wrote stable debug/GPU-validation reports, rejected unknown modes, and required `--benchmark` in benchmark mode. |
+| 2026-11-20 | CUDA-01 adapter isolation | Added a generic execution adapter descriptor/registry with a CPU-only default and an unavailable CUDA adapter stub isolated from emulator logic. Runtime backend availability uses the generic seam; the CUDA option remains feature metadata, no CUDA toolkit is required, and runtime reports, normal boots, CLI behavior, and CPU fallback are unchanged. | Debug build; 9 focused adapter tests passed; tier counts are 506 unit, 1,133 component, 99 integration, and 13 differential; full 1,751-test suite passed. |
 
