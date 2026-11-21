@@ -2,6 +2,7 @@
 
 #include "../debug/replay.h"
 #include "../debug/trace.h"
+#include "performance_stats.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -81,6 +82,7 @@ struct BootResult
 	std::string rsx_first_cpu_frame_ppm;
 	std::string rsx_stats_json;
 	std::string rsx_command_trace_json;
+	PerformanceStats performance;
 
 		std::uint32_t sysutil_registered_callbacks = 0;
 	std::uint64_t sysutil_callback_read_count = 0;

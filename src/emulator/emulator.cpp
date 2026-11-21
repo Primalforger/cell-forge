@@ -782,6 +782,29 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 		r.rsx_first_cpu_frame_ppm = kern.cell_gcm_first_cpu_frame_ppm();
 		r.rsx_stats_json = kern.cell_gcm_stats_json();
 		r.rsx_command_trace_json = kern.cell_gcm_command_trace_json();
+		const kernel::KernelPerformanceCounters& kp = kern.performance_counters();
+		r.performance.ppu_steps = kp.ppu_steps;
+		r.performance.spu_steps = kp.spu_steps;
+		r.performance.callback_steps = kp.callback_steps;
+		r.performance.guest_time_ns = kp.guest_time_ns;
+		r.performance.workload_latency_ns = kp.guest_time_ns;
+		r.performance.spu_dma_get_bytes = kp.spu_dma_get_bytes;
+		r.performance.spu_dma_put_bytes = kp.spu_dma_put_bytes;
+		r.performance.spu_dma_zero_bytes = kp.spu_dma_zero_bytes;
+		r.performance.spu_dma_transfers = kp.spu_dma_transfers;
+		r.performance.spu_dma_faults = kp.spu_dma_faults;
+		r.performance.memory_proxy_bytes = kp.spu_dma_get_bytes + kp.spu_dma_put_bytes +
+		                                   kp.spu_dma_zero_bytes + r.rsx_vertex_bytes;
+		r.performance.sync_blocks = kp.sync_blocks;
+		r.performance.sync_yields = kp.sync_yields;
+		r.performance.sync_wakes = kp.sync_wakes;
+		r.performance.sync_sleep_wakes = kp.sync_sleep_wakes;
+		r.performance.ppu_slices = kp.ppu_slices;
+		r.performance.spu_slices = kp.spu_slices;
+		r.performance.frame_flips = r.rsx_flip_count;
+		r.performance.frame_run_ns = r.rsx_run_ns;
+		r.performance.frame_max_gap_ns = kern.cell_gcm_max_frame_gap_ns();
+		r.performance.frame_average_gap_ns = kern.cell_gcm_average_frame_gap_ns();
 		std::string replay_trace_json;
 		std::string replay_thread_dump;
 		if (replay_active)

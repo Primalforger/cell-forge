@@ -128,6 +128,15 @@ inline constexpr u32 OUT_INTR_MAILBOX = 30; // W  outbound interrupt mailbox
 //    (commands complete before the issuing WRCH retires).
 //  - `memory` must be attached (via `attach_memory`) before any MFC command is
 //    issued; unattached commands fault the SPU.
+struct SpuDmaCounters
+{
+	u64 get_bytes = 0;
+	u64 put_bytes = 0;
+	u64 zero_bytes = 0;
+	u64 transfers = 0;
+	u64 faults = 0;
+};
+
 struct SpuState
 {
 	LocalStore ls;
@@ -276,6 +285,7 @@ struct SpuState
 	debug::TraceRecorder* trace = nullptr;
 	u32 trace_slot = 0;
 	bool memory_fault = false;
+	SpuDmaCounters dma_counters;
 
 	// Note on `status`/`npc`: the reference publishes these from the SPU thread, and
 	// reads `SPU_NPC_offs` as zero while `SPU_STATUS_RUNNING` is set. `spu_run` is

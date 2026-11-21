@@ -14,7 +14,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1703 tests across four labeled tiers)
+- Testing (GoogleTest, 1707 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1482,6 +1482,10 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
 - VAL-04 adds PPU/SPU floating-point edge coverage for rounding, NaN, infinity,
   signed zero, denormals, fused operations, conversions, and saturation. Six
   focused edge tests and the full 1,695-test suite pass.
+- VAL-07 adds deterministic `PerformanceStats` counters and grouped JSON for
+  PPU/SPU throughput, workload latency, SPU DMA throughput, proxy memory
+  bandwidth, synchronization, frame timing/stutter, and work-share utilization.
+  Four focused tests and the full 1,707-test suite pass.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
 
@@ -1506,3 +1510,7 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
 - System loop: `cellforge.exe --run-frames 120 --window --audio <image>` runs a
   paced, presentation-enabled host loop and stops after 120 completed frames;
   omit `--window`/`--audio` for a headless run with the same loop statistics.
+- Performance stats: `cellforge.exe --perf-stats <stats.json> --run-frames 120
+  <image>` writes grouped PPU/SPU, workload, DMA, memory, synchronization,
+  frame, loop, and utilization counters. The reported utilization fields are
+  deterministic work/present shares, not host CPU/GPU utilization.

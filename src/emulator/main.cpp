@@ -254,6 +254,7 @@ struct Options
     std::string dump_frame;
     std::string rsx_stats;
     std::string rsx_trace;
+    std::string perf_stats;
     std::string audio_probe;
     std::uint64_t run_frames = 0;
     std::uint64_t max_steps = 0;
@@ -293,6 +294,7 @@ void print_banner() {
     fmt::print("  --dump-frame <out.ppm>    write the first CPU reference frame\n");
     fmt::print("  --rsx-stats <out.json>    write RSX draw and frame statistics\n");
     fmt::print("  --rsx-trace <out.json>    write the bounded RSX command trace\n");
+    fmt::print("  --perf-stats <out.json>   write deterministic performance counters\n");
     fmt::print("  --audio-probe <out.json>  open the host audio device and write probe stats\n");
     fmt::print("  --max-steps <n>           cap the PPU step budget for a diagnostic run\n");
     fmt::print("  --dump-ppu <n>            dump PPU registers and n next instructions\n");
@@ -415,6 +417,13 @@ bool parse_options(int argc, char* argv[], Options& options, std::string& error)
             continue;
         }
         matched = take("--rsx-trace", options.rsx_trace);
+        if (matched < 0) {
+            return false;
+        }
+        if (matched > 0) {
+            continue;
+        }
+        matched = take("--perf-stats", options.perf_stats);
         if (matched < 0) {
             return false;
         }
@@ -832,6 +841,11 @@ void print_result(const cellforge::BootResult& r) {
         fmt::print("RSX trace    : {} entries ({} dropped)\n",
                    r.rsx_command_trace_entries, r.rsx_command_trace_dropped);
     }
+    if (r.performance.ppu_steps != 0 || r.performance.spu_steps != 0) {
+        fmt::print("perf steps   : {} PPU, {} SPU, {} callback\n",
+                   r.performance.ppu_steps, r.performance.spu_steps,
+                   r.performance.callback_steps);
+    }
     if (r.sysutil_registered_callbacks != 0) {
         fmt::print("sysutil cb   : {} registered, {} dispatched, {} pending\n",
                    r.sysutil_registered_callbacks, r.sysutil_callback_read_count,
@@ -1091,15 +1105,20 @@ int main(int argc, char* argv[]) {
         debug.replay.mode = cellforge::debug::ReplayMode::Playback;
         debug.replay.session = replay_session;
     }
-    const cellforge::BootResult r =
+    cellforge::BootResult r =
         cellforge::boot_image(options.image, max_steps, &devices,
-                               options.ppu_dump_instructions,
-                               options.spu_dump_instructions,
-                               options.memory_dump_ea,
-                               options.memory_dump_bytes,
-                               debug);
-    if (options.run_frames != 0)
+                              options.ppu_dump_instructions,
+                              options.spu_dump_instructions,
+                              options.memory_dump_ea,
+                              options.memory_dump_bytes,
+                              debug);
+    if (options.run_frames != 0) {
         loop.shutdown();
+        r.performance.loop_frames = loop.stats().frames;
+        r.performance.loop_presents = loop.stats().presents;
+        r.performance.loop_late_frames = loop.stats().late_frames;
+        r.performance.loop_paced_ns = loop.stats().paced_ns;
+    }
     print_result(r);
     if (options.run_frames != 0)
         fmt::print("system loop  : {}\n", loop.stats_json());
@@ -1178,6 +1197,14 @@ int main(int argc, char* argv[]) {
         } else {
             fmt::print("RSX stats   : {}\n", options.rsx_stats);
         }
+    }
+
+    if (!options.perf_stats.empty()) {
+        if (!write_text(options.perf_stats, cellforge::to_performance_stats_json(r.performance))) {
+            fmt::print("perf stats  : could not write {}\n", options.perf_stats);
+            return 1;
+        }
+        fmt::print("perf stats  : {}\n", options.perf_stats);
     }
 
     if (!options.rsx_trace.empty()) {

@@ -109,6 +109,31 @@ TEST(SpuMfc, GetTransfersRamToLsa)
 	EXPECT_TRUE(ls_bytes_equal(st.ls, 0x0100, pat, 32));
 }
 
+TEST(SpuMfc, DmaCountersRecordBytesTransfersAndFaults)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	u8 pat[16];
+	for (u32 i = 0; i < 16; i++)
+	{
+		pat[i] = static_cast<u8>(0x40 + i);
+	}
+	st.ls.copy_in(0x1000, pat, 16);
+
+	EXPECT_TRUE(spu_dma_transfer(st, false, 0x1000, 0x00100000, 16));
+	EXPECT_TRUE(spu_dma_transfer(st, true, 0x2000, 0x00200000, 32));
+	EXPECT_TRUE(spu_dma_zero(st, 0x00300000, 8));
+	EXPECT_FALSE(spu_dma_transfer(st, true, 0x100, 0x0FFFFFF8, 16));
+
+	EXPECT_EQ(st.dma_counters.get_bytes, 32u);
+	EXPECT_EQ(st.dma_counters.put_bytes, 16u);
+	EXPECT_EQ(st.dma_counters.zero_bytes, 8u);
+	EXPECT_EQ(st.dma_counters.transfers, 3u);
+	EXPECT_EQ(st.dma_counters.faults, 1u);
+}
+
 TEST(SpuMfc, PutSByteGranular)
 {
 	SpuState st;

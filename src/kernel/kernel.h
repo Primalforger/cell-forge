@@ -1161,6 +1161,25 @@ struct KernelRunResult
 	std::size_t debug_watchpoint_thread = 0;
 };
 
+struct KernelPerformanceCounters
+{
+	u64 ppu_steps = 0;
+	u64 spu_steps = 0;
+	u64 callback_steps = 0;
+	u64 guest_time_ns = 0;
+	u64 spu_dma_get_bytes = 0;
+	u64 spu_dma_put_bytes = 0;
+	u64 spu_dma_zero_bytes = 0;
+	u64 spu_dma_transfers = 0;
+	u64 spu_dma_faults = 0;
+	u64 sync_blocks = 0;
+	u64 sync_yields = 0;
+	u64 sync_wakes = 0;
+	u64 sync_sleep_wakes = 0;
+	u64 ppu_slices = 0;
+	u64 spu_slices = 0;
+};
+
 // Registry entries (reused by `PpuKernel::lookup`); sorted ascending by id.
 // Kept in the kernel namespace so tests can validate the table itself.
 const SyscallEntry* syscall_table();
@@ -1423,6 +1442,8 @@ public:
 	u64 guest_time() const;
 	void set_step_time(u64 ns);
 	u64 step_time() const;
+	const KernelPerformanceCounters& performance_counters() const;
+
 
 	// Process state backing sys_process_getpid / sys_process_exit.
 	u32 pid() const;
@@ -1568,6 +1589,8 @@ public:
 	u64 cell_gcm_index_values() const { return gcm_index_values_; }
 	u64 cell_gcm_flip_count() const { return gcm_flip_count_; }
 	u64 cell_gcm_run_ns() const { return gcm_frame_timing_.run_ns(); }
+	u64 cell_gcm_max_frame_gap_ns() const { return gcm_frame_timing_.max_gap_ns(); }
+	u64 cell_gcm_average_frame_gap_ns() const { return gcm_frame_timing_.average_gap_ns(); }
 	u64 cell_gcm_command_trace_entries() const
 	{
 		return gcm_pipeline_ ? gcm_pipeline_->command_trace().total_entries() : 0;
@@ -2203,6 +2226,7 @@ private:
 	u32 next_sys_heap_id_ = 1;
 	u64 guest_time_ns_ = 0;               // virtual guest-system clock
 	u64 step_time_ns_ = 0;                // clock advance per guest instruction
+	KernelPerformanceCounters performance_;
 };
 
 } // namespace cellforge::kernel

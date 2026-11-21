@@ -86,6 +86,16 @@ TEST_P(GcmSampleSweep, BootsImportsAndFramesUnderSystemLoop)
 	EXPECT_EQ(loop.stats().presents, 0u);
 	EXPECT_TRUE(loop.stop_requested());
 
+	EXPECT_EQ(r.performance.ppu_steps, r.steps);
+	EXPECT_GT(r.performance.ppu_steps, 0u);
+	EXPECT_GE(r.performance.ppu_slices, 1u);
+	EXPECT_EQ(r.performance.guest_time_ns, r.performance.workload_latency_ns);
+	EXPECT_EQ(r.performance.frame_flips, r.rsx_flip_count);
+	const std::string perf_json = cellforge::to_performance_stats_json(r.performance);
+	EXPECT_NE(perf_json.find("\"throughput\""), std::string::npos);
+	EXPECT_NE(perf_json.find("\"frame\""), std::string::npos);
+	EXPECT_NE(perf_json.find("\"utilization\""), std::string::npos);
+
 	EXPECT_EQ(r.sysutil_registered_callbacks, 1u);
 	if (spec.polls_sysutil)
 	{

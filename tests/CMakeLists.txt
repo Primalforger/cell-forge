@@ -8,6 +8,7 @@ add_executable(cellforge_tests
     emulator/system_loop_tests.cpp
     emulator/gcm_sample_tests.cpp
     emulator/compatibility_matrix_tests.cpp
+    emulator/performance_stats_tests.cpp
     emulator/ppu_dump_tests.cpp
     emulator/spu_dump_tests.cpp
     emulator/memory_dump_tests.cpp

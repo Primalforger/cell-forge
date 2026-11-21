@@ -879,6 +879,7 @@ void PpuKernel::reset_run_state()
 	sysutil_host_menu_active_ = false;
 	sysutil_host_exit_requested_ = false;
 	next_sync_id_ = 1;
+	performance_ = {};
 	sys_heaps_.clear();
 	next_sys_heap_id_ = 1;
 	process_sdk_version_ = 0;
@@ -2166,6 +2167,7 @@ void PpuKernel::wake_thread(u32 idx)
 	t.ctx.blocked = false;
 	t.ctx.syscall = 0;
 	t.ctx.halted = false;
+	++performance_.sync_wakes;
 	ready_.push_back(idx);
 }
 
@@ -2193,6 +2195,7 @@ void PpuKernel::wake_due_sleepers()
 		}
 		t.sleeping = false;
 		t.sleep_until_ns = 0;
+		++performance_.sync_sleep_wakes;
 		wake_thread(i);
 	}
 }
@@ -9636,7 +9639,16 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 					spu.state->dec_now = guest_time_ns_;
 					spu.state->trace = &trace_;
 					spu.state->trace_slot = static_cast<u32>(index);
-					spu::spu_run(*spu.state, budget, &trace_, static_cast<u32>(index));
+					const spu::SpuDmaCounters dma_before = spu.state->dma_counters;
+					const spu::SpuRunResult spu_part =
+					    spu::spu_run(*spu.state, budget, &trace_, static_cast<u32>(index));
+					++performance_.spu_slices;
+					performance_.spu_steps += spu_part.steps;
+					performance_.spu_dma_get_bytes += spu.state->dma_counters.get_bytes - dma_before.get_bytes;
+					performance_.spu_dma_put_bytes += spu.state->dma_counters.put_bytes - dma_before.put_bytes;
+					performance_.spu_dma_zero_bytes += spu.state->dma_counters.zero_bytes - dma_before.zero_bytes;
+					performance_.spu_dma_transfers += spu.state->dma_counters.transfers - dma_before.transfers;
+					performance_.spu_dma_faults += spu.state->dma_counters.faults - dma_before.faults;
 					if (spu.state->memory_fault)
 					{
 						total.memory_fault = true;
@@ -9656,6 +9668,7 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 
 		const u32 slice_pc = tctx.nia;
 		const u32 ppu_trace_id = static_cast<u32>(threads_[current_].id);
+		++performance_.ppu_slices;
 		const ppu::PpuRunResult part = ppu::ppu_run(tctx, budget, &trace_, ppu_trace_id);
 		total.steps += part.steps;
 		total.illegal = part.illegal;
@@ -9677,6 +9690,7 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 		{
 			// A far jump parked this thread (e.g. sys_lwcond_wait). `nia` is
 			// already at the continuation; a wake will re-ready it.
+			++performance_.sync_blocks;
 			remove_current_from_ready();
 			continue;
 		}
@@ -9752,6 +9766,7 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 		case DispatchResult::ThreadYield:
 			res.nia += 4;
 			res.halted = false;
+			++performance_.sync_yields;
 			rotate_current();
 			break;
 		case DispatchResult::ThreadExit:
@@ -9760,6 +9775,7 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 			break;
 		case DispatchResult::Blocked:
 			// nia stays at the sc word; the join completion resumes us.
+			++performance_.sync_blocks;
 			remove_current_from_ready();
 			break;
 		case DispatchResult::ProcessExit:
@@ -9796,6 +9812,8 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 		total.final_pc = threads_[current_].ctx.nia;
 	}
 	gcm_frame_timing_.finish(rsx::host_now_ns());
+	performance_.ppu_steps = total.steps;
+	performance_.guest_time_ns = guest_time_ns_;
 	return total;
 }
 
@@ -10701,6 +10719,11 @@ void PpuKernel::set_step_time(u64 ns)
 u64 PpuKernel::step_time() const
 {
 	return step_time_ns_;
+}
+
+const KernelPerformanceCounters& PpuKernel::performance_counters() const
+{
+	return performance_;
 }
 
 void PpuKernel::set_clock(NowFn fn)
@@ -12979,6 +13002,7 @@ bool PpuKernel::run_guest_callback(ppu::PpuState& caller, u32 func, u64 arg0,
 		cb.syscall = 0;
 		cb.halted = false;
 	}
+	performance_.callback_steps += steps;
 	free_user_memory(stack);
 	return ok;
 }

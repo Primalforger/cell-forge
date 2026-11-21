@@ -94,10 +94,31 @@ exposing host sockets. This snapshot follows the repository state on
 
 ## Active slice
 
-VAL-07 - Record PPU/SPU throughput, workload latency, DMA bandwidth, memory
-bandwidth, synchronization, frame time, stutter, and utilization.
+VAL-08 - Add subsystem profiling and benchmark baselines; evaluate total
+emulator performance for every optimization.
 
 ## Last completed slice
+
+### VAL-07 - Record PPU/SPU throughput, workload latency, DMA bandwidth, memory
+bandwidth, synchronization, frame time, stutter, and utilization.
+
+- [x] Added deterministic `PerformanceStats` counters and grouped JSON for PPU,
+  SPU, and callback steps; workload latency; SPU DMA bytes, transfers, faults,
+  and bandwidth; proxy memory bandwidth; synchronization counts; frame timing
+  and gaps; loop pacing, presents, and late frames; and work/present shares.
+- [x] Wired kernel, SPU MFC, GCM, and `SystemLoop` counters into `BootResult`
+  and added opt-in `--perf-stats <out.json>` CLI export without changing normal
+  boot output, process exit codes, or default pacing.
+- [x] Kept all existing test identities unchanged; tier counts are now 506 unit,
+  1,091 component, 97 integration, and 13 differential. Four focused VAL-07
+  tests and the full 1,707-test suite pass.
+
+**Acceptance:** met for deterministic performance counters. PPU/SPU throughput,
+workload latency, DMA and proxy-memory bandwidth, synchronization, frame
+timing/stutter, and work-share/present-share utilization are exported without
+claiming host CPU/GPU utilization or measuring JIT/CUDA latency.
+
+## Previously completed slices
 
 ### VAL-05 - Keep a title compatibility matrix for boot, menu, gameplay, graphics,
 audio, input, save, performance, and known issues.
@@ -115,8 +136,6 @@ audio, input, save, performance, and known issues.
 **Acceptance:** met for a maintained local-evidence matrix. The homebrew rows
 record only observed boot and bounded graphics evidence, and the commercial ISO
 row makes no playability or compatibility claim.
-
-## Previously completed slices
 
 ### VAL-04 - Cover rounding, NaN, infinity, signed zero, denormals, fused
 operations, conversion, and saturation for floating-point paths.
@@ -1011,8 +1030,11 @@ matches the CPU reference within the documented tolerance, and a
 - [x] VAL-06 — Expand homebrew/regression suite before progressing to complex
   commercial titles. All five local GCM samples now have two-frame boot, import,
   draw/flip, host-stop, and sysutil callback sweep coverage.
-- [ ] VAL-07 — Record PPU/SPU throughput, workload latency, DMA bandwidth,
+- [x] VAL-07 — Record PPU/SPU throughput, workload latency, DMA bandwidth,
   memory bandwidth, synchronization, frame time, stutter, and utilization.
+  Deterministic counters and grouped JSON are exported through `BootResult`
+  and `--perf-stats`; tier counts are 506 unit, 1,091 component, 97 integration,
+  and 13 differential, with 1,707 tests total.
 - [ ] VAL-08 — Add subsystem profiling and benchmark baselines; evaluate total
   emulator performance for every optimization.
 - [ ] VAL-09 — Add performance regression thresholds on reproducible workloads.
@@ -1159,4 +1181,5 @@ The checklist above carries the full roadmap into actionable slices:
 | 2026-11-20 | VAL-03 differential harnesses | Added shared differential reporting/runner helpers, broad PPU/SPU interpreter-versus-JIT harnesses, and a generic CPU-reference frame comparator that wraps Vulkan now and can wrap CUDA later. Added three differential-tier harness tests without renaming existing tests. The PPU harness exposed a real parity gap, so `ppu_run_jit` now propagates `fetch_fault` and `illegal_word` from `PpuState` into `PpuRunResult`. | Debug build; 3 focused harness tests passed; tier counts are 500 unit, 1,079 component, 97 integration, and 13 differential; full 1,689-test suite passed. |
 | 2026-11-20 | VAL-04 floating-point edges | Added PPU/SPU interpreter edge coverage for rounding ties, NaN, infinity, signed zero, denormals, fused operations, conversion saturation, and special-value load/store or widen/narrow paths. Six new unit tests keep all existing test identities unchanged. | Debug build; 27 focused PPU/SPU FP tests passed; tier counts are 506 unit, 1,079 component, 97 integration, and 13 differential; full 1,695-test suite passed. |
 | 2026-11-20 | VAL-05 compatibility matrix | Added a local-evidence `docs/COMPATIBILITY.md` matrix, canonical TSV data, and validation tests for the required fields, status vocabulary, evidence paths, docs mirroring, conservative homebrew values, and exclusion of the roadmap example row. The local commercial ISO row records the title inventory without making a playability claim. | Debug build; 8 focused matrix tests passed; tier counts are 506 unit, 1,087 component, 97 integration, and 13 differential; full 1,703-test suite passed. |
+| 2026-11-20 | VAL-07 performance metrics | Added deterministic `PerformanceStats` counters and grouped JSON covering PPU/SPU throughput, workload latency, SPU DMA throughput, proxy memory bandwidth, synchronization, frame timing/stutter, loop pacing, and work-share/present-share utilization. Wired kernel, SPU MFC, GCM, and `SystemLoop` counters into `BootResult` with opt-in `--perf-stats <out.json>` CLI output. | Debug build; 9 focused VAL-07/GCM tests passed; tier counts are 506 unit, 1,091 component, 97 integration, and 13 differential; full 1,707-test suite passed. |
 

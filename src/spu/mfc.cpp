@@ -139,6 +139,7 @@ bool spu_dma_transfer(SpuState& s, bool is_get, u32 lsa, u32 eal, u32 size)
 	memory::MemorySpace* mem = s.memory;
 	if (!mem)
 	{
+		++s.dma_counters.faults;
 		fault(s);
 		return false;
 	}
@@ -147,6 +148,7 @@ bool spu_dma_transfer(SpuState& s, bool is_get, u32 lsa, u32 eal, u32 size)
 	const u32 ls_end = ls_base + size;
 	if (ls_end > kLsSize || !mem->valid(eal, size))
 	{
+		++s.dma_counters.faults;
 		fault(s);
 		return false;
 	}
@@ -161,6 +163,15 @@ bool spu_dma_transfer(SpuState& s, bool is_get, u32 lsa, u32 eal, u32 size)
 	{
 		std::memcpy(ram, ls, size);
 	}
+	++s.dma_counters.transfers;
+	if (is_get)
+	{
+		s.dma_counters.get_bytes += size;
+	}
+	else
+	{
+		s.dma_counters.put_bytes += size;
+	}
 	if (s.trace != nullptr)
 	{
 		s.trace->record(debug::Stream::Dma, is_get ? 1 : 0, eal, lsa, size,
@@ -174,6 +185,7 @@ bool spu_dma_zero(SpuState& s, u32 eal, u32 size)
 	memory::MemorySpace* mem = s.memory;
 	if (!mem)
 	{
+		++s.dma_counters.faults;
 		fault(s);
 		return false;
 	}
@@ -183,11 +195,14 @@ bool spu_dma_zero(SpuState& s, u32 eal, u32 size)
 	// PUT here.
 	if (!mem->valid(eal, size))
 	{
+		++s.dma_counters.faults;
 		fault(s);
 		return false;
 	}
 
 	std::memset(mem->ptr(eal), 0, size);
+	++s.dma_counters.transfers;
+	s.dma_counters.zero_bytes += size;
 	return true;
 }
 
