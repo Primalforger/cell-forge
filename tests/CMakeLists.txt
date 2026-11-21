@@ -31,6 +31,7 @@ add_executable(cellforge_tests
     emulator/workload_classifier_tests.cpp
     emulator/predicted_workload_cost_tests.cpp
     emulator/workload_execution_queue_tests.cpp
+    emulator/workload_residency_tracker_tests.cpp
     emulator/ppu_dump_tests.cpp
     emulator/spu_dump_tests.cpp
     emulator/memory_dump_tests.cpp

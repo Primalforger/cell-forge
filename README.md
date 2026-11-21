@@ -14,7 +14,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1841 tests across four labeled tiers)
+- Testing (GoogleTest, 1846 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1680,6 +1680,17 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   coupling, adapter registration, scheduler execution, host threads or callbacks,
   wall-clock timing, host utilization, FPS/Hz, latency or speedup claim, emulator
   semantic change, benchmark TSV schema change, or capture artifact was added.
+- CUDA-20 adds a header-only CPU-only residency tracking model for accepted
+  correctness-gated queues. It keeps a bounded resident buffer set across
+  consecutive workloads, evicts least-recently-used entries deterministically,
+  counts retained transfers and avoided bytes, skips duplicate requests within
+  one workload, rejects invalid queues/capacities/buffers and overflow, and emits
+  stable timing-free JSON. Five focused residency tests and the full
+  1,846-test suite pass; no toolkit dependency, GPU execution path, runtime
+  coupling, adapter registration, scheduler execution, handles, host threads or
+  callbacks, wall-clock timing, host utilization, FPS/Hz,
+  latency or speedup claim, emulator semantic change, benchmark TSV schema
+  change, or capture artifact was added.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
 
