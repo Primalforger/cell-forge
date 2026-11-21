@@ -14,7 +14,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1826 tests across four labeled tiers)
+- Testing (GoogleTest, 1831 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1649,6 +1649,16 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   branch/sync counts, size totals, bounds, and overflow, and emits stable
   timing-free JSON. Five focused profiler tests and the full 1,826-test suite
   pass; no toolkit dependency, GPU execution path, runtime coupling, emulator
+  semantic change, benchmark TSV schema change, wall-clock timing, host
+  utilization, FPS/Hz, latency or speedup claim, or capture artifact was added.
+- CUDA-17 adds a header-only deterministic workload classifier over bounded
+  workload profiles. It applies fixed precedence for short, branch-heavy,
+  synchronization-heavy, data-parallel, and general workloads, maps low-risk
+  cases to CPU advice, and maps high-vector parallel cases to CUDA or batched
+  CUDA advice using explicit similar-workload thresholds. It rejects invalid
+  profiles and counts and emits stable timing-free JSON. Five focused classifier
+  tests and the full 1,831-test suite pass; no toolkit dependency, GPU execution
+  path, runtime coupling, adapter registration, scheduler execution, emulator
   semantic change, benchmark TSV schema change, wall-clock timing, host
   utilization, FPS/Hz, latency or speedup claim, or capture artifact was added.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
