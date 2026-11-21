@@ -1,5 +1,10 @@
 add_executable(cellforge_tests
     test_emulator.cpp
+    common/differential_harness.h
+    common/differential_harness_tests.cpp
+    ppu/ppu_differential_harness.h
+    spu/spu_differential_harness.h
+    rsx/rsx_frame_compare.h
     emulator/system_loop_tests.cpp
     emulator/gcm_sample_tests.cpp
     emulator/ppu_dump_tests.cpp

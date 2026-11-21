@@ -79,19 +79,40 @@ output now separates normal exit, unsupported import, memory fault, illegal
 instruction, deadlock, and step-limit terminations while retaining the existing
 process exit codes. The suite now exposes unit, component, integration, and
 differential tiers as labeled CTest targets and presets, with counts of 500,
-1,079, 97, and 10 covering all 1,686 existing tests without renaming any of
+1,079, 97, and 13 covering all 1,689 existing tests without renaming any of
 them. Mutation checks sweep PPU/SPU decoder fields, ELF header bounds, 64-bit
-endian round-trips, and SPU status lifecycles. No local guest image imports
+endian round-trips, and SPU status lifecycles. Reusable differential harnesses
+now cover PPU/SPU interpreter-versus-JIT parity and generic CPU-reference frame
+comparison for future CUDA backends. No local guest image imports
 networking, so SYS-08 preserves the unresolved-import boundary instead of
 exposing host sockets. This snapshot follows the repository state on
 2026-11-20; generated `captures/` artifacts remain untracked.
 
 ## Active slice
 
-VAL-03 - Build reusable differential harnesses for PPU/SPU interpreter versus
-JIT and later CPU versus CUDA.
+VAL-04 - Cover rounding, NaN, infinity, signed zero, denormals, fused
+operations, conversion, and saturation for floating-point paths.
 
 ## Last completed slice
+
+### VAL-03 - Build reusable differential harnesses for PPU/SPU interpreter versus
+JIT and later CPU versus CUDA.
+
+- [x] Added common differential reporting/runner helpers, PPU and SPU harnesses
+  that seed broad state and compare result/state/memory, and a reusable
+  CPU-reference frame comparator for Vulkan or future CUDA renderers.
+- [x] Added focused PPU, SPU, and RSX harness tests under the differential tier,
+  with no test renames and tier counts now 500 unit, 1,079 component, 97
+  integration, and 13 differential.
+- [x] Fixed PPU JIT run results to propagate `fetch_fault` and `illegal_word`
+  from state, which the new harness exposed as a parity gap. Three focused
+  harness tests and the full 1,689-test suite pass.
+
+**Acceptance:** met for reusable differential harnesses. PPU/SPU JIT parity and
+CPU-reference frame comparison now have shared test-only abstractions, and the
+new harness caught a real result-propagation bug.
+
+## Previously completed slices
 
 ### VAL-02 - Add mutation checks to high-risk decoder, bounds, endian, lifecycle,
 and guest-memory paths.
@@ -109,8 +130,6 @@ and guest-memory paths.
 **Acceptance:** met for mutation checks. High-risk decoder, bounds, endian,
 lifecycle, and guest-memory paths now have deterministic mutation coverage that
 complements the existing negative and differential tests.
-
-## Previously completed slices
 
 ### VAL-01 - Maintain unit, component, integration, and differential test tiers
 as separate targets and report their results clearly.
@@ -940,7 +959,7 @@ matches the CPU reference within the documented tolerance, and a
   tiers as separate targets and report their results clearly.
 - [x] VAL-02 — Add mutation checks to high-risk decoder, bounds, endian,
   lifecycle, and guest-memory paths.
-- [ ] VAL-03 — Build reusable differential harnesses for PPU/SPU interpreter
+- [x] VAL-03 — Build reusable differential harnesses for PPU/SPU interpreter
   versus JIT and later CPU versus CUDA.
 - [ ] VAL-04 — Cover rounding, NaN, infinity, signed zero, denormals, fused
   operations, conversion, and saturation for floating-point paths.
@@ -1094,4 +1113,5 @@ The checklist above carries the full roadmap into actionable slices:
 | 2026-11-20 | DBG-09 terminal diagnostics | Added `format_termination()` and propagated PPU/SPU memory-fault plus kernel deadlock state into `BootResult`. CLI result lines now distinguish normal exit, unsupported import, memory fault, illegal instruction, deadlock, and step limit while retaining bounded fault context, import identity, process exit codes, replay behavior, and normal boots. | Debug build; 6 focused formatter tests passed; full 1,680-test suite passed; CLI smoke runs printed distinct `result` lines for normal exit, step limit, illegal instruction, and data memory fault. |
 | 2026-11-20 | VAL-01 test tiers | Kept the single `cellforge_tests` executable and all 1,680 test identities, then added mutually exclusive CTest labels plus `test_all`/tier build targets and Debug/Release label presets. Test tiers are unit, component, integration, and differential with counts of 498, 1,075, 97, and 10. | Debug build; `ctest --print-labels` listed all four labels; each labeled preset passed its tier and the unfiltered suite still reported 1,680 tests; `test_differential` target passed. |
 | 2026-11-20 | VAL-02 mutation checks | Added deterministic mutation coverage for PPU/SPU decoder fields, PPU/SPU ELF header bounds, 64-bit big-endian guest-memory round-trips, and SPU status lifecycle transitions. Mutations verify invalid headers are rejected, stable opcodes survive operand-bit flips, and stale status bits cannot restart an SPU. | Debug build; 6 focused mutation tests passed; tier counts are 500 unit, 1,079 component, 97 integration, and 10 differential; full 1,686-test suite passed. |
+| 2026-11-20 | VAL-03 differential harnesses | Added shared differential reporting/runner helpers, broad PPU/SPU interpreter-versus-JIT harnesses, and a generic CPU-reference frame comparator that wraps Vulkan now and can wrap CUDA later. Added three differential-tier harness tests without renaming existing tests. The PPU harness exposed a real parity gap, so `ppu_run_jit` now propagates `fetch_fault` and `illegal_word` from `PpuState` into `PpuRunResult`. | Debug build; 3 focused harness tests passed; tier counts are 500 unit, 1,079 component, 97 integration, and 13 differential; full 1,689-test suite passed. |
 

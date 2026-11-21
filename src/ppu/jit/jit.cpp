@@ -796,8 +796,10 @@ PpuRunResult ppu_run_jit(PpuState& state, u64 max_steps)
 	}
 
 	result.illegal = state.illegal;
+	result.fetch_fault = state.fetch_fault;
 	result.memory_fault = state.memory_fault;
 	result.illegal_pc = static_cast<u32>(state.illegal_pc);
+	result.illegal_word = state.illegal_word;
 	return result;
 }
 
