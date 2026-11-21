@@ -14,7 +14,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1816 tests across four labeled tiers)
+- Testing (GoogleTest, 1821 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1633,6 +1633,14 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   altering emulator semantics. Five focused comparison tests and the full
   1,816-test suite pass; no toolkit dependency, GPU execution path, wall-clock
   timing, host utilization, FPS/Hz, latency or speedup claim, benchmark TSV
+  schema change, or capture artifact was added.
+- CUDA-15 adds a header-only CPU-only cost model with separate deterministic
+  launch, copy, synchronization, and kernel accounts plus CPU decode, execute,
+  and memory accounts. It rejects offload when the sample or result comparison
+  is invalid, metadata disagrees, results mismatch, or the offload total is not
+  strictly below the CPU total. Five focused cost-model tests and the full
+  1,821-test suite pass; no wall-clock measurement, toolkit dependency, GPU
+  execution path, runtime coupling, emulator semantic change, benchmark TSV
   schema change, or capture artifact was added.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
