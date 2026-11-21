@@ -177,6 +177,47 @@ TEST(Emulator, BenchmarkSnapshotUsesLocalHomebrewBoot)
 	EXPECT_NE(json.find("\"ppu_steps\":5"), std::string::npos);
 }
 
+TEST(Emulator, BenchmarkThresholdUsesLocalHomebrewBoot)
+{
+	const auto elf = read_fixture(std::string(CELLFORGE_PPU_TEST_DATA_DIR) + "/homebrew.elf");
+	ASSERT_FALSE(elf.empty());
+
+	const cellforge::BootResult r = cellforge::boot_elf(elf.data(), elf.size(), 16);
+	ASSERT_TRUE(r.ok) << r.error;
+	ASSERT_TRUE(r.exited);
+
+	cellforge::BenchmarkIdentity identity;
+	identity.label = "homebrew_ppu_16";
+	identity.image = "tests/ppu/data/homebrew.elf";
+	identity.max_steps = 16;
+	const cellforge::BenchmarkSnapshot snapshot =
+	    cellforge::make_benchmark_snapshot(identity, r.performance);
+	std::vector<cellforge::BenchmarkBaselineRow> baselines;
+	std::string error;
+	const std::string baseline_path = std::string(CELLFORGE_BENCHMARK_TEST_DATA_DIR) +
+	                                   "/benchmark_baselines.tsv";
+	ASSERT_TRUE(cellforge::load_benchmark_baselines(baseline_path, baselines, error)) << error;
+	const cellforge::BenchmarkBaselineRow* baseline =
+	    cellforge::find_benchmark_baseline(baselines, identity.label);
+	ASSERT_NE(baseline, nullptr);
+	const cellforge::BenchmarkComparison comparison =
+	    cellforge::compare_benchmark_snapshot(snapshot, *baseline);
+	std::vector<cellforge::BenchmarkThresholdRow> rows;
+	const std::string threshold_path = std::string(CELLFORGE_BENCHMARK_TEST_DATA_DIR) +
+	                                    "/benchmark_thresholds.tsv";
+	ASSERT_TRUE(cellforge::load_benchmark_thresholds(threshold_path, rows, error)) << error;
+	const cellforge::BenchmarkThresholdRow* thresholds =
+	    cellforge::find_benchmark_thresholds(rows, identity.label);
+	ASSERT_NE(thresholds, nullptr);
+	const cellforge::BenchmarkThresholdResult result =
+	    cellforge::evaluate_benchmark_thresholds(comparison, *thresholds);
+	EXPECT_EQ(result.status, "pass");
+	const std::string json =
+	    cellforge::to_benchmark_report_json(snapshot, &comparison, &result);
+	EXPECT_NE(json.find("\"thresholds\""), std::string::npos);
+	EXPECT_NE(json.find("\"status\":\"pass\""), std::string::npos);
+}
+
 TEST(Emulator, HostTickDrivesASyntheticControllerIntoThePadModel)
 {
 	const auto elf = read_fixture(std::string(CELLFORGE_PPU_TEST_DATA_DIR) + "/homebrew.elf");

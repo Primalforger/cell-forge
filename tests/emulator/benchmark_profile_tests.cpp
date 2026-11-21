@@ -169,3 +169,163 @@ TEST(BenchmarkProfile, JsonEscapesIdentityStrings)
 	expect_contains(json, "\"label\":\"quote\\\"slash\\\\\"");
 	expect_contains(json, "\"image\":\"C:\\\\fixtures\\\\homebrew.elf\"");
 }
+
+TEST(BenchmarkThreshold, LoadsLocalThresholdRows)
+{
+	std::vector<cellforge::BenchmarkThresholdRow> rows;
+	std::string error;
+	const std::string path = std::string(CELLFORGE_BENCHMARK_TEST_DATA_DIR) +
+	                         "/benchmark_thresholds.tsv";
+	ASSERT_TRUE(cellforge::load_benchmark_thresholds(path, rows, error)) << error;
+	ASSERT_EQ(rows.size(), 1u);
+	EXPECT_EQ(rows[0].label, "homebrew_ppu_16");
+	EXPECT_EQ(rows[0].ppu_steps, 0u);
+	EXPECT_EQ(rows[0].spu_steps, 0u);
+	EXPECT_EQ(rows[0].dma_transfers, 0u);
+	EXPECT_EQ(rows[0].frame_flips, 0u);
+	EXPECT_EQ(rows[0].guest_time_ns, 0u);
+	EXPECT_NE(cellforge::find_benchmark_thresholds(rows, "homebrew_ppu_16"), nullptr);
+	EXPECT_EQ(cellforge::find_benchmark_thresholds(rows, "missing"), nullptr);
+}
+
+TEST(BenchmarkThreshold, RejectsMalformedThresholdRows)
+{
+	const std::filesystem::path path =
+	    std::filesystem::temp_directory_path() / "cellforge_benchmark_thresholds_malformed.tsv";
+	{
+		std::ofstream out(path, std::ios::binary);
+		ASSERT_TRUE(out.good());
+		out << "label\tppu_steps\tspu_steps\tdma_transfers\tframe_flips\tguest_time_ns\n"
+		    << "bad\trow\n";
+	}
+	std::vector<cellforge::BenchmarkThresholdRow> rows;
+	std::string error;
+	EXPECT_FALSE(cellforge::load_benchmark_thresholds(path.string(), rows, error));
+	EXPECT_TRUE(rows.empty());
+	EXPECT_FALSE(error.empty());
+	std::filesystem::remove(path);
+}
+
+TEST(BenchmarkThreshold, RejectsDuplicateThresholdLabels)
+{
+	const std::filesystem::path path =
+	    std::filesystem::temp_directory_path() / "cellforge_benchmark_thresholds_duplicate.tsv";
+	{
+		std::ofstream out(path, std::ios::binary);
+		ASSERT_TRUE(out.good());
+		out << "label\tppu_steps\tspu_steps\tdma_transfers\tframe_flips\tguest_time_ns\n"
+		    << "duplicate\t0\t0\t0\t0\t0\n"
+		    << "duplicate\t1\t1\t1\t1\t1\n";
+	}
+	std::vector<cellforge::BenchmarkThresholdRow> rows;
+	std::string error;
+	EXPECT_FALSE(cellforge::load_benchmark_thresholds(path.string(), rows, error));
+	EXPECT_EQ(rows.size(), 1u);
+	EXPECT_NE(error.find("duplicate threshold label"), std::string::npos);
+	std::filesystem::remove(path);
+}
+
+TEST(BenchmarkThreshold, ExactBaselineMatchPassesAndReportOptionallyIncludesThresholds)
+{
+	const cellforge::BenchmarkSnapshot snapshot = sample_snapshot();
+	std::vector<cellforge::BenchmarkBaselineRow> baselines;
+	std::string error;
+	const std::string baseline_path = std::string(CELLFORGE_BENCHMARK_TEST_DATA_DIR) +
+	                                   "/benchmark_baselines.tsv";
+	ASSERT_TRUE(cellforge::load_benchmark_baselines(baseline_path, baselines, error)) << error;
+	const cellforge::BenchmarkBaselineRow* baseline =
+	    cellforge::find_benchmark_baseline(baselines, snapshot.identity.label);
+	ASSERT_NE(baseline, nullptr);
+	const cellforge::BenchmarkComparison comparison =
+	    cellforge::compare_benchmark_snapshot(snapshot, *baseline);
+	std::vector<cellforge::BenchmarkThresholdRow> rows;
+	const std::string threshold_path = std::string(CELLFORGE_BENCHMARK_TEST_DATA_DIR) +
+	                                    "/benchmark_thresholds.tsv";
+	ASSERT_TRUE(cellforge::load_benchmark_thresholds(threshold_path, rows, error)) << error;
+	const cellforge::BenchmarkThresholdRow* thresholds =
+	    cellforge::find_benchmark_thresholds(rows, snapshot.identity.label);
+	ASSERT_NE(thresholds, nullptr);
+	const cellforge::BenchmarkThresholdResult result =
+	    cellforge::evaluate_benchmark_thresholds(comparison, *thresholds);
+	EXPECT_EQ(result.status, "pass");
+	EXPECT_TRUE(result.violations.empty());
+	const std::string without_thresholds =
+	    cellforge::to_benchmark_report_json(snapshot, &comparison);
+	EXPECT_EQ(without_thresholds.find("\"thresholds\""), std::string::npos);
+	const std::string with_thresholds =
+	    cellforge::to_benchmark_report_json(snapshot, &comparison, &result);
+	expect_contains(with_thresholds, "\"thresholds\"");
+	expect_contains(with_thresholds, "\"status\":\"pass\"");
+	expect_contains(with_thresholds, "\"violations\":[]");
+}
+
+TEST(BenchmarkThreshold, PositiveDeltaAtLimitPasses)
+{
+	cellforge::BenchmarkComparison comparison;
+	comparison.baseline = "homebrew_ppu_16";
+	comparison.ppu_steps_delta = 2;
+	comparison.guest_time_ns_delta = 4;
+	cellforge::BenchmarkThresholdRow thresholds;
+	thresholds.ppu_steps = 2;
+	thresholds.guest_time_ns = 4;
+	const cellforge::BenchmarkThresholdResult result =
+	    cellforge::evaluate_benchmark_thresholds(comparison, thresholds);
+	EXPECT_EQ(result.status, "pass");
+	EXPECT_TRUE(result.violations.empty());
+}
+
+TEST(BenchmarkThreshold, PositiveDeltaOverLimitRegressesWithOrderedViolations)
+{
+	cellforge::BenchmarkComparison comparison;
+	comparison.baseline = "homebrew_ppu_16";
+	comparison.ppu_steps_delta = 2;
+	comparison.spu_steps_delta = 1;
+	comparison.dma_transfers_delta = 1;
+	comparison.frame_flips_delta = 1;
+	comparison.guest_time_ns_delta = 4;
+	const cellforge::BenchmarkThresholdResult result =
+	    cellforge::evaluate_benchmark_thresholds(comparison, cellforge::BenchmarkThresholdRow{});
+	EXPECT_EQ(result.status, "regression");
+	ASSERT_EQ(result.violations.size(), 5u);
+	EXPECT_EQ(result.violations[0].metric, "ppu_steps");
+	EXPECT_EQ(result.violations[0].delta, 2);
+	EXPECT_EQ(result.violations[1].metric, "spu_steps");
+	EXPECT_EQ(result.violations[2].metric, "dma_transfers");
+	EXPECT_EQ(result.violations[3].metric, "frame_flips");
+	EXPECT_EQ(result.violations[4].metric, "guest_time_ns");
+	EXPECT_EQ(result.violations[4].delta, 4);
+	const std::string json = cellforge::to_benchmark_threshold_json(result);
+	expect_contains(json, "\"status\":\"regression\"");
+	expect_contains(json, "\"metric\":\"ppu_steps\",\"delta\":2,\"limit\":0");
+}
+
+TEST(BenchmarkThreshold, NegativeDeltaIsImprovement)
+{
+	cellforge::BenchmarkComparison comparison;
+	comparison.baseline = "homebrew_ppu_16";
+	comparison.ppu_steps_delta = -2;
+	comparison.guest_time_ns_delta = -5;
+	const cellforge::BenchmarkThresholdResult result =
+	    cellforge::evaluate_benchmark_thresholds(comparison, cellforge::BenchmarkThresholdRow{});
+	EXPECT_EQ(result.status, "pass");
+	EXPECT_TRUE(result.violations.empty());
+}
+
+TEST(BenchmarkThreshold, ZeroBaselineUsesAbsoluteDelta)
+{
+	cellforge::BenchmarkComparison comparison;
+	comparison.baseline = "homebrew_ppu_16";
+	comparison.ppu_steps_delta = 1;
+	cellforge::BenchmarkThresholdRow zero;
+	const cellforge::BenchmarkThresholdResult exact =
+	    cellforge::evaluate_benchmark_thresholds(comparison, zero);
+	EXPECT_EQ(exact.status, "regression");
+	ASSERT_EQ(exact.violations.size(), 1u);
+	EXPECT_EQ(exact.violations[0].delta, 1);
+	EXPECT_EQ(exact.violations[0].limit, 0u);
+	zero.ppu_steps = 1;
+	const cellforge::BenchmarkThresholdResult allowed =
+	    cellforge::evaluate_benchmark_thresholds(comparison, zero);
+	EXPECT_EQ(allowed.status, "pass");
+	EXPECT_TRUE(allowed.violations.empty());
+}

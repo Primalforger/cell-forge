@@ -14,7 +14,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1715 tests across four labeled tiers)
+- Testing (GoogleTest, 1724 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1489,6 +1489,9 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
 - VAL-08 adds deterministic benchmark snapshots, subsystem/total grouping, local
   TSV baselines, and comparison deltas without pass/fail thresholds. Eight
   focused benchmark tests and the full 1,715-test suite pass.
+- VAL-09 adds opt-in absolute regression thresholds over the five deterministic
+  VAL-08 baseline counters. Nine focused threshold tests and the full
+  1,724-test suite pass.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
 
@@ -1521,5 +1524,8 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   --benchmark-baseline tests\data\benchmark_baselines.tsv
   --benchmark-label homebrew_ppu_16 tests\ppu\data\homebrew.elf` writes a
   profiled snapshot with subsystem/total groups and an optional baseline
-  comparison. Comparisons report deltas only; regression thresholds are not
-  enforced.
+  comparison. Comparisons report deltas only. Add
+  `--benchmark-thresholds tests\data\benchmark_thresholds.tsv` to fail on positive
+  counter deltas above the TSV limits; improvements pass and regressions exit 3.
+  Thresholds use deterministic counters only, with no host CPU/GPU or wall-clock
+  timing claims.

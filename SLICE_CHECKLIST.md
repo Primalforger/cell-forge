@@ -94,9 +94,31 @@ exposing host sockets. This snapshot follows the repository state on
 
 ## Active slice
 
-VAL-09 - Add performance regression thresholds on reproducible workloads.
+VAL-10 - Add failure-safe accelerator behavior: validate output, disable a
+mismatching workload/backend, capture diagnostics, and fall back to CPU.
 
 ## Last completed slice
+
+### VAL-09 - Add performance regression thresholds on reproducible workloads.
+
+- [x] Added local TSV threshold rows and deterministic evaluation over the five
+  VAL-08 baseline counters: PPU steps, SPU steps, DMA transfers, frame flips,
+  and guest time. Positive deltas are compared to inclusive absolute limits;
+  equal or improved counters pass.
+- [x] Added `--benchmark-thresholds <file.tsv>` as an opt-in CLI companion to
+  `--benchmark` and `--benchmark-baseline`. The benchmark report optionally
+  includes a threshold result with ordered violations, and a valid regression
+  exits 3 without changing no-threshold boot or exit behavior.
+- [x] Kept all existing test identities unchanged; tier counts are now 506 unit,
+  1,106 component, 99 integration, and 13 differential. Nine focused VAL-09
+  tests and the full 1,724-test suite pass.
+
+**Acceptance:** met for deterministic pass/fail threshold validation on
+reproducible workloads. Thresholds cover only absolute counter deltas, reject
+malformed or duplicate TSV rows, skip evaluation after boot failure, and make
+no host CPU/GPU utilization or wall-clock accelerator latency claims.
+
+## Previously completed slices
 
 ### VAL-08 - Add subsystem profiling and benchmark baselines; evaluate total
 emulator performance for every optimization.
@@ -116,8 +138,6 @@ emulator performance for every optimization.
 Subsystem and total counters, workload identity, and comparison deltas are
 reported without pass/fail thresholds, host CPU/GPU utilization claims, or
 wall-clock accelerator latency. VAL-09 owns regression thresholds.
-
-## Previously completed slices
 
 ### VAL-07 - Record PPU/SPU throughput, workload latency, DMA bandwidth, memory
 bandwidth, synchronization, frame time, stutter, and utilization.
@@ -1058,7 +1078,11 @@ matches the CPU reference within the documented tolerance, and a
   TSV baselines, comparison deltas, and opt-in `--benchmark` reporting are
   implemented; tier counts are 506 unit, 1,098 component, 98 integration, and
   13 differential, with 1,715 tests total.
-- [ ] VAL-09 — Add performance regression thresholds on reproducible workloads.
+- [x] VAL-09 — Add performance regression thresholds on reproducible workloads.
+  Deterministic absolute TSV limits, inclusive comparisons, improvement pass
+  behavior, ordered violation JSON, and opt-in exit-3 regressions are
+  implemented; tier counts are 506 unit, 1,106 component, 99 integration, and
+  13 differential, with 1,724 tests total.
 - [ ] VAL-10 — Add failure-safe accelerator behavior: validate output, disable
   a mismatching workload/backend, capture diagnostics, and fall back to CPU.
 - [ ] VAL-11 — Add explicit build/runtime modes for debug, trace, validation,
@@ -1204,4 +1228,5 @@ The checklist above carries the full roadmap into actionable slices:
 | 2026-11-20 | VAL-05 compatibility matrix | Added a local-evidence `docs/COMPATIBILITY.md` matrix, canonical TSV data, and validation tests for the required fields, status vocabulary, evidence paths, docs mirroring, conservative homebrew values, and exclusion of the roadmap example row. The local commercial ISO row records the title inventory without making a playability claim. | Debug build; 8 focused matrix tests passed; tier counts are 506 unit, 1,087 component, 97 integration, and 13 differential; full 1,703-test suite passed. |
 | 2026-11-20 | VAL-07 performance metrics | Added deterministic `PerformanceStats` counters and grouped JSON covering PPU/SPU throughput, workload latency, SPU DMA throughput, proxy memory bandwidth, synchronization, frame timing/stutter, loop pacing, and work-share/present-share utilization. Wired kernel, SPU MFC, GCM, and `SystemLoop` counters into `BootResult` with opt-in `--perf-stats <out.json>` CLI output. | Debug build; 9 focused VAL-07/GCM tests passed; tier counts are 506 unit, 1,091 component, 97 integration, and 13 differential; full 1,707-test suite passed. |
 | 2026-11-20 | VAL-08 benchmark profiles | Added header-only `BenchmarkProfile` snapshots with workload identity, subsystem/total groups, nested VAL-07 performance JSON, escaped report strings, local TSV baselines, lookup, and delta-only comparisons. Added opt-in `--benchmark <out.json>`, `--benchmark-baseline <file.tsv>`, and `--benchmark-label <name>` CLI paths without adding regression thresholds. | Debug build; 11 focused VAL-07/VAL-08 tests passed; tier counts are 506 unit, 1,098 component, 98 integration, and 13 differential; full 1,715-test suite passed; CLI smoke against `homebrew_ppu_16` reported `status":"match"`. |
+| 2026-11-20 | VAL-09 regression thresholds | Added local TSV threshold rows, strict parsing with duplicate-label rejection, absolute inclusive delta evaluation over the five VAL-08 baseline counters, ordered violation JSON, and opt-in `--benchmark-thresholds <file.tsv>` CLI validation with exit 3 for valid regressions. Improvements pass, boot failures skip evaluation, and no-threshold behavior is unchanged. | Debug build; 20 focused VAL-07/VAL-08/VAL-09 tests passed; tier counts are 506 unit, 1,106 component, 99 integration, and 13 differential; full 1,724-test suite passed; CLI smoke exited 0 with `thresholds pass` for `homebrew_ppu_16` and exited 3 with two ordered violations for a mismatched workload. |
 

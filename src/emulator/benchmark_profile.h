@@ -49,6 +49,30 @@ struct BenchmarkComparison
 	std::int64_t guest_time_ns_delta = 0;
 };
 
+struct BenchmarkThresholdRow
+{
+	std::string label;
+	std::uint64_t ppu_steps = 0;
+	std::uint64_t spu_steps = 0;
+	std::uint64_t dma_transfers = 0;
+	std::uint64_t frame_flips = 0;
+	std::uint64_t guest_time_ns = 0;
+};
+
+struct BenchmarkThresholdViolation
+{
+	std::string metric;
+	std::int64_t delta = 0;
+	std::uint64_t limit = 0;
+};
+
+struct BenchmarkThresholdResult
+{
+	std::string baseline;
+	std::string status;
+	std::vector<BenchmarkThresholdViolation> violations;
+};
+
 inline std::string benchmark_json_escape(const std::string& value)
 {
 	std::string out;
@@ -239,6 +263,128 @@ inline BenchmarkComparison compare_benchmark_snapshot(const BenchmarkSnapshot& s
 	return comparison;
 }
 
+inline const BenchmarkThresholdRow* find_benchmark_thresholds(
+    const std::vector<BenchmarkThresholdRow>& rows, const std::string& label)
+{
+	for (const BenchmarkThresholdRow& row : rows)
+	{
+		if (row.label == label)
+		{
+			return &row;
+		}
+	}
+	return nullptr;
+}
+
+inline bool load_benchmark_thresholds(const std::string& path,
+                                      std::vector<BenchmarkThresholdRow>& rows,
+                                      std::string& error)
+{
+	rows.clear();
+	error.clear();
+	std::ifstream in(path);
+	if (!in)
+	{
+		error = "could not open " + path;
+		return false;
+	}
+	std::string line;
+	bool first_line = true;
+	while (std::getline(in, line))
+	{
+		if (!line.empty() && line.back() == '\r')
+		{
+			line.pop_back();
+		}
+		if (line.empty())
+		{
+			continue;
+		}
+		if (first_line)
+		{
+			first_line = false;
+			if (line.rfind("label\t", 0) == 0)
+			{
+				continue;
+			}
+		}
+		std::istringstream fields(line);
+		std::string label;
+		std::string ppu_steps;
+		std::string spu_steps;
+		std::string dma_transfers;
+		std::string frame_flips;
+		std::string guest_time_ns;
+		std::string extra;
+		if (!std::getline(fields, label, '\t') ||
+		    !std::getline(fields, ppu_steps, '\t') ||
+		    !std::getline(fields, spu_steps, '\t') ||
+		    !std::getline(fields, dma_transfers, '\t') ||
+		    !std::getline(fields, frame_flips, '\t') ||
+		    !std::getline(fields, guest_time_ns, '\t') ||
+		    std::getline(fields, extra, '\t'))
+		{
+			error = "malformed threshold row: " + line;
+			return false;
+		}
+		if (label.empty())
+		{
+			error = "threshold row requires label: " + line;
+			return false;
+		}
+		BenchmarkThresholdRow row;
+		row.label = label;
+		if (!benchmark_parse_u64(ppu_steps, row.ppu_steps) ||
+		    !benchmark_parse_u64(spu_steps, row.spu_steps) ||
+		    !benchmark_parse_u64(dma_transfers, row.dma_transfers) ||
+		    !benchmark_parse_u64(frame_flips, row.frame_flips) ||
+		    !benchmark_parse_u64(guest_time_ns, row.guest_time_ns))
+		{
+			error = "threshold row has a non-numeric counter: " + line;
+			return false;
+		}
+		if (find_benchmark_thresholds(rows, row.label) != nullptr)
+		{
+			error = "duplicate threshold label: " + row.label;
+			return false;
+		}
+		rows.push_back(row);
+	}
+	return true;
+}
+
+inline BenchmarkThresholdResult evaluate_benchmark_thresholds(
+    const BenchmarkComparison& comparison, const BenchmarkThresholdRow& thresholds)
+{
+	BenchmarkThresholdResult result;
+	result.baseline = comparison.baseline;
+	result.status = "pass";
+	const std::int64_t deltas[] = {comparison.ppu_steps_delta, comparison.spu_steps_delta,
+	                               comparison.dma_transfers_delta, comparison.frame_flips_delta,
+	                               comparison.guest_time_ns_delta};
+	const std::uint64_t limits[] = {thresholds.ppu_steps, thresholds.spu_steps,
+	                                thresholds.dma_transfers, thresholds.frame_flips,
+	                                thresholds.guest_time_ns};
+	const char* metrics[] = {"ppu_steps", "spu_steps", "dma_transfers", "frame_flips",
+	                         "guest_time_ns"};
+	for (std::size_t i = 0; i < 5; ++i)
+	{
+		if (deltas[i] > 0 && static_cast<std::uint64_t>(deltas[i]) > limits[i])
+		{
+			BenchmarkThresholdViolation violation;
+			violation.metric = metrics[i];
+			violation.delta = deltas[i];
+			violation.limit = limits[i];
+			result.violations.push_back(violation);
+		}
+	}
+	if (!result.violations.empty())
+	{
+		result.status = "regression";
+	}
+	return result;
+}
+
 inline std::string to_benchmark_snapshot_json(const BenchmarkSnapshot& snapshot)
 {
 	const PerformanceStats& s = snapshot.performance;
@@ -304,13 +450,38 @@ inline std::string to_benchmark_comparison_json(const BenchmarkComparison& compa
 	return out.str();
 }
 
+inline std::string to_benchmark_threshold_json(const BenchmarkThresholdResult& result)
+{
+	std::ostringstream out;
+	out << "{\"schema\":1,\"baseline\":\"" << benchmark_json_escape(result.baseline)
+	    << "\",\"status\":\"" << benchmark_json_escape(result.status)
+	    << "\",\"violations\":[";
+	for (std::size_t i = 0; i < result.violations.size(); ++i)
+	{
+		const BenchmarkThresholdViolation& violation = result.violations[i];
+		if (i != 0)
+		{
+			out << ',';
+		}
+		out << "{\"metric\":\"" << benchmark_json_escape(violation.metric)
+		    << "\",\"delta\":" << violation.delta << ",\"limit\":" << violation.limit << '}';
+	}
+	out << "]}";
+	return out.str();
+}
+
 inline std::string to_benchmark_report_json(const BenchmarkSnapshot& snapshot,
-                                            const BenchmarkComparison* comparison)
+                                            const BenchmarkComparison* comparison,
+                                            const BenchmarkThresholdResult* thresholds = nullptr)
 {
 	std::string out = "{\"schema\":1,\"snapshot\":" + to_benchmark_snapshot_json(snapshot);
 	if (comparison != nullptr)
 	{
 		out += ",\"comparison\":" + to_benchmark_comparison_json(*comparison);
+	}
+	if (thresholds != nullptr)
+	{
+		out += ",\"thresholds\":" + to_benchmark_threshold_json(*thresholds);
 	}
 	out += "}";
 	return out;

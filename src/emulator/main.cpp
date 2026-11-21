@@ -259,6 +259,7 @@ struct Options
     std::string benchmark;
     std::string benchmark_baseline;
     std::string benchmark_label;
+    std::string benchmark_thresholds;
     std::string audio_probe;
     std::uint64_t run_frames = 0;
     std::uint64_t max_steps = 0;
@@ -302,6 +303,7 @@ void print_banner() {
     fmt::print("  --benchmark <out.json>    write a profiled benchmark report\n");
     fmt::print("  --benchmark-baseline <f>  compare the benchmark to a TSV baseline row\n");
     fmt::print("  --benchmark-label <name>  override the benchmark baseline label\n");
+    fmt::print("  --benchmark-thresholds <f> fail on deterministic counter deltas above TSV limits\n");
     fmt::print("  --audio-probe <out.json>  open the host audio device and write probe stats\n");
     fmt::print("  --max-steps <n>           cap the PPU step budget for a diagnostic run\n");
     fmt::print("  --dump-ppu <n>            dump PPU registers and n next instructions\n");
@@ -452,6 +454,13 @@ bool parse_options(int argc, char* argv[], Options& options, std::string& error)
             continue;
         }
         matched = take("--benchmark-label", options.benchmark_label);
+        if (matched < 0) {
+            return false;
+        }
+        if (matched > 0) {
+            continue;
+        }
+        matched = take("--benchmark-thresholds", options.benchmark_thresholds);
         if (matched < 0) {
             return false;
         }
@@ -755,6 +764,14 @@ bool parse_options(int argc, char* argv[], Options& options, std::string& error)
     }
     if (!options.benchmark_label.empty() && options.benchmark.empty()) {
         error = "--benchmark-label requires --benchmark";
+        return false;
+    }
+    if (!options.benchmark_thresholds.empty() && options.benchmark.empty()) {
+        error = "--benchmark-thresholds requires --benchmark";
+        return false;
+    }
+    if (!options.benchmark_thresholds.empty() && options.benchmark_baseline.empty()) {
+        error = "--benchmark-thresholds requires --benchmark-baseline";
         return false;
     }
     return true;
@@ -1160,6 +1177,7 @@ int main(int argc, char* argv[]) {
         fmt::print("system loop  : {}\n", loop.stats_json());
 
     bool missing_artifact = false;
+    bool threshold_regression = false;
     if (!options.replay_record.empty()) {
         if (!r.replay_session_valid) {
             fmt::print("replay record: no session was captured\n");
@@ -1273,12 +1291,47 @@ int main(int argc, char* argv[]) {
             comparison = cellforge::compare_benchmark_snapshot(snapshot, *baseline);
             comparison_ptr = &comparison;
         }
-        if (!write_text(options.benchmark,
-                        cellforge::to_benchmark_report_json(snapshot, comparison_ptr))) {
+        cellforge::BenchmarkThresholdResult threshold_result;
+        const cellforge::BenchmarkThresholdResult* threshold_ptr = nullptr;
+        if (!options.benchmark_thresholds.empty()) {
+            if (!r.ok) {
+                fmt::print("benchmark   : thresholds not evaluated; boot failed\n");
+            } else {
+                std::vector<cellforge::BenchmarkThresholdRow> rows;
+                std::string load_error;
+                if (!cellforge::load_benchmark_thresholds(options.benchmark_thresholds, rows,
+                                                          load_error)) {
+                    fmt::print("benchmark   : {}\n", load_error);
+                    return 1;
+                }
+                const cellforge::BenchmarkThresholdRow* thresholds =
+                    cellforge::find_benchmark_thresholds(rows, identity.label);
+                if (thresholds == nullptr) {
+                    fmt::print("benchmark   : thresholds '{}' were not found in {}\n",
+                               identity.label, options.benchmark_thresholds);
+                    return 1;
+                }
+                threshold_result = cellforge::evaluate_benchmark_thresholds(comparison,
+                                                                            *thresholds);
+                threshold_ptr = &threshold_result;
+            }
+        }
+        if (!write_text(options.benchmark, cellforge::to_benchmark_report_json(
+                                               snapshot, comparison_ptr, threshold_ptr))) {
             fmt::print("benchmark   : could not write {}\n", options.benchmark);
             return 1;
         }
         fmt::print("benchmark   : {}\n", options.benchmark);
+        if (threshold_ptr != nullptr) {
+            if (threshold_result.status == "regression") {
+                threshold_regression = true;
+                fmt::print("benchmark   : thresholds regression\n");
+                fmt::print("benchmark   : {} threshold violation(s); see {}\n",
+                           threshold_result.violations.size(), options.benchmark);
+            } else {
+                fmt::print("benchmark   : thresholds pass\n");
+            }
+        }
     }
 
     if (!options.rsx_trace.empty()) {
@@ -1305,5 +1358,11 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    return r.ok ? (missing_artifact ? 2 : 0) : 1;
+    if (!r.ok) {
+        return 1;
+    }
+    if (threshold_regression) {
+        return 3;
+    }
+    return missing_artifact ? 2 : 0;
 }
