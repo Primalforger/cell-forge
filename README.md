@@ -14,7 +14,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1791 tests across four labeled tiers)
+- Testing (GoogleTest, 1796 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1588,6 +1588,16 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   utilization, FPS/Hz, latency or speedup claim, adapter registration, runtime
   mode, emulator semantic change, benchmark TSV schema change, or capture
   artifact was added.
+- CUDA-10 adds a header-only Benchmark H synchronization-heavy model built from
+  a deterministic 12-word SPU program that retires `SYNC` and `DSYNC`
+  instructions on each loop iteration alongside bounded branch work. It records
+  deterministic launch, sync-instruction, branch-instruction, execution, and
+  total work units plus iteration and accumulator shape counters, using
+  interpreter/JIT parity and stable digests. Five focused benchmark tests and
+  the full 1,796-test suite pass; no CUDA toolkit, GPU execution, wall-clock
+  timing, host utilization, FPS/Hz, latency or speedup claim, adapter
+  registration, runtime mode, emulator semantic change, benchmark TSV schema
+  change, or capture artifact was added.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
 
