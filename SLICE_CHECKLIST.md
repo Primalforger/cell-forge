@@ -94,8 +94,7 @@ exposing host sockets. This snapshot follows the repository state on
 
 ## Active slice
 
-CUDA-02 - Establish CPU interpreter and CPU JIT baselines before GPU
-comparisons.
+CUDA-03 - Benchmark A: vector addition; include launch and transfer cost.
 
 ## Last completed slice
 
@@ -115,6 +114,23 @@ boundary.
 default, CUDA/adaptive remain unavailable/configuration-only, the CUDA stub has
 no execution entry point or toolkit dependency, CPU fallback policy is unchanged,
 and no host CPU/GPU utilization or wall-clock accelerator latency claims are made.
+
+### CUDA-02 - Establish CPU interpreter and CPU JIT baselines before GPU comparisons.
+
+- [x] Added header-only CPU baseline records for SPU interpreter and CPU JIT
+  workloads with stable workload identity, retired-step counters, termination
+  flags, and register/local-store digests.
+- [x] Added five focused baseline tests without changing emulator execution,
+  runtime modes, adapter registration, benchmark TSV schemas, or existing test
+  identities.
+- [x] Kept CUDA execution, CUDA toolkit dependencies, GPU reports, host
+  utilization, and wall-clock latency out of scope.
+
+**Acceptance:** met for CPU-only baselines. The interpreter and JIT records are
+reproducible, report only deterministic counters and state digests, and can be
+reused as CPU reference inputs for later CUDA comparisons. Tier counts are now
+506 unit, 1,138 component, 99 integration, and 13 differential, with 1,756
+tests total.
 
 ### VAL-11 - Add explicit build/runtime modes for debug, trace, validation,
 deterministic behavior, benchmark, and GPU validation.
@@ -1154,8 +1170,10 @@ matches the CPU reference within the documented tolerance, and a
   boundary. Generic adapter boundary and unavailable CUDA stub are implemented;
   tier counts are 506 unit, 1,133 component, 99 integration, and 13 differential,
   with 1,751 tests total.
-- [ ] CUDA-02 — Establish CPU interpreter and CPU JIT baselines before GPU
-  comparisons.
+- [x] CUDA-02 — Establish CPU interpreter and CPU JIT baselines before GPU
+  comparisons. Deterministic interpreter/JIT records are implemented; tier
+  counts are 506 unit, 1,138 component, 99 integration, and 13 differential,
+  with 1,756 tests total.
 - [ ] CUDA-03 — Benchmark A: vector addition; include launch and transfer cost.
 - [ ] CUDA-04 — Benchmark B: vector multiply/add.
 - [ ] CUDA-05 — Benchmark C: matrix/vector operations.
@@ -1294,4 +1312,5 @@ The checklist above carries the full roadmap into actionable slices:
 | 2026-11-20 | VAL-10 accelerator fallback | Added header-only `AcceleratorFallbackPolicy`, deterministic RGBA8 validation, exact workload/backend disable state, bounded JSON/text diagnostics, and `execute_with_cpu_fallback()` with CPU fallback for mismatch, unavailable accelerator, and disabled pairs. Missing CPU reference rejects without invoking the accelerator; normal boot and CLI behavior are unchanged. | Debug build; 9 focused fallback tests passed; tier counts are 506 unit, 1,115 component, 99 integration, and 13 differential; full 1,733-test suite passed. |
 | 2026-11-20 | VAL-11 explicit modes | Added header-only runtime mode parsing/effective-mode expansion, explicit `--mode` and alias flags, backend configuration, additive build/runtime reports, and deterministic GPU-validation CPU fallback diagnostics. Added compile-time build type/feature definitions; normal boot, existing flags, and exit-code meanings are unchanged. | Debug build; 9 focused mode tests passed; tier counts are 506 unit, 1,124 component, 99 integration, and 13 differential; full 1,742-test suite passed; CLI smokes wrote stable debug/GPU-validation reports, rejected unknown modes, and required `--benchmark` in benchmark mode. |
 | 2026-11-20 | CUDA-01 adapter isolation | Added a generic execution adapter descriptor/registry with a CPU-only default and an unavailable CUDA adapter stub isolated from emulator logic. Runtime backend availability uses the generic seam; the CUDA option remains feature metadata, no CUDA toolkit is required, and runtime reports, normal boots, CLI behavior, and CPU fallback are unchanged. | Debug build; 9 focused adapter tests passed; tier counts are 506 unit, 1,133 component, 99 integration, and 13 differential; full 1,751-test suite passed. |
+| 2026-11-20 | CUDA-02 CPU baselines | Added header-only SPU interpreter/CPU JIT baseline records with workload identity, retired-step counters, termination flags, and register/local-store digests. No CUDA toolkit, GPU execution, runtime mode, adapter registration, emulator semantic change, benchmark TSV schema change, or capture artifact was added. | Debug build; 5 focused `CpuBaseline` tests passed; tier counts are 506 unit, 1,138 component, 99 integration, and 13 differential; full 1,756-test suite passed. |
 

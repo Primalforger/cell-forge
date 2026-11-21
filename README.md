@@ -14,7 +14,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1751 tests across four labeled tiers)
+- Testing (GoogleTest, 1756 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1511,6 +1511,14 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   fallback behavior are unchanged. Nine focused adapter tests and the full
   1,751-test suite pass; no host CPU/GPU utilization or wall-clock accelerator
   latency claims are made.
+- CUDA-02 adds header-only CPU baseline records for the SPU reference
+  interpreter and CPU JIT. Each record carries workload identity, retired-step
+  counters, termination flags, and register/local-store digests; the paired
+  report is deterministic and contains no GPU execution, CUDA toolkit
+  dependency, host CPU/GPU utilization, or wall-clock accelerator latency.
+  Five focused baseline tests and the full 1,756-test suite pass; normal boots,
+  runtime modes, adapter registration, benchmark TSV schemas, and all existing
+  test identities are unchanged.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
 
