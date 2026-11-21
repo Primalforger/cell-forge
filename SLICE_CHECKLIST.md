@@ -94,7 +94,7 @@ exposing host sockets. This snapshot follows the repository state on
 
 ## Active slice
 
-CUDA-23 - Add specialized adapters only when profiling demonstrates a measurable end-to-end benefit.
+CUDA-24 - Tune portable CUDA execution for the RTX 4080 after baseline correctness and portability are established.
 
 ## Last completed slice
 
@@ -282,6 +282,27 @@ exercise explicit SPU synchronization retirements, and can be reused as the
 synchronization shape for a later CUDA comparison. Tier counts are now 506
 unit, 1,178 component, 99 integration, and 13 differential, with 1,796 tests
 total.
+
+### CUDA-23 - Add specialized adapters only when profiling demonstrates a measurable end-to-end benefit.
+
+- [x] Added a header-only bounded eligibility model for specialized adapter
+  candidates.
+- [x] Added evidence identity for workload, adapter, profile, comparison, result,
+  hardware, sample count, and bounded end-to-end cost units.
+- [x] Added a strict gate requiring sufficient samples, verified result match,
+  explicit specialization permission, and benefit at or above a required
+  threshold.
+- [x] Added explicit invalid, insufficient, unverified, disabled, equal-cost,
+  higher-cost, and below-threshold rejections with stable timing-free JSON.
+- [x] Kept the model isolated from adapter registration, runtime coupling,
+  scheduler execution, toolkit dependencies, GPU execution paths, wall-clock
+  timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic
+  changes, benchmark TSV schema changes, or capture artifacts.
+
+**Acceptance:** met for CUDA-23 as a CPU-only specialized adapter eligibility
+model. Eligibility requires bounded, verified, end-to-end cost-unit evidence and
+never registers or executes an adapter. Tier counts are now 506 unit, 1,243
+component, 99 integration, and 13 differential, with 1,861 tests total.
 
 ### CUDA-22 - Add optional game profiles for known workloads, safe backends, batching, timing adjustments, and compatibility flags.
 
@@ -1666,8 +1687,14 @@ matches the CPU reference within the documented tolerance, and a
   fallback, explicit invalid/conflict/capacity rejection, overflow checks, and
   stable timing-free JSON; tier counts are 506 unit, 1,238 component, 99
   integration, and 13 differential, with 1,856 tests total.
-- [ ] CUDA-23 — Add specialized adapters only when profiling demonstrates a
-  measurable end-to-end benefit.
+- [x] CUDA-23 — Add specialized adapters only when profiling demonstrates a
+  measurable end-to-end benefit. Implemented as a header-only bounded eligibility
+  gate over verified end-to-end cost-unit evidence with workload/adapter/profile
+  identity, minimum sample count, comparison/result verification, explicit
+  specialization permission, strict required benefit, bounded units, explicit
+  rejections, overflow checks, and stable timing-free JSON; tier counts are 506
+  unit, 1,243 component, 99 integration, and 13 differential, with 1,861 tests
+  total.
 - [ ] CUDA-24 — Tune portable CUDA execution for the RTX 4080 after baseline
   correctness and portability are established.
 - [ ] CUDA-25 — Keep all experimental/unknown workloads on CPU and preserve a
@@ -1794,4 +1821,5 @@ The checklist above carries the full roadmap into actionable slices:
 | 2026-11-21 | CUDA-20 residency tracking | Added a header-only bounded residency model over accepted correctness-gated queues with deterministic least-recently-used eviction, retained buffer counts, avoided byte accounting, duplicate request suppression, per-workload steps, resident entry use counts, explicit rejections, overflow checks, and stable timing-free JSON. Kept the model isolated from runtime coupling, adapter registration, scheduler execution, toolkit dependencies, GPU execution paths, handles, host threads or callbacks, wall-clock timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic changes, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `WorkloadResidencyTracker` tests passed; tier counts are 506 unit, 1,228 component, 99 integration, and 13 differential; full 1,846-test suite passed. |
 | 2026-11-21 | CUDA-21 workload result cache | Added a header-only bounded result cache keyed by workload hash, profile/comparison/I/O digests, and hashed hardware configuration. Added bounded abstract cost-unit records, advisory best-backend selection, deterministic updates, least-recently-used eviction, hit/miss/insert/update/eviction/write counters, explicit invalid input/capacity rejection, bounded names and sample counts, overflow guards, and stable timing-free JSON. Kept the model isolated from runtime coupling, adapter registration, scheduler execution, toolkit dependencies, GPU execution paths, wall-clock timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic changes, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `WorkloadResultCache` tests passed; tier counts are 506 unit, 1,233 component, 99 integration, and 13 differential; full 1,851-test suite passed. |
 | 2026-11-21 | CUDA-22 optional game profiles | Added a header-only bounded optional game profile registry keyed by title and version with profile workloads keyed by workload name and program digest. Added advisory safe backend selection, preferred CUDA backends, batching permission with deterministic downgrade, bounded abstract cost-unit adjustments, compatibility flags, offload-disabled/unknown/unsafe CPU fallback, explicit invalid input/capacity/conflict rejection, overflow guards, and stable timing-free JSON. Kept the model isolated from runtime coupling, adapter registration, scheduler execution, toolkit dependencies, GPU execution paths, wall-clock timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic changes, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `GameProfile` tests passed; tier counts are 506 unit, 1,238 component, 99 integration, and 13 differential; full 1,856-test suite passed. |
+| 2026-11-21 | CUDA-23 specialized adapter eligibility | Added a header-only bounded eligibility gate for specialized adapter candidates using verified end-to-end cost-unit evidence. Added workload/adapter/profile/comparison/result/hardware identity, bounded units and sample counts, minimum sample requirement, result verification, explicit specialization permission, strict required benefit, explicit invalid/insufficient/unverified/disabled/equal-cost/higher-cost/below-threshold rejections, and stable timing-free JSON. Kept the model isolated from adapter registration, runtime coupling, scheduler execution, toolkit dependencies, GPU execution paths, wall-clock timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic changes, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `SpecializedAdapterEligibility` tests passed; tier counts are 506 unit, 1,243 component, 99 integration, and 13 differential; full 1,861-test suite passed. |
 
