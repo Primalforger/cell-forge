@@ -9,8 +9,25 @@ target_link_libraries(cellforge_core PUBLIC spdlog::spdlog fmt::fmt cellforge_de
 target_link_libraries(cellforge_core PRIVATE cellforge_loader cellforge_memory cellforge_spu cellforge_kernel cellforge_audio)
 target_compile_features(cellforge_core PUBLIC cxx_std_20)
 
+set(CELLFORGE_BUILD_CUDA_VALUE 0)
+if(CELLFORGE_ENABLE_CUDA)
+    set(CELLFORGE_BUILD_CUDA_VALUE 1)
+endif()
+set(CELLFORGE_BUILD_LLVM_VALUE 0)
+if(CELLFORGE_ENABLE_LLVM)
+    set(CELLFORGE_BUILD_LLVM_VALUE 1)
+endif()
+set(CELLFORGE_BUILD_VULKAN_VALUE 0)
+if(CELLFORGE_VULKAN_AVAILABLE)
+    set(CELLFORGE_BUILD_VULKAN_VALUE 1)
+endif()
+
 target_compile_definitions(cellforge_core PUBLIC
-    CELLFORGE_VERSION="${PROJECT_VERSION}")
+    CELLFORGE_VERSION="${PROJECT_VERSION}"
+    CELLFORGE_BUILD_TYPE="$<CONFIG>"
+    CELLFORGE_BUILD_CUDA=${CELLFORGE_BUILD_CUDA_VALUE}
+    CELLFORGE_BUILD_LLVM=${CELLFORGE_BUILD_LLVM_VALUE}
+    CELLFORGE_BUILD_VULKAN=${CELLFORGE_BUILD_VULKAN_VALUE})
 
 find_package(SDL3 CONFIG REQUIRED)
 

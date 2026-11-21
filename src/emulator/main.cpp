@@ -1,6 +1,7 @@
 #include "benchmark_profile.h"
 #include "devices.h"
 #include "emulator.h"
+#include "runtime_mode.h"
 
 #include "../audio/guest_audio.h"
 #include "sdl_audio.h"
@@ -260,6 +261,10 @@ struct Options
     std::string benchmark_baseline;
     std::string benchmark_label;
     std::string benchmark_thresholds;
+    std::string mode_text = "normal";
+    std::string backend_text = "cpu";
+    std::string runtime_report;
+    cellforge::RuntimeModeConfig runtime_mode;
     std::string audio_probe;
     std::uint64_t run_frames = 0;
     std::uint64_t max_steps = 0;
@@ -295,6 +300,13 @@ void print_banner() {
     fmt::print("CellForge {} - PS3 emulator (research build)\n", cellforge::version());
     fmt::print("Usage: cellforge [options] <image.iso|EBOOT.BIN|file.elf>\n");
     fmt::print("  --version                 print the version and exit\n");
+    fmt::print("  --mode <name>             normal|debug|trace|validation|deterministic|benchmark|gpu-validation\n");
+    fmt::print("  --debug                   alias for --mode debug\n");
+    fmt::print("  --trace                   alias for --mode trace\n");
+    fmt::print("  --validate                alias for --mode validation\n");
+    fmt::print("  --validate-gpu            alias for --mode gpu-validation\n");
+    fmt::print("  --backend <name>          execute configuration: cpu|cuda|adaptive (default cpu)\n");
+    fmt::print("  --runtime-report <out.json> write the effective mode/build report\n");
     fmt::print("  --capture-rsx <out.json>  write the first RSX draw capture\n");
     fmt::print("  --dump-frame <out.ppm>    write the first CPU reference frame\n");
     fmt::print("  --rsx-stats <out.json>    write RSX draw and frame statistics\n");
@@ -363,6 +375,26 @@ bool parse_options(int argc, char* argv[], Options& options, std::string& error)
             options.audio = true;
             continue;
         }
+        if (arg == "--debug") {
+            options.mode_text = "debug";
+            continue;
+        }
+        if (arg == "--trace") {
+            options.mode_text = "trace";
+            continue;
+        }
+        if (arg == "--validate" || arg == "--validation") {
+            options.mode_text = "validation";
+            continue;
+        }
+        if (arg == "--deterministic") {
+            options.mode_text = "deterministic";
+            continue;
+        }
+        if (arg == "--validate-gpu" || arg == "--gpu-validate") {
+            options.mode_text = "gpu-validation";
+            continue;
+        }
         if (arg == "--debug-threads") {
             options.dump_threads = true;
             continue;
@@ -389,6 +421,23 @@ bool parse_options(int argc, char* argv[], Options& options, std::string& error)
         }
         if (arg == "--trace-rsx") {
             options.trace_rsx = true;
+            continue;
+        }
+
+        if (arg == "--mode") {
+            if (i + 1 >= argc) {
+                error = "--mode requires a value";
+                return false;
+            }
+            options.mode_text = argv[++i];
+            continue;
+        }
+        if (arg == "--backend") {
+            if (i + 1 >= argc) {
+                error = "--backend requires a value";
+                return false;
+            }
+            options.backend_text = argv[++i];
             continue;
         }
 
@@ -468,6 +517,13 @@ bool parse_options(int argc, char* argv[], Options& options, std::string& error)
             continue;
         }
         matched = take("--audio-probe", options.audio_probe);
+        if (matched < 0) {
+            return false;
+        }
+        if (matched > 0) {
+            continue;
+        }
+        matched = take("--runtime-report", options.runtime_report);
         if (matched < 0) {
             return false;
         }
@@ -774,6 +830,18 @@ bool parse_options(int argc, char* argv[], Options& options, std::string& error)
         error = "--benchmark-thresholds requires --benchmark-baseline";
         return false;
     }
+    cellforge::RuntimeMode selected_mode;
+    if (!cellforge::parse_runtime_mode(options.mode_text, selected_mode, error)) {
+        return false;
+    }
+    std::string backend;
+    if (!cellforge::parse_runtime_backend(options.backend_text, backend, error)) {
+        return false;
+    }
+    options.runtime_mode = cellforge::make_runtime_mode_config(selected_mode, backend);
+    if (!cellforge::validate_runtime_mode(options.runtime_mode, !options.benchmark.empty(), error)) {
+        return false;
+    }
     return true;
 }
 
@@ -1006,9 +1074,10 @@ int main(int argc, char* argv[]) {
                            options.watch_bytes != 0 || options.dump_threads ||
                            options.trace_ppu || options.trace_spu || options.trace_dma ||
                            options.trace_mailbox || options.trace_syscalls ||
-                           options.trace_rsx || !options.trace_filters.empty() ||
-                           !options.trace_out.empty() || !options.replay_record.empty() ||
-                           replay_playing;
+                            options.trace_rsx || !options.trace_filters.empty() ||
+                            !options.trace_out.empty() || !options.replay_record.empty() ||
+                            replay_playing ||
+                            options.runtime_mode.selected != cellforge::RuntimeMode::normal;
     const std::uint64_t max_steps =
         options.max_steps != 0
             ? options.max_steps
@@ -1136,6 +1205,18 @@ int main(int argc, char* argv[]) {
         devices.set_host_tick(poll_input);
     }
 
+    if (options.runtime_mode.debug) {
+        options.dump_threads = true;
+    }
+    if (options.runtime_mode.trace) {
+        options.trace_ppu = true;
+        options.trace_spu = true;
+        options.trace_dma = true;
+        options.trace_mailbox = true;
+        options.trace_syscalls = true;
+        options.trace_rsx = true;
+    }
+
     cellforge::DebugOptions debug;
     debug.ppu_breakpoints = options.ppu_breakpoints;
     debug.spu_breakpoints = options.spu_breakpoints;
@@ -1173,6 +1254,10 @@ int main(int argc, char* argv[]) {
         r.performance.loop_paced_ns = loop.stats().paced_ns;
     }
     print_result(r);
+    if (options.runtime_mode.selected != cellforge::RuntimeMode::normal ||
+        !options.runtime_report.empty()) {
+        fmt::print("mode         : {}\n", cellforge::to_runtime_mode_text(options.runtime_mode));
+    }
     if (options.run_frames != 0)
         fmt::print("system loop  : {}\n", loop.stats_json());
 
@@ -1356,6 +1441,15 @@ int main(int argc, char* argv[]) {
         } else {
             fmt::print("debug trace : {}\n", options.trace_out);
         }
+    }
+
+    if (!options.runtime_report.empty()) {
+        if (!write_text(options.runtime_report,
+                        cellforge::to_runtime_mode_report_json(options.runtime_mode))) {
+            fmt::print("runtime report: could not write {}\n", options.runtime_report);
+            return 1;
+        }
+        fmt::print("runtime report: {}\n", options.runtime_report);
     }
 
     if (!r.ok) {

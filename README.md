@@ -14,7 +14,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1733 tests across four labeled tiers)
+- Testing (GoogleTest, 1742 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1498,6 +1498,12 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   disabled pairs. Nine focused fallback tests and the full 1,733-test suite
   pass; normal boots and existing CLI behavior are unchanged, and no host
   CPU/GPU utilization or wall-clock accelerator latency claims are made.
+- VAL-11 adds explicit runtime modes (`normal`, `debug`, `trace`, `validation`,
+  `deterministic`, `benchmark`, `gpu-validation`), backend configuration, and
+  an additive build/runtime report. Nine focused mode tests and the full
+  1,742-test suite pass. CUDA/adaptive backends remain configuration-only, GPU
+  validation reports deterministic CPU fallback, and no host CPU/GPU
+  utilization or wall-clock accelerator latency claims are made.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
 
@@ -1535,3 +1541,11 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   counter deltas above the TSV limits; improvements pass and regressions exit 3.
   Thresholds use deterministic counters only, with no host CPU/GPU or wall-clock
   timing claims.
+- Runtime modes: `cellforge.exe --mode debug --runtime-report <report.json>
+  <image>` selects an explicit mode, and `--mode
+  normal|debug|trace|validation|deterministic|benchmark|gpu-validation` is also
+  available through `--debug`, `--trace`, `--validate`, and `--validate-gpu`
+  aliases. `--backend cpu|cuda|adaptive` records the requested execution
+  configuration; only `cpu` is currently available. `--mode benchmark` requires
+  `--benchmark <report.json>`. The runtime report contains fixed-order mode,
+  build-type/feature, backend availability, and fallback diagnostic fields.

@@ -11,6 +11,7 @@ add_executable(cellforge_tests
     emulator/performance_stats_tests.cpp
     emulator/benchmark_profile_tests.cpp
     emulator/accelerator_fallback_tests.cpp
+    emulator/runtime_mode_tests.cpp
     emulator/ppu_dump_tests.cpp
     emulator/spu_dump_tests.cpp
     emulator/memory_dump_tests.cpp
