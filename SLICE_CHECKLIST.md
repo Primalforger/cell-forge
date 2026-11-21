@@ -94,7 +94,7 @@ exposing host sockets. This snapshot follows the repository state on
 
 ## Active slice
 
-CUDA-12 - Workload input/output and execution adapter interfaces.
+CUDA-13 - Build SPU IR translation for the supported CUDA-safe subset.
 
 ## Last completed slice
 
@@ -282,6 +282,24 @@ exercise explicit SPU synchronization retirements, and can be reused as the
 synchronization shape for a later CUDA comparison. Tier counts are now 506
 unit, 1,178 component, 99 integration, and 13 differential, with 1,796 tests
 total.
+
+### CUDA-12 - Workload input/output and execution adapter interfaces.
+
+- [x] Added a header-only workload descriptor and I/O interface that records
+  bounded buffers by role, byte offset, byte count, element count, and digest.
+- [x] Added a bounded execution request/plan interface with deterministic work
+  units, launch shape, validation, comparison, and timing-free JSON without
+  registering an adapter or changing emulator semantics.
+- [x] Verified that the interface remains independent of the existing execution
+  adapter and CUDA stub and adds no toolkit, GPU, timing, utilization,
+  FPS/Hz, latency/speedup, runtime mode, benchmark TSV schema, or capture
+  artifact claims.
+
+**Acceptance:** met for CUDA-12. The interface describes workload inputs,
+outputs, and a bounded execution plan with deterministic counters and stable
+JSON while leaving adapter registration and emulator execution unchanged. Tier
+counts are now 506 unit, 1,188 component, 99 integration, and 13 differential,
+with 1,806 tests total.
 
 ### CUDA-11 - Narrow hand-written CUDA kernel for a proven data-parallel SPU workload.
 
@@ -1383,8 +1401,11 @@ matches the CPU reference within the documented tolerance, and a
   deterministic grid, transfer, and execution work units; tier counts are 506
   unit, 1,183 component, 99 integration, and 13 differential, with 1,801 tests
   total.
-- [ ] CUDA-12 — Define workload input/output and execution adapter interfaces
-  without changing emulator semantics.
+- [x] CUDA-12 — Define workload input/output and execution adapter interfaces
+  without changing emulator semantics. Implemented as a header-only bounded
+  request/plan model with deterministic buffers, work units, launch shape, and
+  stable timing-free JSON; tier counts are 506 unit, 1,188 component, 99
+  integration, and 13 differential, with 1,806 tests total.
 - [ ] CUDA-13 — Build SPU IR translation for the supported CUDA-safe subset.
 - [ ] CUDA-14 — Compare interpreter, CPU JIT, single CUDA, and batched CUDA
   results across registers, local store, memory, DMA, channels, and status.
@@ -1521,4 +1542,5 @@ The checklist above carries the full roadmap into actionable slices:
 | 2026-11-21 | CUDA-09 branch-heavy benchmark | Added a header-only canonical Benchmark G model built from a deterministic ten-word SPU program with a taken backward loop branch, a not-taken final loop branch, and a taken forward branch that skips dead work. The record includes bounded launch, branch-instruction, execution, and total work units plus iteration and accumulator shape counters, with interpreter/JIT parity verified and no changes to emulator execution, runtime modes, adapter registration, benchmark TSV schemas, or existing test identities. | Debug build; 5 focused `BranchHeavyBenchmark` tests passed; tier counts are 506 unit, 1,173 component, 99 integration, and 13 differential; full 1,791-test suite passed. |
 | 2026-11-21 | CUDA-10 synchronization-heavy benchmark | Added a header-only canonical Benchmark H model built from a deterministic twelve-word SPU program that retires `SYNC` and `DSYNC` instructions on each loop iteration. The record includes bounded launch, sync-instruction, branch-instruction, execution, and total work units plus iteration and accumulator shape counters, with interpreter/JIT parity verified and no changes to emulator execution, runtime modes, adapter registration, benchmark TSV schemas, or existing test identities. | Debug build; 5 focused `SynchronizationBenchmark` tests passed; tier counts are 506 unit, 1,178 component, 99 integration, and 13 differential; full 1,796-test suite passed. |
 | 2026-11-21 | CUDA-11 CPU-only kernel shape | Added a header-only hand-written kernel-shape model for the proven vector add workload with fixed two-block, four-thread-per-block launch shape, deterministic element and transfer counters, and bounded block, thread, execution, and total work units. Verified interpreter/JIT parity and stable timing-free JSON without introducing a CUDA toolkit dependency, GPU execution path, runtime coupling, emulator semantic change, benchmark TSV schema change, or new capture artifact. | Debug build; 5 focused `KernelShapeBenchmark` tests passed; tier counts are 506 unit, 1,183 component, 99 integration, and 13 differential; full 1,801-test suite passed. |
+| 2026-11-21 | CUDA-12 workload execution interfaces | Added header-only workload buffer, I/O, execution request, execution plan, and bounded adapter interfaces with deterministic validation, comparison, work units, launch shape, and stable timing-free JSON. Verified independence from the existing execution adapter and CUDA stub without introducing toolkit dependencies, GPU execution paths, runtime coupling, emulator semantic changes, benchmark TSV schema changes, adapter registration, or new capture artifacts. | Debug build; 5 focused `WorkloadExecutionInterface` tests passed; tier counts are 506 unit, 1,188 component, 99 integration, and 13 differential; full 1,806-test suite passed. |
 

@@ -14,7 +14,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1801 tests across four labeled tiers)
+- Testing (GoogleTest, 1806 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1606,6 +1606,14 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   GPU execution, wall-clock timing, host utilization, FPS/Hz, latency or
   speedup claim, adapter registration, runtime mode, emulator semantic change,
   benchmark TSV schema change, or capture artifact was added.
+- CUDA-12 adds header-only workload input/output and execution adapter
+  interfaces. The bounded request/plan model records buffer roles, byte ranges,
+  work units, launch shapes, and timing-free JSON descriptors without
+  registering an adapter, selecting a runtime mode, or changing emulator
+  semantics. Five focused interface tests and the full 1,806-test suite pass;
+  no CUDA toolkit, GPU execution, wall-clock timing, host utilization, FPS/Hz,
+  latency or speedup claim, adapter registration, runtime mode, emulator
+  semantic change, benchmark TSV schema change, or capture artifact was added.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
 
