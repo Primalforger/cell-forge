@@ -14,7 +14,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1781 tests across four labeled tiers)
+- Testing (GoogleTest, 1786 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1569,6 +1569,15 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   utilization, FPS/Hz, latency or speedup claim, adapter registration, runtime
   mode, emulator semantic change, benchmark TSV schema change, or capture
   artifact was added.
+- CUDA-08 adds a header-only Benchmark F DMA plus compute model that pairs a
+  canonical vector-add compute baseline with abstract GET/PUT command counts
+  and input/output transfer bytes. It records deterministic abstract launch,
+  transfer, DMA-command, execution, and total work-unit counters without
+  executing MFC channel instructions or changing emulator behavior. Five
+  focused benchmark tests and the full 1,786-test suite pass; no CUDA toolkit,
+  GPU execution, wall-clock timing, host utilization, FPS/Hz, latency or
+  speedup claim, adapter registration, runtime mode, emulator semantic change,
+  benchmark TSV schema change, or capture artifact was added.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
 

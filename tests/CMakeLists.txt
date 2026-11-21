@@ -19,6 +19,7 @@ add_executable(cellforge_tests
     emulator/matrix_vector_benchmark_tests.cpp
     emulator/spu_loop_benchmark_tests.cpp
     emulator/multi_program_benchmark_tests.cpp
+    emulator/dma_compute_benchmark_tests.cpp
     emulator/ppu_dump_tests.cpp
     emulator/spu_dump_tests.cpp
     emulator/memory_dump_tests.cpp
