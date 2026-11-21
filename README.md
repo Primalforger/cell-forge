@@ -14,7 +14,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1861 tests across four labeled tiers)
+- Testing (GoogleTest, 1866 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1719,6 +1719,16 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   timing-free JSON. Five focused eligibility tests and the full 1,861-test suite
   pass; no adapter registration, toolkit dependency, GPU execution path, runtime
   coupling, scheduler execution, wall-clock timing, host utilization, FPS/Hz,
+  latency or speedup claim, emulator semantic change, benchmark TSV schema change,
+  or capture artifact was added.
+- CUDA-24 adds a header-only CPU-only portable execution tuning model for
+  conservative CUDA portability planning. It gates tuning on verified specialized
+  adapter eligibility and bounded cost-unit evidence, rejects invalid, mismatched,
+  and ineligible inputs, derives bounded stream, batch, and resident-limit plans
+  from abstract offload, batch, and transfer units, and emits stable timing-free
+  JSON. Five focused portable execution tuning tests and the full 1,866-test suite
+  pass; no toolkit dependency, GPU execution path, runtime coupling, adapter
+  registration, scheduler execution, wall-clock timing, host utilization, FPS/Hz,
   latency or speedup claim, emulator semantic change, benchmark TSV schema change,
   or capture artifact was added.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>

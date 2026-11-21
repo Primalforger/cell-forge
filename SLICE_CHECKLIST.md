@@ -94,7 +94,7 @@ exposing host sockets. This snapshot follows the repository state on
 
 ## Active slice
 
-CUDA-24 - Tune portable CUDA execution for the RTX 4080 after baseline correctness and portability are established.
+CUDA-25 - Keep all experimental/unknown workloads on CPU and preserve a safe fallback after any mismatch.
 
 ## Last completed slice
 
@@ -282,6 +282,27 @@ exercise explicit SPU synchronization retirements, and can be reused as the
 synchronization shape for a later CUDA comparison. Tier counts are now 506
 unit, 1,178 component, 99 integration, and 13 differential, with 1,796 tests
 total.
+
+### CUDA-24 - Tune portable CUDA execution for the RTX 4080 after baseline correctness and portability are established.
+
+- [x] Added a header-only bounded portable execution tuning model.
+- [x] Added evidence for workload, adapter, profile, comparison, result, hardware,
+  sample count, offload units, batch units, total units, and transfer units.
+- [x] Added strict gating on verified specialized adapter eligibility and evidence
+  identity match with explicit invalid, mismatched, and ineligible rejections.
+- [x] Added deterministic bounded stream, batch, and resident-limit plans from
+  abstract cost units with CPU fallback when offload is not beneficial.
+- [x] Added stable timing-free JSON with selected, comparison, and benefit units
+  plus the chosen plan settings.
+- [x] Kept the model isolated from runtime coupling, adapter registration,
+  scheduler execution, toolkit dependencies, GPU execution paths, wall-clock
+  timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic
+  changes, benchmark TSV schema changes, or capture artifacts.
+
+**Acceptance:** met for CUDA-24 as a CPU-only portable execution tuning model.
+Plans remain deterministic abstract cost-unit recommendations and never register,
+schedule, or execute an adapter. Tier counts are now 506 unit, 1,248 component, 99
+integration, and 13 differential, with 1,866 tests total.
 
 ### CUDA-23 - Add specialized adapters only when profiling demonstrates a measurable end-to-end benefit.
 
@@ -1695,8 +1716,14 @@ matches the CPU reference within the documented tolerance, and a
   rejections, overflow checks, and stable timing-free JSON; tier counts are 506
   unit, 1,243 component, 99 integration, and 13 differential, with 1,861 tests
   total.
-- [ ] CUDA-24 — Tune portable CUDA execution for the RTX 4080 after baseline
-  correctness and portability are established.
+- [x] CUDA-24 — Tune portable CUDA execution for the RTX 4080 after baseline
+  correctness and portability are established. Implemented as a header-only
+  bounded portable tuning model over verified specialized adapter eligibility and
+  bounded cost-unit evidence with identity matching, explicit
+  invalid/mismatched/ineligible rejections, deterministic stream/batch/residency
+  plans, CPU fallback when offload is not beneficial, overflow checks, and stable
+  timing-free JSON; tier counts are 506 unit, 1,248 component, 99 integration, and
+  13 differential, with 1,866 tests total.
 - [ ] CUDA-25 — Keep all experimental/unknown workloads on CPU and preserve a
   safe fallback after any mismatch.
 - [ ] CUDA-26 — Add profiled kernel specialization only when it improves the
@@ -1822,4 +1849,5 @@ The checklist above carries the full roadmap into actionable slices:
 | 2026-11-21 | CUDA-21 workload result cache | Added a header-only bounded result cache keyed by workload hash, profile/comparison/I/O digests, and hashed hardware configuration. Added bounded abstract cost-unit records, advisory best-backend selection, deterministic updates, least-recently-used eviction, hit/miss/insert/update/eviction/write counters, explicit invalid input/capacity rejection, bounded names and sample counts, overflow guards, and stable timing-free JSON. Kept the model isolated from runtime coupling, adapter registration, scheduler execution, toolkit dependencies, GPU execution paths, wall-clock timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic changes, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `WorkloadResultCache` tests passed; tier counts are 506 unit, 1,233 component, 99 integration, and 13 differential; full 1,851-test suite passed. |
 | 2026-11-21 | CUDA-22 optional game profiles | Added a header-only bounded optional game profile registry keyed by title and version with profile workloads keyed by workload name and program digest. Added advisory safe backend selection, preferred CUDA backends, batching permission with deterministic downgrade, bounded abstract cost-unit adjustments, compatibility flags, offload-disabled/unknown/unsafe CPU fallback, explicit invalid input/capacity/conflict rejection, overflow guards, and stable timing-free JSON. Kept the model isolated from runtime coupling, adapter registration, scheduler execution, toolkit dependencies, GPU execution paths, wall-clock timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic changes, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `GameProfile` tests passed; tier counts are 506 unit, 1,238 component, 99 integration, and 13 differential; full 1,856-test suite passed. |
 | 2026-11-21 | CUDA-23 specialized adapter eligibility | Added a header-only bounded eligibility gate for specialized adapter candidates using verified end-to-end cost-unit evidence. Added workload/adapter/profile/comparison/result/hardware identity, bounded units and sample counts, minimum sample requirement, result verification, explicit specialization permission, strict required benefit, explicit invalid/insufficient/unverified/disabled/equal-cost/higher-cost/below-threshold rejections, and stable timing-free JSON. Kept the model isolated from adapter registration, runtime coupling, scheduler execution, toolkit dependencies, GPU execution paths, wall-clock timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic changes, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `SpecializedAdapterEligibility` tests passed; tier counts are 506 unit, 1,243 component, 99 integration, and 13 differential; full 1,861-test suite passed. |
+| 2026-11-21 | CUDA-24 portable execution tuning | Added a header-only bounded CPU-only portable execution tuning model gated on verified specialized adapter eligibility and bounded cost-unit evidence. Added workload/adapter/profile/comparison/result/hardware identity matching, explicit invalid/mismatched/ineligible rejections, deterministic bounded stream/batch/resident-limit plans, CPU fallback when offload is not beneficial, overflow guards, and stable timing-free JSON. Kept the model isolated from runtime coupling, adapter registration, scheduler execution, toolkit dependencies, GPU execution paths, wall-clock timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic changes, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `PortableExecutionTuning` tests passed; tier counts are 506 unit, 1,248 component, 99 integration, and 13 differential; full 1,866-test suite passed. |
 
