@@ -94,10 +94,28 @@ exposing host sockets. This snapshot follows the repository state on
 
 ## Active slice
 
-VAL-10 - Add failure-safe accelerator behavior: validate output, disable a
-mismatching workload/backend, capture diagnostics, and fall back to CPU.
+VAL-11 - Add explicit build/runtime modes for debug, trace, validation,
+deterministic behavior, benchmark, and GPU validation.
 
 ## Last completed slice
+
+### VAL-10 - Add failure-safe accelerator behavior: validate output, disable a
+mismatching workload/backend, capture diagnostics, and fall back to CPU.
+
+- [x] Added header-only deterministic RGBA8 validation with dimension, layout,
+  per-channel, and per-pixel budgets, plus stable mismatch reasons and first
+  differing byte reporting.
+- [x] Added `AcceleratorFallbackPolicy` with exact workload/backend disable
+  state, bounded diagnostic capture, and `execute_with_cpu_fallback()` with
+  CPU output used for mismatch, unavailable accelerator, and disabled pairs.
+- [x] Added deterministic JSON/text diagnostics and nine focused fallback tests
+  without changing normal boot or CLI behavior. Tier counts are now 506 unit,
+  1,115 component, 99 integration, and 13 differential.
+
+**Acceptance:** met for failure-safe accelerator behavior. Mismatching output
+disables only the exact workload/backend pair, diagnostics contain no host or
+wall-clock claims, CPU fallback preserves validated output, and missing CPU
+reference rejects without calling the accelerator.
 
 ### VAL-09 - Add performance regression thresholds on reproducible workloads.
 
@@ -1083,8 +1101,11 @@ matches the CPU reference within the documented tolerance, and a
   behavior, ordered violation JSON, and opt-in exit-3 regressions are
   implemented; tier counts are 506 unit, 1,106 component, 99 integration, and
   13 differential, with 1,724 tests total.
-- [ ] VAL-10 — Add failure-safe accelerator behavior: validate output, disable
+- [x] VAL-10 — Add failure-safe accelerator behavior: validate output, disable
   a mismatching workload/backend, capture diagnostics, and fall back to CPU.
+  Deterministic RGBA8 validation, exact-pair disable state, bounded diagnostics,
+  and CPU fallback are implemented; tier counts are 506 unit, 1,115 component,
+  99 integration, and 13 differential, with 1,733 tests total.
 - [ ] VAL-11 — Add explicit build/runtime modes for debug, trace, validation,
   deterministic behavior, benchmark, and GPU validation.
 
@@ -1229,4 +1250,5 @@ The checklist above carries the full roadmap into actionable slices:
 | 2026-11-20 | VAL-07 performance metrics | Added deterministic `PerformanceStats` counters and grouped JSON covering PPU/SPU throughput, workload latency, SPU DMA throughput, proxy memory bandwidth, synchronization, frame timing/stutter, loop pacing, and work-share/present-share utilization. Wired kernel, SPU MFC, GCM, and `SystemLoop` counters into `BootResult` with opt-in `--perf-stats <out.json>` CLI output. | Debug build; 9 focused VAL-07/GCM tests passed; tier counts are 506 unit, 1,091 component, 97 integration, and 13 differential; full 1,707-test suite passed. |
 | 2026-11-20 | VAL-08 benchmark profiles | Added header-only `BenchmarkProfile` snapshots with workload identity, subsystem/total groups, nested VAL-07 performance JSON, escaped report strings, local TSV baselines, lookup, and delta-only comparisons. Added opt-in `--benchmark <out.json>`, `--benchmark-baseline <file.tsv>`, and `--benchmark-label <name>` CLI paths without adding regression thresholds. | Debug build; 11 focused VAL-07/VAL-08 tests passed; tier counts are 506 unit, 1,098 component, 98 integration, and 13 differential; full 1,715-test suite passed; CLI smoke against `homebrew_ppu_16` reported `status":"match"`. |
 | 2026-11-20 | VAL-09 regression thresholds | Added local TSV threshold rows, strict parsing with duplicate-label rejection, absolute inclusive delta evaluation over the five VAL-08 baseline counters, ordered violation JSON, and opt-in `--benchmark-thresholds <file.tsv>` CLI validation with exit 3 for valid regressions. Improvements pass, boot failures skip evaluation, and no-threshold behavior is unchanged. | Debug build; 20 focused VAL-07/VAL-08/VAL-09 tests passed; tier counts are 506 unit, 1,106 component, 99 integration, and 13 differential; full 1,724-test suite passed; CLI smoke exited 0 with `thresholds pass` for `homebrew_ppu_16` and exited 3 with two ordered violations for a mismatched workload. |
+| 2026-11-20 | VAL-10 accelerator fallback | Added header-only `AcceleratorFallbackPolicy`, deterministic RGBA8 validation, exact workload/backend disable state, bounded JSON/text diagnostics, and `execute_with_cpu_fallback()` with CPU fallback for mismatch, unavailable accelerator, and disabled pairs. Missing CPU reference rejects without invoking the accelerator; normal boot and CLI behavior are unchanged. | Debug build; 9 focused fallback tests passed; tier counts are 506 unit, 1,115 component, 99 integration, and 13 differential; full 1,733-test suite passed. |
 

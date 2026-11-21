@@ -14,7 +14,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1724 tests across four labeled tiers)
+- Testing (GoogleTest, 1733 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1492,6 +1492,12 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
 - VAL-09 adds opt-in absolute regression thresholds over the five deterministic
   VAL-08 baseline counters. Nine focused threshold tests and the full
   1,724-test suite pass.
+- VAL-10 adds a header-only accelerator fallback policy with deterministic RGBA8
+  output validation, exact-workload/backend disable state, bounded diagnostic
+  JSON/text, and CPU fallback on mismatch, unavailable candidates, or already
+  disabled pairs. Nine focused fallback tests and the full 1,733-test suite
+  pass; normal boots and existing CLI behavior are unchanged, and no host
+  CPU/GPU utilization or wall-clock accelerator latency claims are made.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
 
