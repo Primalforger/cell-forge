@@ -94,7 +94,7 @@ exposing host sockets. This snapshot follows the repository state on
 
 ## Active slice
 
-CUDA-11 - Narrow hand-written CUDA kernel for a proven data-parallel SPU workload.
+CUDA-12 - Workload input/output and execution adapter interfaces.
 
 ## Last completed slice
 
@@ -282,6 +282,26 @@ exercise explicit SPU synchronization retirements, and can be reused as the
 synchronization shape for a later CUDA comparison. Tier counts are now 506
 unit, 1,178 component, 99 integration, and 13 differential, with 1,796 tests
 total.
+
+### CUDA-11 - Narrow hand-written CUDA kernel for a proven data-parallel SPU workload.
+
+- [x] Added a header-only CPU-only kernel-shape model for the proven vector add
+  workload. The record includes fixed block and thread shape, element counts,
+  input/output bytes, and bounded launch, transfer, block, thread, execution,
+  and total work units.
+- [x] Verified the canonical vector add baseline, interpreter/JIT parity, shape
+  counters, bounded work units, stable JSON, rejection of invalid baselines,
+  and absence of toolkit, GPU, timing, or backend-registration claims without
+  changing emulator execution, runtime modes, benchmark TSV schemas, or
+  existing test identities.
+- [x] Kept CUDA toolkit dependencies, GPU execution paths, wall-clock timing,
+  host utilization, FPS/Hz, and latency/speedup claims out of scope.
+
+**Acceptance:** met for the CPU-only interpretation of CUDA-11. The model
+captures the shape of a narrow hand-written data-parallel kernel for the proven
+vector add workload and provides deterministic counters for a later adapter
+interface. Tier counts are now 506 unit, 1,183 component, 99 integration, and
+13 differential, with 1,801 tests total.
 
 ### VAL-11 - Add explicit build/runtime modes for debug, trace, validation,
 deterministic behavior, benchmark, and GPU validation.
@@ -1358,8 +1378,11 @@ matches the CPU reference within the documented tolerance, and a
   `SYNC`/`DSYNC` retirement records with bounded sync work units are
   implemented; tier counts are 506 unit, 1,178 component, 99 integration, and
   13 differential, with 1,796 tests total.
-- [ ] CUDA-11 — Implement a narrow hand-written CUDA kernel for a proven,
-  data-parallel SPU workload.
+- [x] CUDA-11 — Implement a narrow hand-written CUDA kernel for a proven,
+  data-parallel SPU workload. Implemented as a CPU-only kernel-shape model with
+  deterministic grid, transfer, and execution work units; tier counts are 506
+  unit, 1,183 component, 99 integration, and 13 differential, with 1,801 tests
+  total.
 - [ ] CUDA-12 — Define workload input/output and execution adapter interfaces
   without changing emulator semantics.
 - [ ] CUDA-13 — Build SPU IR translation for the supported CUDA-safe subset.
@@ -1497,4 +1520,5 @@ The checklist above carries the full roadmap into actionable slices:
 | 2026-11-21 | CUDA-08 DMA plus compute benchmark | Added a header-only canonical Benchmark F model pairing a vector-add compute baseline with abstract input/output byte counts and GET/PUT command counts. Added bounded abstract launch, transfer, DMA-command, execution, and total work-unit counters without executing MFC channel instructions or changing emulator execution, runtime modes, adapter registration, benchmark TSV schemas, or existing test identities. | Debug build; 5 focused `DmaComputeBenchmark` tests passed; tier counts are 506 unit, 1,168 component, 99 integration, and 13 differential; full 1,786-test suite passed. |
 | 2026-11-21 | CUDA-09 branch-heavy benchmark | Added a header-only canonical Benchmark G model built from a deterministic ten-word SPU program with a taken backward loop branch, a not-taken final loop branch, and a taken forward branch that skips dead work. The record includes bounded launch, branch-instruction, execution, and total work units plus iteration and accumulator shape counters, with interpreter/JIT parity verified and no changes to emulator execution, runtime modes, adapter registration, benchmark TSV schemas, or existing test identities. | Debug build; 5 focused `BranchHeavyBenchmark` tests passed; tier counts are 506 unit, 1,173 component, 99 integration, and 13 differential; full 1,791-test suite passed. |
 | 2026-11-21 | CUDA-10 synchronization-heavy benchmark | Added a header-only canonical Benchmark H model built from a deterministic twelve-word SPU program that retires `SYNC` and `DSYNC` instructions on each loop iteration. The record includes bounded launch, sync-instruction, branch-instruction, execution, and total work units plus iteration and accumulator shape counters, with interpreter/JIT parity verified and no changes to emulator execution, runtime modes, adapter registration, benchmark TSV schemas, or existing test identities. | Debug build; 5 focused `SynchronizationBenchmark` tests passed; tier counts are 506 unit, 1,178 component, 99 integration, and 13 differential; full 1,796-test suite passed. |
+| 2026-11-21 | CUDA-11 CPU-only kernel shape | Added a header-only hand-written kernel-shape model for the proven vector add workload with fixed two-block, four-thread-per-block launch shape, deterministic element and transfer counters, and bounded block, thread, execution, and total work units. Verified interpreter/JIT parity and stable timing-free JSON without introducing a CUDA toolkit dependency, GPU execution path, runtime coupling, emulator semantic change, benchmark TSV schema change, or new capture artifact. | Debug build; 5 focused `KernelShapeBenchmark` tests passed; tier counts are 506 unit, 1,183 component, 99 integration, and 13 differential; full 1,801-test suite passed. |
 

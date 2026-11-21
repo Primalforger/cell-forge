@@ -22,6 +22,7 @@ add_executable(cellforge_tests
     emulator/dma_compute_benchmark_tests.cpp
     emulator/branch_heavy_benchmark_tests.cpp
     emulator/synchronization_benchmark_tests.cpp
+    emulator/kernel_shape_benchmark_tests.cpp
     emulator/ppu_dump_tests.cpp
     emulator/spu_dump_tests.cpp
     emulator/memory_dump_tests.cpp

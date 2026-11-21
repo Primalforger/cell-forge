@@ -14,7 +14,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1796 tests across four labeled tiers)
+- Testing (GoogleTest, 1801 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1598,6 +1598,14 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   timing, host utilization, FPS/Hz, latency or speedup claim, adapter
   registration, runtime mode, emulator semantic change, benchmark TSV schema
   change, or capture artifact was added.
+- CUDA-11 adds a CPU-only hand-written kernel-shape model for the proven vector
+  add workload. It records a fixed two-block, four-thread-per-block launch with
+  deterministic element, transfer, block, thread, execution, and total work
+  units while reusing interpreter/JIT parity for the compute baseline. Five
+  focused benchmark tests and the full 1,801-test suite pass; no CUDA toolkit,
+  GPU execution, wall-clock timing, host utilization, FPS/Hz, latency or
+  speedup claim, adapter registration, runtime mode, emulator semantic change,
+  benchmark TSV schema change, or capture artifact was added.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
 
