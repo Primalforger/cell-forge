@@ -12,7 +12,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1680 tests across four labeled tiers)
+- Testing (GoogleTest, 1686 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1167,8 +1167,8 @@ Tiered test runs use the same executable with mutually exclusive CTest labels:
 & D:\web_apps\ps3\downloads\tools\cmake\cmake-4.0.2-windows-x86_64\bin\ctest.exe --preset windows-vs-debug-differential --output-on-failure
 ```
 
-Expected tier counts are 498 unit, 1,075 component, 97 integration, and 10
-differential, totaling the unchanged 1,680 tests. The `test_all`, `test_unit`,
+Expected tier counts are 500 unit, 1,079 component, 97 integration, and 10
+differential, totaling 1,686 tests. The `test_all`, `test_unit`,
 `test_component`, `test_integration`, and `test_differential` build targets run
 the full suite or a single tier and depend on `cellforge_tests`.
 
@@ -1461,6 +1461,12 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   evidence, and unsupported imports retain the import identity. Process exit
   codes and normal boots remain unchanged. Six focused formatter tests and the
   full 1,680-test suite pass.
+- VAL-01 exposes unit, component, integration, and differential CTest tiers
+  through build targets and presets, covering all 1,680 tests at completion
+  without renaming them.
+- VAL-02 adds mutation checks over PPU/SPU decoder fields, ELF header bounds,
+  64-bit big-endian guest memory, and SPU status lifecycles. Six focused
+  mutation tests and the full 1,686-test suite pass.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
   <output.json> <path-to-gs_gcm_cube.elf>`.

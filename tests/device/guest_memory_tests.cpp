@@ -74,5 +74,27 @@ TEST(GuestMemory, RefusesAWindowThatOverrunsTheEnd) {
     EXPECT_TRUE(guest_write_be16(mem, memory::MemorySpace::kRamSize - 2u, 1u));
 }
 
+TEST(GuestMemory, BitMutationsRoundTripBigEndianAndBoundaries) {
+    memory::MemorySpace mem;
+    constexpr u64 base = 0x0123456789abcdefull;
+    for (u32 bit = 0; bit < 64; ++bit) {
+        const u64 value = base ^ (1ull << bit);
+        ASSERT_TRUE(guest_write_be64(mem, 0x3000u, value));
+        u64 out = 0;
+        ASSERT_TRUE(guest_read_be64(mem, 0x3000u, out));
+        EXPECT_EQ(out, value);
+        const u8* p = mem.cptr(0x3000u);
+        ASSERT_NE(p, nullptr);
+        for (u32 i = 0; i < 8; ++i) {
+            EXPECT_EQ(p[i], static_cast<u8>(value >> (56u - 8u * i)));
+        }
+    }
+
+    u64 scratch = 0;
+    EXPECT_FALSE(guest_write_be64(mem, memory::MemorySpace::kRamSize - 7u, 1u));
+    EXPECT_FALSE(guest_read_be64(mem, memory::MemorySpace::kRamSize - 7u, scratch));
+    EXPECT_TRUE(guest_write_be64(mem, memory::MemorySpace::kRamSize - 8u, 1u));
+}
+
 } // namespace
 } // namespace cellforge::device

@@ -263,3 +263,34 @@ TEST(SpuElfLoader, BssTailIsZeroFilled)
 		EXPECT_EQ(st.ls.data[i], 0u) << "bss byte " << i;
 	}
 }
+
+TEST(SpuElfLoader, SingleFieldHeaderMutationsAreRejected)
+{
+	const std::vector<u8> base = build_elf(0, 0, 0x10, 0x10, std::vector<u8>(0x10, 0));
+	const auto reject = [](const std::vector<u8>& elf) {
+		SpuState st;
+		const SpuLoadResult r = spu_load_elf(st, elf.data(), elf.size());
+		EXPECT_FALSE(r.ok);
+		EXPECT_FALSE(r.error.empty());
+	};
+
+	std::vector<u8> elf = base;
+	put_u32(elf, 28, 0xffffffffu);
+	reject(elf);
+
+	elf = base;
+	put_u16(elf, 44, 0xffffu);
+	reject(elf);
+
+	elf = base;
+	put_u32(elf, 52 + 4, 0xffffffffu);
+	reject(elf);
+
+	elf = base;
+	put_u32(elf, 52 + 16, 0xffffffffu);
+	reject(elf);
+
+	elf = base;
+	put_u32(elf, 52 + 20, 0xffffffffu);
+	reject(elf);
+}

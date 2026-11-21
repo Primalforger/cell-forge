@@ -626,3 +626,35 @@ TEST(PpuElfLoader, SkipsNonLoadSegments)
 	EXPECT_EQ(mem.raw()[0x20], 0xCDu);
 	EXPECT_EQ(mem.raw()[0x20 + 0x0f], 0xCDu);
 }
+
+TEST(PpuElfLoader, SingleFieldHeaderMutationsAreRejected)
+{
+	const std::vector<u8> base = build_elf(0x100, 0x100, 0x10, 0x10, std::vector<u8>(0x10, 0));
+	const auto reject = [](const std::vector<u8>& elf) {
+		MemorySpace mem;
+		PpuState st{mem};
+		const PpuLoadResult r = ppu_load_elf(st, elf.data(), elf.size());
+		EXPECT_FALSE(r.ok);
+		EXPECT_FALSE(r.error.empty());
+	};
+
+	std::vector<u8> elf = base;
+	put_u64(elf, 32, 0xffffffffffffffffull);
+	reject(elf);
+
+	elf = base;
+	put_u16(elf, 56, 0xffffu);
+	reject(elf);
+
+	elf = base;
+	put_u64(elf, 64 + 8, 0xffffffffffffffffull);
+	reject(elf);
+
+	elf = base;
+	put_u64(elf, 64 + 32, 0xffffffffffffffffull);
+	reject(elf);
+
+	elf = base;
+	put_u64(elf, 64 + 40, 0xffffffffffffffffull);
+	reject(elf);
+}

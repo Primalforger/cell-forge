@@ -225,3 +225,20 @@ TEST(PpuDecoder, SprFieldOffByOne)
 	const auto tb2 = ppu_decode(x_form_spr(0x173, 6, 0x10d));
 	EXPECT_EQ(tb2.op, PpuOpcode::MFTB);
 }
+
+TEST(PpuDecoder, MutatedOpcodeFieldsFallBackToUnk)
+{
+	const u32 unused_primaries[] = {0x00u, 0x01u, 0x05u, 0x06u, 0x09u, 0x13u, 0x16u, 0x2fu};
+	for (u32 primary : unused_primaries)
+	{
+		SCOPED_TRACE(primary);
+		const u32 word = (primary << 26) | 0x03ffffffu;
+		EXPECT_EQ(ppu_decode(word).op, PpuOpcode::UNK);
+	}
+
+	const u32 unused_xos[] = {0x001u, 0x002u, 0x3ffu};
+	for (u32 xo : unused_xos)
+	{
+		EXPECT_EQ(ppu_decode(x_form(xo, 3, 4, 5)).op, PpuOpcode::UNK);
+	}
+}

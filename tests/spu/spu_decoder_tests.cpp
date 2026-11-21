@@ -211,3 +211,28 @@ TEST(SpuLocalStore, AlignedQuadAccess)
 	EXPECT_EQ(ls.read_word(0x12340), 0x00010203u);
 	EXPECT_EQ(ls.read_word(0x1234c), 0x0c0d0e0fu);
 }
+
+TEST(SpuDecoder, MutatedFieldsKeepOpcodeStable)
+{
+	const u32 holes[] = {0x00eu, 0x114u};
+	const u32 low_masks[] = {0x00000000u, 0x00000001u, 0x00100000u, 0x001fffffu};
+	for (u32 hole : holes)
+	{
+		for (u32 low : low_masks)
+		{
+			const u32 word = (hole << 21) | low;
+			const SpuInstruction inst = spu_decode(word);
+			EXPECT_EQ(inst.op, SpuOpcode::UNK);
+			EXPECT_EQ(inst.raw, word);
+		}
+	}
+
+	const u32 nop = 0x40200000u;
+	for (u32 bit = 0; bit < 21; ++bit)
+	{
+		const u32 word = nop ^ (1u << bit);
+		const SpuInstruction inst = spu_decode(word);
+		EXPECT_EQ(inst.op, SpuOpcode::NOP);
+		EXPECT_EQ(inst.raw, word);
+	}
+}

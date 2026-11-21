@@ -78,19 +78,39 @@ relevant-memory, thread, illegal-context, and unresolved-import evidence. CLI
 output now separates normal exit, unsupported import, memory fault, illegal
 instruction, deadlock, and step-limit terminations while retaining the existing
 process exit codes. The suite now exposes unit, component, integration, and
-differential tiers as labeled CTest targets and presets, with counts of 498,
-1,075, 97, and 10 covering all 1,680 existing tests without renaming any of
-them. No local guest image imports networking, so SYS-08 preserves the
-unresolved-import boundary instead of exposing host sockets. This snapshot
-follows the repository state on 2026-11-20; generated `captures/` artifacts
-remain untracked.
+differential tiers as labeled CTest targets and presets, with counts of 500,
+1,079, 97, and 10 covering all 1,686 existing tests without renaming any of
+them. Mutation checks sweep PPU/SPU decoder fields, ELF header bounds, 64-bit
+endian round-trips, and SPU status lifecycles. No local guest image imports
+networking, so SYS-08 preserves the unresolved-import boundary instead of
+exposing host sockets. This snapshot follows the repository state on
+2026-11-20; generated `captures/` artifacts remain untracked.
 
 ## Active slice
 
-VAL-02 - Add mutation checks to high-risk decoder, bounds, endian, lifecycle,
-and guest-memory paths.
+VAL-03 - Build reusable differential harnesses for PPU/SPU interpreter versus
+JIT and later CPU versus CUDA.
 
 ## Last completed slice
+
+### VAL-02 - Add mutation checks to high-risk decoder, bounds, endian, lifecycle,
+and guest-memory paths.
+
+- [x] Added decoder mutation sweeps that flip unused primary/XO fields in PPU
+  decode and low operand bits in SPU decode while keeping opcode classification
+  and raw words stable.
+- [x] Added single-field ELF header mutations for PPU and SPU loaders proving
+  invalid program-header offsets, counts, file offsets, and sizes are rejected.
+- [x] Added 64-bit big-endian guest-memory bit sweeps with boundary checks and
+  SPU status mutation checks proving stale stop/halt/wait bits cannot survive a
+  successful start. Six focused mutation tests and the full 1,686-test suite
+  pass.
+
+**Acceptance:** met for mutation checks. High-risk decoder, bounds, endian,
+lifecycle, and guest-memory paths now have deterministic mutation coverage that
+complements the existing negative and differential tests.
+
+## Previously completed slices
 
 ### VAL-01 - Maintain unit, component, integration, and differential test tiers
 as separate targets and report their results clearly.
@@ -108,8 +128,6 @@ as separate targets and report their results clearly.
 **Acceptance:** met for test tiers and reporting. Each tier has dedicated
 targets and presets, the labels partition the unchanged full suite, and CTest
 reports each tier separately.
-
-## Previously completed slices
 
 ### DBG-09 - Make illegal instruction, memory fault, unsupported import,
 deadlock, step limit, and normal exit diagnostics distinct in CLI output.
@@ -920,7 +938,7 @@ matches the CPU reference within the documented tolerance, and a
 
 - [x] VAL-01 — Maintain unit, component, integration, and differential test
   tiers as separate targets and report their results clearly.
-- [ ] VAL-02 — Add mutation checks to high-risk decoder, bounds, endian,
+- [x] VAL-02 — Add mutation checks to high-risk decoder, bounds, endian,
   lifecycle, and guest-memory paths.
 - [ ] VAL-03 — Build reusable differential harnesses for PPU/SPU interpreter
   versus JIT and later CPU versus CUDA.
@@ -1075,4 +1093,5 @@ The checklist above carries the full roadmap into actionable slices:
 | 2026-11-20 | DBG-08 replay mismatch packages | Extended `cellforge-replay-v1` with optional engine/backend/workload identity, baseline summary, mismatch label, and bounded PPU/SPU state, memory, thread, illegal-context, and unresolved-import evidence. Added forced replay dumps and `--replay-mismatch <out.rp>` to write diagnostic packages on failed verification without changing the named mismatch, exit code 2, or normal boots. | Debug build; 5 focused replay tests passed; full 1,674-test suite passed; record/play smoke matched and a tampered `expected_steps` package wrote a mismatch package containing identity and hex-encoded guest-state/memory dumps. |
 | 2026-11-20 | DBG-09 terminal diagnostics | Added `format_termination()` and propagated PPU/SPU memory-fault plus kernel deadlock state into `BootResult`. CLI result lines now distinguish normal exit, unsupported import, memory fault, illegal instruction, deadlock, and step limit while retaining bounded fault context, import identity, process exit codes, replay behavior, and normal boots. | Debug build; 6 focused formatter tests passed; full 1,680-test suite passed; CLI smoke runs printed distinct `result` lines for normal exit, step limit, illegal instruction, and data memory fault. |
 | 2026-11-20 | VAL-01 test tiers | Kept the single `cellforge_tests` executable and all 1,680 test identities, then added mutually exclusive CTest labels plus `test_all`/tier build targets and Debug/Release label presets. Test tiers are unit, component, integration, and differential with counts of 498, 1,075, 97, and 10. | Debug build; `ctest --print-labels` listed all four labels; each labeled preset passed its tier and the unfiltered suite still reported 1,680 tests; `test_differential` target passed. |
+| 2026-11-20 | VAL-02 mutation checks | Added deterministic mutation coverage for PPU/SPU decoder fields, PPU/SPU ELF header bounds, 64-bit big-endian guest-memory round-trips, and SPU status lifecycle transitions. Mutations verify invalid headers are rejected, stable opcodes survive operand-bit flips, and stale status bits cannot restart an SPU. | Debug build; 6 focused mutation tests passed; tier counts are 500 unit, 1,079 component, 97 integration, and 10 differential; full 1,686-test suite passed. |
 

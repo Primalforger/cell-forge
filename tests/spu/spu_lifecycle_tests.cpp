@@ -490,4 +490,23 @@ TEST(SpuLifecycle, TheJitRunLoopPublishesTheSameLifecycle)
 	}
 }
 
+TEST(SpuLifecycle, MutatedStatusBitsDoNotSurviveAStart)
+{
+	const u32 stale_bits[] = {kSpuStatusStoppedByStop, kSpuStatusStoppedByHalt,
+	                          kSpuStatusWaitingForChannel, kSpuStatusSingleStep};
+	for (u32 stale : stale_bits)
+	{
+		Fixture f;
+		f.state.status = stale | kSpuStatusIsIsolated;
+		f.state.stop_requested = true;
+		ASSERT_TRUE(spu_try_start(f.state));
+		EXPECT_EQ(f.state.status, kSpuStatusRunning | kSpuStatusIsIsolated);
+		EXPECT_FALSE(f.state.stop_requested);
+
+		ASSERT_TRUE(spu_try_stop(f.state));
+		EXPECT_EQ(f.state.status, kSpuStatusIsIsolated);
+		EXPECT_TRUE(f.state.stop_requested);
+	}
+}
+
 } // namespace
