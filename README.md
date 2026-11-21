@@ -14,7 +14,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1836 tests across four labeled tiers)
+- Testing (GoogleTest, 1841 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1671,6 +1671,15 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   adapter registration, scheduler execution, wall-clock timing, host
   utilization, FPS/Hz, latency or speedup claim, emulator semantic change,
   benchmark TSV schema change, or capture artifact was added.
+- CUDA-19 adds a header-only CPU-only workload execution queue model for
+  correctness-gated offload work. It batches eligible work by bounded stream,
+  tracks deterministic submitted and completed states, reuses persistent buffer
+  descriptors, counts saved transfers, rejects unsafe contexts and non-eligible
+  work, and emits stable timing-free JSON. Five focused queue tests and the full
+  1,841-test suite pass; no toolkit dependency, GPU execution path, runtime
+  coupling, adapter registration, scheduler execution, host threads or callbacks,
+  wall-clock timing, host utilization, FPS/Hz, latency or speedup claim, emulator
+  semantic change, benchmark TSV schema change, or capture artifact was added.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
 
