@@ -14,7 +14,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1886 tests across four labeled tiers)
+- Testing (GoogleTest, 1891 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1765,6 +1765,14 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   1,886-test suite pass; no config file, guest argv/environment/process
   parameters, loader semantic change, CUDA/adaptive execution change, emulator
   semantic change, benchmark TSV schema change, or capture artifact was added.
+- PROD-02 adds bounded local-homebrew interactive frame evidence. It boots
+  `gs_gcm_tetris.elf` through the existing ELF path under a two-frame unpaced
+  system loop, pumps synthetic pad input into guest-visible state, and delivers
+  a valid packed CPU-reference RGBA frame to a presenter hook. Five focused
+  integration tests and the full 1,891-test suite pass; no physical gamepad,
+  visible SDL window, guest display-buffer scanout, audio, CLI flag, boot path,
+  kernel semantic, CUDA/adaptive behavior, compatibility claim, benchmark TSV
+  schema change, or capture artifact was added.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
 

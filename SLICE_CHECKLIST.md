@@ -94,7 +94,7 @@ exposing host sockets. This snapshot follows the repository state on
 
 ## Active slice
 
-PROD-02 - Run a small homebrew through interactive input and displayed graphics, not only to an instruction budget.
+PROD-03 - Run multiple homebrew samples across PPU, SPU, RSX, audio, input, and filesystem paths.
 
 ## Last completed slice
 
@@ -282,6 +282,32 @@ exercise explicit SPU synchronization retirements, and can be reused as the
 synchronization shape for a later CUDA comparison. Tier counts are now 506
 unit, 1,178 component, 99 integration, and 13 differential, with 1,796 tests
 total.
+
+### PROD-02 - Run a small homebrew through interactive input and displayed graphics, not only to an instruction budget.
+
+- [x] Added bounded local-homebrew interactive frame evidence for
+  `gs_gcm_tetris.elf` through the existing ELF boot path.
+- [x] Added a two-frame unpaced `SystemLoop` run that stops through the frame
+  cap without a step-limit termination.
+- [x] Added synthetic controller polling through `PadBridge` with guest-visible
+  Cross state in the pad output word.
+- [x] Added a fake presenter hook that receives valid packed CPU-reference RGBA
+  frame dimensions and byte counts.
+- [x] Added deterministic comparisons across repeated bounded runs.
+- [x] Kept the slice isolated from physical gamepad evidence, SDL window
+  automation, guest display-buffer scanout, audio, CLI flags, boot paths, kernel
+  semantics, CUDA/adaptive execution, compatibility promotion, benchmark TSV
+  schema changes, or capture artifacts.
+
+**Acceptance:** met for a bounded local-homebrew evidence slice.
+`gs_gcm_tetris.elf` boots through the existing ELF path, stops cleanly through a
+two-frame `SystemLoop` cap without step-limit termination, pumps synthetic
+controller input into guest-visible pad state on every frame, and delivers at
+least one valid packed CPU-reference RGBA frame to a presenter hook. This does
+not claim physical gamepad operation, a visible SDL window, guest display-buffer
+output, audio, performance, or multi-title compatibility. Tier counts are now
+506 unit, 1,268 component, 104 integration, and 13 differential, with 1,891
+tests total.
 
 ### PROD-01 - Normal CLI boot for ISO, SELF/EBOOT, and ELF with clear result and configuration handling.
 
@@ -1842,8 +1868,12 @@ matches the CPU reference within the documented tolerance, and a
   adds header-only helpers for source/failure/termination text and step-budget
   precedence, and wires the CLI to those helpers; tier counts are 506 unit,
   1,268 component, 99 integration, and 13 differential, with 1,886 tests total.
-- [ ] PROD-02 — Run a small homebrew through interactive input and displayed
-  graphics, not only to an instruction budget.
+- [x] PROD-02 — Run a small homebrew through interactive input and displayed
+  graphics, not only to an instruction budget. Implemented as bounded
+  `gs_gcm_tetris.elf` evidence with a two-frame unpaced system loop, synthetic
+  guest-visible pad input, valid packed CPU-reference frame delivery to a fake
+  presenter, and deterministic repeated runs; tier counts are 506 unit, 1,268
+  component, 104 integration, and 13 differential, with 1,891 tests total.
 - [ ] PROD-03 — Run multiple homebrew samples across PPU, SPU, RSX, audio,
   input, and filesystem paths.
 - [ ] PROD-04 — Implement optional backend selection: interpreter, CPU JIT,
@@ -1961,4 +1991,5 @@ The checklist above carries the full roadmap into actionable slices:
 | 2026-11-21 | CUDA-26 profiled kernel specialization | Added a header-only bounded CPU-only profiled kernel specialization gate with workload/kernel/program/profile/hardware identity, minimum sample count, baseline and specialized end-to-end cost units, required benefit, and baseline/specialized differential result digests. Added explicit invalid, insufficient, differential-mismatch, no-benefit, and below-threshold rejections, strict end-to-end benefit checks, and stable timing-free JSON. Kept the model isolated from runtime coupling, adapter registration, scheduler execution, toolkit dependencies, GPU execution paths, wall-clock timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic changes, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `ProfiledKernelSpecialization` tests passed; tier counts are 506 unit, 1,258 component, 99 integration, and 13 differential; full 1,876-test suite passed. |
 | 2026-11-21 | CUDA-27 dynamic kernel generation gate | Added a header-only bounded CPU-only dynamic kernel generation gate with workload/kernel/program/profile/hardware identity, minimum sample count, fixed-kernel/IR-translation/specialization prerequisites, established and dynamic cost units, required benefit, and baseline/generated differential result digests. Added explicit invalid, insufficient, missing-prerequisite, differential-mismatch, no-benefit, and below-threshold rejections, strict end-to-end benefit checks, and stable timing-free JSON. Kept the model isolated from code generation, runtime coupling, adapter registration, scheduler execution, toolkit dependencies, GPU execution paths, wall-clock timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic changes, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `DynamicKernelGenerationGate` tests passed; tier counts are 506 unit, 1,263 component, 99 integration, and 13 differential; full 1,881-test suite passed. |
 | 2026-11-21 | PROD-01 normal boot policy seam | Added a header-only bounded normal boot reporting and configuration seam for existing ISO/SELF/EBOOT/ELF boot results. Added exact source classification and metadata formatting, failure/termination/exit formatting, and step-budget precedence helpers, then wired the CLI to those helpers without changing boot dispatch, replay, runtime mode/backend parsing, or process exit codes. Kept the slice isolated from config-file parsing, guest argv/environment/process parameters, loader semantics, CUDA/adaptive execution, emulator semantic changes, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `NormalBootPolicy` tests passed; tier counts are 506 unit, 1,268 component, 99 integration, and 13 differential; full 1,886-test suite passed. |
+| 2026-11-21 | PROD-02 interactive frame evidence | Added bounded local-homebrew evidence for `gs_gcm_tetris.elf` through the existing ELF boot path with a two-frame unpaced system loop, synthetic guest-visible pad input, valid packed CPU-reference frame delivery to a fake presenter, and deterministic repeated runs. Kept the slice isolated from physical gamepad evidence, SDL window automation, guest display-buffer scanout, audio, CLI flags, boot paths, kernel semantics, CUDA/adaptive execution, compatibility promotion, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `Emulator.Prod02` integration tests passed; tier counts are 506 unit, 1,268 component, 104 integration, and 13 differential; full 1,891-test suite passed. |
 
