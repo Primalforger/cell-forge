@@ -14,7 +14,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1831 tests across four labeled tiers)
+- Testing (GoogleTest, 1836 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1661,6 +1661,16 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   path, runtime coupling, adapter registration, scheduler execution, emulator
   semantic change, benchmark TSV schema change, wall-clock timing, host
   utilization, FPS/Hz, latency or speedup claim, or capture artifact was added.
+- CUDA-18 adds a header-only predicted workload cost model combining bounded
+  CPU decode, execute, and memory accounts with GPU submission, transfer, kernel,
+  and synchronization accounts. It uses deterministic integer weights, bounded
+  totals and overflow rejection, amortizes submission for batched advice,
+  rejects classifier-CPU and unprofitable workloads, and emits stable
+  timing-free JSON. Five focused predicted-cost tests and the full 1,836-test
+  suite pass; no toolkit dependency, GPU execution path, runtime coupling,
+  adapter registration, scheduler execution, wall-clock timing, host
+  utilization, FPS/Hz, latency or speedup claim, emulator semantic change,
+  benchmark TSV schema change, or capture artifact was added.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
 

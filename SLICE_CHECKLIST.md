@@ -94,7 +94,7 @@ exposing host sockets. This snapshot follows the repository state on
 
 ## Active slice
 
-CUDA-18 - Implement a cost model comparing CPU decode/execute/memory costs with GPU submission/transfer/kernel/synchronization costs.
+CUDA-19 - Add GPU work queues, batches, streams, asynchronous completion, and persistent buffers only after single-kernel correctness is established.
 
 ## Last completed slice
 
@@ -281,6 +281,26 @@ control-flow shape for a later CUDA comparison. Tier counts are now 506 unit,
 exercise explicit SPU synchronization retirements, and can be reused as the
 synchronization shape for a later CUDA comparison. Tier counts are now 506
 unit, 1,178 component, 99 integration, and 13 differential, with 1,796 tests
+total.
+
+### CUDA-18 - Implement a cost model comparing CPU decode/execute/memory costs with GPU submission/transfer/kernel/synchronization costs.
+
+- [x] Added a header-only deterministic cost model with separate CPU decode,
+  execute, and memory accounts plus GPU submission, transfer, kernel, and
+  synchronization accounts.
+- [x] Added integer weights, bounded account/total values, overflow rejection,
+  profile/classification validation, and strict CPU-versus-offload profitability.
+- [x] Added batched submission amortization, classifier-CPU rejection, explicit
+  offload decisions, and stable timing-free JSON.
+- [x] Kept the model isolated from runtime coupling, adapter registration,
+  scheduler execution, toolkit dependencies, GPU execution paths, wall-clock
+  timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic
+  changes, benchmark TSV schema changes, or capture artifacts.
+
+**Acceptance:** met for CUDA-18 as a CPU-only predicted workload cost model. The
+model compares all requested account categories with deterministic bounds and
+strict profitability while leaving CUDA labels advisory. Tier counts are now
+506 unit, 1,218 component, 99 integration, and 13 differential, with 1,836 tests
 total.
 
 ### CUDA-17 - Start with deterministic classifier rules for short, branching, synchronization-heavy, and data-parallel workloads.
@@ -1527,8 +1547,13 @@ matches the CPU reference within the documented tolerance, and a
   rejection, advisory CPU/CUDA/batched-CUDA backends, and stable timing-free
   JSON; tier counts are 506 unit, 1,213 component, 99 integration, and 13
   differential, with 1,831 tests total.
-- [ ] CUDA-18 — Implement a cost model comparing CPU decode/execute/memory
-  costs with GPU submission/transfer/kernel/synchronization costs.
+- [x] CUDA-18 — Implement a cost model comparing CPU decode/execute/memory
+  costs with GPU submission/transfer/kernel/synchronization costs. Implemented as
+  a header-only bounded predicted-cost model with deterministic CPU and offload
+  accounts, batched submission amortization, classifier-CPU rejection, strict
+  profitability, explicit decisions, and stable timing-free JSON; tier counts
+  are 506 unit, 1,218 component, 99 integration, and 13 differential, with 1,836
+  tests total.
 - [ ] CUDA-19 — Add GPU work queues, batches, streams, asynchronous completion,
   and persistent buffers only after single-kernel correctness is established.
 - [ ] CUDA-20 — Add residency tracking and reduce transfers across consecutive
@@ -1660,4 +1685,5 @@ The checklist above carries the full roadmap into actionable slices:
 | 2026-11-21 | CUDA-15 CPU-only cost model | Added a header-only deterministic cost-unit model with separate launch, copy, synchronization, and kernel accounts plus CPU decode, execute, and memory accounts. Added bounded totals, overflow rejection, result-comparison gating, metadata checks, explicit offload decisions, strict CPU-versus-offload profitability, and stable timing-free JSON. Kept the model isolated from wall-clock measurement, toolkit dependencies, GPU execution paths, adapter registration, runtime modes, emulator semantics, benchmark TSV schemas, and capture artifacts. | Debug build; 5 focused `CudaWorkloadCostModel` tests passed; tier counts are 506 unit, 1,203 component, 99 integration, and 13 differential; full 1,821-test suite passed. |
 | 2026-11-21 | CUDA-16 workload profiler | Added a header-only bounded workload profile with deterministic scalar, vector, branch, memory, DMA, synchronization, and other instruction counters plus program, input, output, local-store, and total size counters. Added direct construction and safe-subset SPU IR translation with program digest, branch/sync count checks, overflow rejection, bounded instructions, sizes, and independent task count, plus stable timing-free JSON. Kept the profiler isolated from runtime modes, adapter registration, emulator semantics, benchmark TSV schemas, toolkit dependencies, GPU execution paths, wall-clock timing, host utilization, FPS/Hz, latency or speedup claims, and capture artifacts. | Debug build; 5 focused `WorkloadProfiler` tests passed; tier counts are 506 unit, 1,208 component, 99 integration, and 13 differential; full 1,826-test suite passed. |
 | 2026-11-21 | CUDA-17 deterministic classifier | Added a header-only classifier over bounded workload profiles with fixed precedence for short, branch-heavy, synchronization-heavy, data-parallel, and general workloads. Added integer density thresholds, bounded similar-workload counts, invalid profile rejection, advisory CPU/CUDA/batched-CUDA backends, and stable timing-free JSON. Kept CUDA labels advisory only with no runtime coupling, adapter registration, scheduler execution, toolkit dependencies, GPU execution paths, wall-clock timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic changes, benchmark TSV schema changes, or capture artifacts. | Debug build; 5 focused `WorkloadClassifier` tests passed; tier counts are 506 unit, 1,213 component, 99 integration, and 13 differential; full 1,831-test suite passed. |
+| 2026-11-21 | CUDA-18 predicted workload cost | Added a header-only deterministic predicted-cost model with bounded CPU decode, execute, and memory accounts plus GPU submission, transfer, kernel, and synchronization accounts. Added integer weights, overflow rejection, profile/classification validation, batched submission amortization, classifier-CPU rejection, strict profitability, explicit offload decisions, and stable timing-free JSON. Kept the model isolated from runtime coupling, adapter registration, scheduler execution, toolkit dependencies, GPU execution paths, wall-clock timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic changes, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `PredictedWorkloadCost` tests passed; tier counts are 506 unit, 1,218 component, 99 integration, and 13 differential; full 1,836-test suite passed. |
 
