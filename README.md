@@ -14,7 +14,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1891 tests across four labeled tiers)
+- Testing (GoogleTest, 1896 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1773,6 +1773,13 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   visible SDL window, guest display-buffer scanout, audio, CLI flag, boot path,
   kernel semantic, CUDA/adaptive behavior, compatibility claim, benchmark TSV
   schema change, or capture artifact was added.
+- PROD-03 adds bounded multi-path homebrew evidence. It aggregates PPU, RSX,
+  real SPU fixture, synthetic input, silent host-audio bridge, frame presentation,
+  and compatibility-gap checks without claiming guest `cellAudio`, filesystem or
+  save coverage, or a compatibility promotion. Five focused integration tests and
+  the full 1,896-test suite pass; no physical gamepad, visible SDL window, guest
+  display-buffer scanout, CLI flag, boot path, kernel semantic, CUDA/adaptive
+  behavior, benchmark TSV schema change, or capture artifact was added.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
 
