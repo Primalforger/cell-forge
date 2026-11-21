@@ -280,6 +280,7 @@ struct Options
     std::string replay_id = "manual";
     std::uint64_t replay_clock_sec = 0;
     std::uint64_t replay_clock_nsec = 0;
+    std::string replay_mismatch;
     bool window = false;
     bool audio = false;
 };
@@ -315,6 +316,7 @@ void print_banner() {
     fmt::print("  --replay-play <in.rp>     replay a recorded package and verify it\n");
     fmt::print("  --replay-id <name>        replay session id (default manual)\n");
     fmt::print("  --replay-clock <s>:<ns>   fixed guest clock for a replay session\n");
+    fmt::print("  --replay-mismatch <out.rp> write a mismatch package on replay failure\n");
     fmt::print("  --run-frames <n>          run a paced host loop for n completed frames\n");
     fmt::print("  --window                  present completed frames in an SDL window\n");
     fmt::print("  --audio                   pump host audio from the system loop\n");
@@ -662,6 +664,13 @@ bool parse_options(int argc, char* argv[], Options& options, std::string& error)
             }
             continue;
         }
+        matched = take("--replay-mismatch", options.replay_mismatch);
+        if (matched < 0) {
+            return false;
+        }
+        if (matched > 0) {
+            continue;
+        }
         matched = take("--run-frames", frames_text);
         if (matched < 0) {
             return false;
@@ -697,6 +706,10 @@ bool parse_options(int argc, char* argv[], Options& options, std::string& error)
     }
     if (!options.replay_record.empty() && !options.replay_playback.empty()) {
         error = "--replay-record and --replay-play are mutually exclusive";
+        return false;
+    }
+    if (!options.replay_mismatch.empty() && options.replay_playback.empty()) {
+        error = "--replay-mismatch requires --replay-play";
         return false;
     }
     return true;
@@ -1138,6 +1151,14 @@ int main(int argc, char* argv[]) {
         } else if (!r.replay_mismatch.empty()) {
             fmt::print("replay       : mismatch ({})\n", r.replay_mismatch);
             missing_artifact = true;
+            if (!options.replay_mismatch.empty()) {
+                if (!write_text(options.replay_mismatch,
+                                cellforge::debug::to_replay_text(r.replay_session))) {
+                    fmt::print("replay package: could not write {}\n", options.replay_mismatch);
+                    return 1;
+                }
+                fmt::print("replay package: {}\n", options.replay_mismatch);
+            }
         } else {
             fmt::print("replay       : matched {}\n", replay_session.id);
         }

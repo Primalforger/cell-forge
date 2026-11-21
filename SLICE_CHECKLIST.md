@@ -72,20 +72,45 @@ consume bounded buffers, and exports include the active filters and filtered
 counts. Runs can now record opt-in replay packages with image identity, storage
 seed hash, launch/clock inputs, host input samples, and expected terminal state
 plus a bounded syscall/DMA/scheduler trace digest; playback restores those
-inputs and reports field-specific mismatches. No local guest image imports
-networking, so SYS-08 preserves the unresolved-import boundary instead of
-exposing host sockets. This snapshot follows the repository state on
-2026-11-20; generated `captures/` artifacts remain untracked.
+inputs and reports field-specific mismatches. Failed playback can now write a
+bounded mismatch package with engine/backend/workload identity plus guest-state,
+relevant-memory, thread, illegal-context, and unresolved-import evidence. No
+local guest image imports networking, so SYS-08 preserves the unresolved-import
+boundary instead of exposing host sockets. This snapshot follows the repository
+state on 2026-11-20; generated `captures/` artifacts remain untracked.
 
 ## Active slice
 
-DBG-08 - Replay mismatch packages containing guest state, relevant memory,
-engine/backend, and workload identity.
+DBG-09 - Make illegal instruction, memory fault, unsupported import, deadlock,
+step limit, and normal exit diagnostics distinct in CLI output.
 
 ## Last completed slice
 
+### DBG-08 - Replay mismatch packages containing guest state, relevant memory,
+engine/backend, and workload identity.
+
+- [x] Extended `cellforge-replay-v1` with optional engine version, execution
+  backend, workload identity, baseline input summary, mismatch label, and
+  bounded PPU/SPU state, memory, thread, illegal-context, and unresolved-import
+  fields.
+- [x] Captured bounded PPU/SPU and memory evidence during replay and added
+  `--replay-mismatch <out.rp>` to write a diagnostic package on failed
+  verification; the named CLI mismatch and exit code 2 are unchanged.
+- [x] Added one focused mismatch-package test plus round-trip and
+  mismatch-label coverage; a record/play smoke run matched and a tampered
+  expected-step package wrote a diagnostic package. The full 1,674-test suite
+  passes.
+
+**Acceptance:** met for replay mismatch packages. Failed playback now carries
+enough bounded guest-state, memory, and identity evidence to diagnose the run
+without changing normal boots. Distinct CLI failure diagnostics are deferred to
+DBG-09.
+
+## Previously completed slices
+
 ### DBG-07 - Deterministic record/replay of inputs, syscalls, DMA, scheduler
 choices, seeds, and timing inputs.
+
 
 - [x] Added a `cellforge-replay-v1` package with image identity and hash, title
   id, storage seed hash, max steps, fixed clock, step time, host input samples,
@@ -105,8 +130,6 @@ choices, seeds, and timing inputs.
 host-side nondeterminism and verify the resulting run state; normal boots remain
 unchanged. Richer guest-state and memory mismatch packages are deferred to
 DBG-08.
-
-## Previously completed slices
 
 ### DBG-06 - Trace filtering, bounded buffers, export, and performance-safe
 disabled defaults.
@@ -849,7 +872,7 @@ matches the CPU reference within the documented tolerance, and a
   JSON exports are complete.
 - [x] DBG-07 — Deterministic record/replay of inputs, syscalls, DMA, scheduler
   choices, seeds, and timing inputs.
-- [ ] DBG-08 — Replay mismatch packages containing guest state, relevant
+- [x] DBG-08 — Replay mismatch packages containing guest state, relevant
   memory, engine/backend, and workload identity.
 - [ ] DBG-09 — Make illegal instruction, memory fault, unsupported import,
   deadlock, step limit, and normal exit diagnostics distinct in CLI output.
@@ -1010,4 +1033,5 @@ The checklist above carries the full roadmap into actionable slices:
 | 2026-11-20 | DBG-05 execution traces | Added `src/debug/trace.h` with bounded per-stream recorders, drop counters, deterministic JSON, and a 1-65,536 entry cap; wired opt-in PPU/SPU instruction, SPU DMA/mailbox, syscall, and RSX command traces through `DebugOptions`, `KernelDebugOptions`, `BootResult`, and CLI `--trace-*` flags. Normal boots remain unchanged. | Debug build; 9 focused debug trace tests passed; full 1,666-test suite passed; `--trace-ppu --trace-limit 4 --max-steps 4 --trace-out <out.json> tests/ppu/data/homebrew.elf` produced a bounded PPU trace JSON. |
 | 2026-11-20 | DBG-06 trace filtering | Added `TraceFilter` and repeatable `--trace-filter <field>=<value>` support over raw fields `a`-`d` (exact or inclusive hex ranges) and `detail` substrings, with AND composition, per-stream `filtered` counters, and self-describing filter JSON. Filters run only on enabled streams before bounded buffering. | Debug build; 3 focused debug trace tests passed; full 1,669-test suite passed; `--trace-ppu --trace-filter a=0x104:0x108 --max-steps 4 --trace-out <out.json> tests/ppu/data/homebrew.elf` kept only PCs 0x104/0x108 and reported `filtered:2`. |
 | 2026-11-20 | DBG-07 deterministic replay | Added `src/debug/replay.h` with `cellforge-replay-v1` packages, input/config/seed/clock capture, forced bounded trace digests, expected-state verification, and field-specific mismatch reports. Wired opt-in `--replay-record`, `--replay-play`, `--replay-id`, and `--replay-clock` through boot, host input, and CLI; normal boots are unchanged. | Debug build; 4 focused replay tests passed; full 1,673-test suite passed; record/play smoke with `--replay-id smoke --replay-clock 123:456 --max-steps 16 tests/ppu/data/homebrew.elf` matched, and a tampered `expected_steps` reported `retired steps` with exit 2. |
+| 2026-11-20 | DBG-08 replay mismatch packages | Extended `cellforge-replay-v1` with optional engine/backend/workload identity, baseline summary, mismatch label, and bounded PPU/SPU state, memory, thread, illegal-context, and unresolved-import evidence. Added forced replay dumps and `--replay-mismatch <out.rp>` to write diagnostic packages on failed verification without changing the named mismatch, exit code 2, or normal boots. | Debug build; 5 focused replay tests passed; full 1,674-test suite passed; record/play smoke matched and a tampered `expected_steps` package wrote a mismatch package containing identity and hex-encoded guest-state/memory dumps. |
 

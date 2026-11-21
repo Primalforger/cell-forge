@@ -15,6 +15,8 @@ namespace cellforge::debug {
 
 inline constexpr std::uint32_t kReplaySchema = 1;
 inline constexpr std::size_t kReplayInputAxes = 6;
+inline constexpr std::size_t kReplayStateInstructions = 8;
+inline constexpr std::uint32_t kReplayMemoryBytes = 256;
 
 enum class ReplayMode : std::uint8_t
 {
@@ -71,6 +73,17 @@ struct ReplaySession
 	std::uint64_t trace_entries = 1024;
 	std::vector<ReplayInput> inputs;
 	ReplaySummary expected;
+	ReplaySummary baseline;
+	std::string mismatch;
+	std::string engine_version;
+	std::string backend;
+	std::string workload_id;
+	std::string ppu_state;
+	std::string spu_state;
+	std::string memory_snapshot;
+	std::string thread_state;
+	std::string illegal_context;
+	std::string unresolved_import;
 };
 
 struct ReplayConfig
@@ -171,6 +184,14 @@ inline std::uint64_t replay_summary_digest(const ReplaySummary& summary)
 	return replay_hash(replay_summary_text(summary));
 }
 
+inline bool replay_summary_empty(const ReplaySummary& summary)
+{
+	return summary.steps == 0 && summary.final_pc == 0 && summary.exit_code == 0 &&
+	       !summary.halted && !summary.exited && !summary.step_limit && !summary.stopped &&
+	       !summary.illegal && summary.rsx_flip_count == 0 && summary.trace_digest == 0 &&
+	       summary.digest == 0;
+}
+
 inline std::string replay_mismatch(const ReplaySession& expected, const ReplaySession& actual)
 {
 	if (expected.image_hash != 0 && expected.image_hash != actual.image_hash)
@@ -184,6 +205,18 @@ inline std::string replay_mismatch(const ReplaySession& expected, const ReplaySe
 	if (expected.storage_hash != 0 && expected.storage_hash != actual.storage_hash)
 	{
 		return "storage seed hash";
+	}
+	if (!expected.engine_version.empty() && expected.engine_version != actual.engine_version)
+	{
+		return "engine version";
+	}
+	if (!expected.backend.empty() && expected.backend != actual.backend)
+	{
+		return "execution backend";
+	}
+	if (!expected.workload_id.empty() && expected.workload_id != actual.workload_id)
+	{
+		return "workload identity";
 	}
 	if (expected.max_steps != 0 && expected.max_steps != actual.max_steps)
 	{
@@ -240,6 +273,55 @@ inline std::string sanitize_replay_name(const std::string& name)
 	return out;
 }
 
+inline std::string encode_replay_blob(std::string_view data)
+{
+	static constexpr char digits[] = "0123456789abcdef";
+	std::string out;
+	out.reserve(data.size() * 2);
+	for (const unsigned char byte : data)
+	{
+		out.push_back(digits[byte >> 4]);
+		out.push_back(digits[byte & 0x0fu]);
+	}
+	return out;
+}
+
+inline bool decode_replay_blob(const std::string& text, std::string& out)
+{
+	if (text.size() % 2 != 0)
+	{
+		return false;
+	}
+	const auto nibble = [](char c) -> int {
+		if (c >= '0' && c <= '9')
+		{
+			return c - '0';
+		}
+		if (c >= 'a' && c <= 'f')
+		{
+			return c - 'a' + 10;
+		}
+		if (c >= 'A' && c <= 'F')
+		{
+			return c - 'A' + 10;
+		}
+		return -1;
+	};
+	out.clear();
+	out.reserve(text.size() / 2);
+	for (std::size_t i = 0; i < text.size(); i += 2)
+	{
+		const int high = nibble(text[i]);
+		const int low = nibble(text[i + 1]);
+		if (high < 0 || low < 0)
+		{
+			return false;
+		}
+		out.push_back(static_cast<char>((high << 4) | low));
+	}
+	return true;
+}
+
 inline std::string to_replay_text(const ReplaySession& session)
 {
 	std::ostringstream out;
@@ -266,6 +348,52 @@ inline std::string to_replay_text(const ReplaySession& session)
 	out << "expected_rsx_flip_count=" << session.expected.rsx_flip_count << '\n';
 	out << "expected_trace_digest=" << hex_u64(session.expected.trace_digest) << '\n';
 	out << "expected_digest=" << hex_u64(session.expected.digest) << '\n';
+	if (!session.engine_version.empty())
+	{
+		out << "engine_version=" << sanitize_replay_name(session.engine_version) << '\n';
+	}
+	if (!session.backend.empty())
+	{
+		out << "backend=" << sanitize_replay_name(session.backend) << '\n';
+	}
+	if (!session.workload_id.empty())
+	{
+		out << "workload_id=" << sanitize_replay_name(session.workload_id) << '\n';
+	}
+	if (!session.mismatch.empty())
+	{
+		out << "mismatch=" << sanitize_replay_name(session.mismatch) << '\n';
+	}
+	if (!session.unresolved_import.empty())
+	{
+		out << "unresolved_import=" << sanitize_replay_name(session.unresolved_import) << '\n';
+	}
+	const auto write_blob = [&out](const char* key, const std::string& value) {
+		if (!value.empty())
+		{
+			out << key << '=' << encode_replay_blob(value) << '\n';
+		}
+	};
+	write_blob("ppu_state", session.ppu_state);
+	write_blob("spu_state", session.spu_state);
+	write_blob("memory_snapshot", session.memory_snapshot);
+	write_blob("thread_state", session.thread_state);
+	write_blob("illegal_context", session.illegal_context);
+	if (!replay_summary_empty(session.baseline))
+	{
+		out << "baseline_steps=" << session.baseline.steps << '\n';
+		out << "baseline_final_pc=" << session.baseline.final_pc << '\n';
+		out << "baseline_exit_code="
+		    << static_cast<std::uint32_t>(session.baseline.exit_code) << '\n';
+		out << "baseline_halted=" << (session.baseline.halted ? 1 : 0) << '\n';
+		out << "baseline_exited=" << (session.baseline.exited ? 1 : 0) << '\n';
+		out << "baseline_step_limit=" << (session.baseline.step_limit ? 1 : 0) << '\n';
+		out << "baseline_stopped=" << (session.baseline.stopped ? 1 : 0) << '\n';
+		out << "baseline_illegal=" << (session.baseline.illegal ? 1 : 0) << '\n';
+		out << "baseline_rsx_flip_count=" << session.baseline.rsx_flip_count << '\n';
+		out << "baseline_trace_digest=" << hex_u64(session.baseline.trace_digest) << '\n';
+		out << "baseline_digest=" << hex_u64(session.baseline.digest) << '\n';
+	}
 	for (const ReplayInput& input : session.inputs)
 	{
 		const std::uint64_t capabilities = (input.has_accel ? 1ull : 0ull) |
@@ -643,6 +771,161 @@ inline bool parse_replay_text(std::string_view text, ReplaySession& session, std
 				return false;
 			}
 			session.expected.illegal = flag;
+		}
+		else if (key == "engine_version")
+		{
+			session.engine_version = value;
+		}
+		else if (key == "backend")
+		{
+			session.backend = value;
+		}
+		else if (key == "workload_id")
+		{
+			session.workload_id = value;
+		}
+		else if (key == "mismatch")
+		{
+			session.mismatch = value;
+		}
+		else if (key == "unresolved_import")
+		{
+			session.unresolved_import = value;
+		}
+		else if (key == "ppu_state")
+		{
+			if (!decode_replay_blob(value, session.ppu_state))
+			{
+				error = "malformed PPU state snapshot";
+				return false;
+			}
+		}
+		else if (key == "spu_state")
+		{
+			if (!decode_replay_blob(value, session.spu_state))
+			{
+				error = "malformed SPU state snapshot";
+				return false;
+			}
+		}
+		else if (key == "memory_snapshot")
+		{
+			if (!decode_replay_blob(value, session.memory_snapshot))
+			{
+				error = "malformed memory snapshot";
+				return false;
+			}
+		}
+		else if (key == "thread_state")
+		{
+			if (!decode_replay_blob(value, session.thread_state))
+			{
+				error = "malformed thread snapshot";
+				return false;
+			}
+		}
+		else if (key == "illegal_context")
+		{
+			if (!decode_replay_blob(value, session.illegal_context))
+			{
+				error = "malformed illegal context";
+				return false;
+			}
+		}
+		else if (key == "baseline_steps")
+		{
+			if (!parse_dec_u64(value, session.baseline.steps))
+			{
+				error = "malformed baseline steps";
+				return false;
+			}
+		}
+		else if (key == "baseline_final_pc")
+		{
+			if (!parse_dec_u32(value, small))
+			{
+				error = "malformed baseline PC";
+				return false;
+			}
+			session.baseline.final_pc = small;
+		}
+		else if (key == "baseline_exit_code")
+		{
+			if (!parse_dec_u32(value, small))
+			{
+				error = "malformed baseline exit code";
+				return false;
+			}
+			session.baseline.exit_code = static_cast<std::int32_t>(small);
+		}
+		else if (key == "baseline_rsx_flip_count")
+		{
+			if (!parse_dec_u64(value, session.baseline.rsx_flip_count))
+			{
+				error = "malformed baseline flip count";
+				return false;
+			}
+		}
+		else if (key == "baseline_trace_digest")
+		{
+			if (!parse_hex_u64(value, session.baseline.trace_digest))
+			{
+				error = "malformed baseline trace digest";
+				return false;
+			}
+		}
+		else if (key == "baseline_digest")
+		{
+			if (!parse_hex_u64(value, session.baseline.digest))
+			{
+				error = "malformed baseline digest";
+				return false;
+			}
+		}
+		else if (key == "baseline_halted")
+		{
+			if (!detail::parse_bool_token(value, flag))
+			{
+				error = "malformed baseline outcome";
+				return false;
+			}
+			session.baseline.halted = flag;
+		}
+		else if (key == "baseline_exited")
+		{
+			if (!detail::parse_bool_token(value, flag))
+			{
+				error = "malformed baseline outcome";
+				return false;
+			}
+			session.baseline.exited = flag;
+		}
+		else if (key == "baseline_step_limit")
+		{
+			if (!detail::parse_bool_token(value, flag))
+			{
+				error = "malformed baseline outcome";
+				return false;
+			}
+			session.baseline.step_limit = flag;
+		}
+		else if (key == "baseline_stopped")
+		{
+			if (!detail::parse_bool_token(value, flag))
+			{
+				error = "malformed baseline outcome";
+				return false;
+			}
+			session.baseline.stopped = flag;
+		}
+		else if (key == "baseline_illegal")
+		{
+			if (!detail::parse_bool_token(value, flag))
+			{
+				error = "malformed baseline outcome";
+				return false;
+			}
+			session.baseline.illegal = flag;
 		}
 	}
 	return true;

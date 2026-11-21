@@ -12,7 +12,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 1673 tests)
+- Unit testing (GoogleTest, 1674 tests)
 - Basic CLI executable
 
 Implemented so far:
@@ -1433,6 +1433,13 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   not replace the debug traces, which remain audit evidence rather than an
   authoritative event log. Normal boots remain unchanged. Four focused replay
   tests and the full 1,673-test suite pass.
+- DBG-08 extends replay packages with diagnostic mismatch evidence. Playback
+  packages now include the engine version, execution backend, workload identity,
+  baseline inputs, and bounded PPU/SPU state, memory, thread, illegal-context,
+  and unresolved-import dumps. `--replay-mismatch <out.rp>` writes a diagnostic
+  package when verification fails, while the named mismatch and exit code 2 are
+  unchanged. Normal boots remain unchanged. Five focused replay tests and the
+  full 1,674-test suite pass.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
   <output.json> <path-to-gs_gcm_cube.elf>`.
@@ -1446,7 +1453,10 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
 - Replay commands: `cellforge.exe --replay-record <out.rp> --replay-id smoke
   --replay-clock 123:456 --max-steps 16 <image>` records a package, then
   `cellforge.exe --replay-play <in.rp>` restores it and verifies the recorded
-  state. The image path in the package must match the replay boot.
+  state. The image path in the package must match the replay boot. Add
+  `--replay-mismatch <out.rp>` to write a diagnostic package with guest state,
+  relevant memory, engine/backend, workload identity, and the mismatch field;
+  failed verification still exits 2.
 - Audio probe: `cellforge.exe --audio-probe <audio.json>` opens the default
   playback device, pushes 128 stereo blocks, drains, shuts down, and writes the
   buffer/lifecycle statistics as JSON.

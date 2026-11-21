@@ -331,6 +331,19 @@ void finalize_replay_session(BootResult& r, const DebugOptions& debug,
 	                            : debug::kDefaultTraceEntries;
 	session.inputs = debug.replay.recording != nullptr ? *debug.replay.recording
 	                                                 : debug.replay.session.inputs;
+	session.engine_version = std::string(version());
+	session.backend = "cpu-interpreter";
+	if (!session.title_id.empty())
+	{
+		session.workload_id = session.title_id;
+	}
+	else
+	{
+		std::ostringstream workload;
+		workload << session.image_kind << ':' << debug::hex_u64(session.image_hash) << ':'
+		         << debug::hex_u64(session.storage_hash);
+		session.workload_id = workload.str();
+	}
 
 	debug::ReplaySummary summary;
 	summary.steps = r.steps;
@@ -346,6 +359,10 @@ void finalize_replay_session(BootResult& r, const DebugOptions& debug,
 	digest_input << trace_json << '\n' << thread_dump;
 	summary.trace_digest = debug::replay_hash(digest_input.str());
 	summary.digest = debug::replay_summary_digest(summary);
+	if (debug.replay.mode == debug::ReplayMode::Playback)
+	{
+		session.baseline = session.expected;
+	}
 	session.expected = summary;
 
 	r.replay_session = std::move(session);
@@ -353,6 +370,16 @@ void finalize_replay_session(BootResult& r, const DebugOptions& debug,
 	if (debug.replay.mode == debug::ReplayMode::Playback)
 	{
 		r.replay_mismatch = debug::replay_mismatch(debug.replay.session, r.replay_session);
+		if (!r.replay_mismatch.empty())
+		{
+			r.replay_session.mismatch = r.replay_mismatch;
+			r.replay_session.ppu_state = r.ppu_state_dump;
+			r.replay_session.spu_state = r.spu_state_dump;
+			r.replay_session.memory_snapshot = r.memory_dump;
+			r.replay_session.thread_state = thread_dump;
+			r.replay_session.illegal_context = r.illegal_context;
+			r.replay_session.unresolved_import = r.unresolved_import;
+		}
 	}
 }
 
@@ -699,28 +726,35 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 		}
 		r.sysutil_callback_read_count = kern.sysutil_callback_read_count();
 		r.sysutil_pending_callbacks = kern.sysutil_pending_callback_count();
-		if (ppu_dump_instructions != 0)
+		const std::size_t ppu_state_instructions = ppu_dump_instructions != 0
+		                                              ? ppu_dump_instructions
+		                                              : debug::kReplayStateInstructions;
+		const std::size_t spu_state_instructions = spu_dump_instructions != 0
+		                                              ? spu_dump_instructions
+		                                              : debug::kReplayStateInstructions;
+		const std::uint32_t replay_memory_ea = r.final_pc >= 256 ? (r.final_pc - 256) & ~0xffu : 0;
+		const std::uint32_t memory_ea = memory_dump_bytes != 0 ? memory_dump_ea : replay_memory_ea;
+		const std::size_t memory_bytes =
+		    memory_dump_bytes != 0 ? memory_dump_bytes : debug::kReplayMemoryBytes;
+		if (replay_active || ppu_dump_instructions != 0)
 		{
-			r.ppu_state_dump = kern.ppu_state_dump(ppu_dump_instructions);
+			r.ppu_state_dump = kern.ppu_state_dump(ppu_state_instructions);
 		}
-		if (spu_dump_instructions != 0)
+		if (replay_active || spu_dump_instructions != 0)
 		{
-			r.spu_state_dump = kern.spu_state_dump(spu_dump_instructions);
+			r.spu_state_dump = kern.spu_state_dump(spu_state_instructions);
 		}
-		if (memory_dump_bytes != 0)
+		if (replay_active || memory_dump_bytes != 0)
 		{
-			const std::uint32_t dump_bytes = memory_dump_bytes > 0xffffffffull
+			const std::uint32_t dump_bytes = memory_bytes > 0xffffffffull
 			                                     ? 0xffffffffu
-			                                     : static_cast<std::uint32_t>(memory_dump_bytes);
-			r.memory_dump = memory::memory_dump(mem, memory_dump_ea, dump_bytes);
+			                                     : static_cast<std::uint32_t>(memory_bytes);
+			r.memory_dump = memory::memory_dump(mem, memory_ea, dump_bytes);
 		}
 		r.exited = run.exited;
 		r.exit_code = run.exit_code;
 		r.syscall_unhandled = run.unhandled_syscall;
 		r.cpu_signal = run.syscall_id;
-		finalize_replay_session(r, debug, devs, elf, size, max_steps, replay_trace_json,
-		                        replay_thread_dump);
-		devs.set_storage_seed(kern.storage_snapshot());
 		if (run.illegal)
 		{
 			std::ostringstream context;
@@ -783,6 +817,9 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 				r.unresolved_import = name.str();
 			}
 		}
+		finalize_replay_session(r, debug, devs, elf, size, max_steps, replay_trace_json,
+		                        replay_thread_dump);
+		devs.set_storage_seed(kern.storage_snapshot());
 		r.ok = true;
 		return r;
 	}
@@ -851,19 +888,28 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 				r.thread_dump = dump.str();
 			}
 		}
-		if (spu_dump_instructions != 0)
+		const std::size_t spu_state_instructions = spu_dump_instructions != 0
+		                                              ? spu_dump_instructions
+		                                              : debug::kReplayStateInstructions;
+		const std::uint32_t local_ea =
+		    memory::kRawSpuBase + (state.pc & (memory::kSpuLsSize - 1));
+		const std::uint32_t replay_memory_ea = local_ea >= 256 ? (local_ea - 256) & ~0xffu : 0;
+		const std::uint32_t memory_ea = memory_dump_bytes != 0 ? memory_dump_ea : replay_memory_ea;
+		const std::size_t memory_bytes =
+		    memory_dump_bytes != 0 ? memory_dump_bytes : debug::kReplayMemoryBytes;
+		if (replay_active || spu_dump_instructions != 0)
 		{
 			std::ostringstream dump;
 			dump << "spu thread: direct image\n";
-			dump << spu::spu_state_dump(state, spu_dump_instructions);
+			dump << spu::spu_state_dump(state, spu_state_instructions);
 			r.spu_state_dump = dump.str();
 		}
-		if (memory_dump_bytes != 0)
+		if (replay_active || memory_dump_bytes != 0)
 		{
-			const std::uint32_t dump_bytes = memory_dump_bytes > 0xffffffffull
+			const std::uint32_t dump_bytes = memory_bytes > 0xffffffffull
 			                                     ? 0xffffffffu
-			                                     : static_cast<std::uint32_t>(memory_dump_bytes);
-			r.memory_dump = memory::memory_dump(mem, memory_dump_ea, dump_bytes);
+			                                     : static_cast<std::uint32_t>(memory_bytes);
+			r.memory_dump = memory::memory_dump(mem, memory_ea, dump_bytes);
 		}
 		finalize_replay_session(r, debug, devs, elf, size, max_steps, replay_trace_json,
 		                        replay_thread_dump);
