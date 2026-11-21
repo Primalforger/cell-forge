@@ -78,22 +78,44 @@ relevant-memory, thread, illegal-context, and unresolved-import evidence. CLI
 output now separates normal exit, unsupported import, memory fault, illegal
 instruction, deadlock, and step-limit terminations while retaining the existing
 process exit codes. The suite now exposes unit, component, integration, and
-differential tiers as labeled CTest targets and presets, with counts of 500,
-1,079, 97, and 13 covering all 1,689 existing tests without renaming any of
+differential tiers as labeled CTest targets and presets, with counts of 506,
+1,079, 97, and 13 covering all 1,695 existing tests without renaming any of
 them. Mutation checks sweep PPU/SPU decoder fields, ELF header bounds, 64-bit
 endian round-trips, and SPU status lifecycles. Reusable differential harnesses
 now cover PPU/SPU interpreter-versus-JIT parity and generic CPU-reference frame
-comparison for future CUDA backends. No local guest image imports
+comparison for future CUDA backends. Floating-point edge tests now cover
+PPU/SPU rounding, NaN, infinity, signed zero, denormals, fused operations,
+conversion, and saturation paths. No local guest image imports
 networking, so SYS-08 preserves the unresolved-import boundary instead of
 exposing host sockets. This snapshot follows the repository state on
 2026-11-20; generated `captures/` artifacts remain untracked.
 
 ## Active slice
 
-VAL-04 - Cover rounding, NaN, infinity, signed zero, denormals, fused
-operations, conversion, and saturation for floating-point paths.
+VAL-05 - Keep a title compatibility matrix for boot, menu, gameplay, graphics,
+audio, input, save, performance, and known issues.
 
 ## Last completed slice
+
+### VAL-04 - Cover rounding, NaN, infinity, signed zero, denormals, fused
+operations, conversion, and saturation for floating-point paths.
+
+- [x] Added PPU edge tests for signed zeros, infinities, NaN arithmetic and
+  compares, explicit select behavior, round-to-nearest `FRSP` ties, single
+  fused operations, conversion saturation, and special-bit-pattern load/store
+  round-trips.
+- [x] Added SPU edge tests for signed-zero and infinity add/sub/multiply/fused
+  behavior, NaN recognition, conversion saturation, and special-value
+  widening/narrowing.
+- [x] Kept all existing test identities and tier placement unchanged; tier
+  counts are now 506 unit, 1,079 component, 97 integration, and 13
+  differential. Six focused edge tests and the full 1,695-test suite pass.
+
+**Acceptance:** met for floating-point edge coverage. PPU and SPU tests now
+exercise the requested special values and fused/conversion paths at the
+interpreter level without broad changes to partial FPSCR modeling.
+
+## Previously completed slices
 
 ### VAL-03 - Build reusable differential harnesses for PPU/SPU interpreter versus
 JIT and later CPU versus CUDA.
@@ -111,8 +133,6 @@ JIT and later CPU versus CUDA.
 **Acceptance:** met for reusable differential harnesses. PPU/SPU JIT parity and
 CPU-reference frame comparison now have shared test-only abstractions, and the
 new harness caught a real result-propagation bug.
-
-## Previously completed slices
 
 ### VAL-02 - Add mutation checks to high-risk decoder, bounds, endian, lifecycle,
 and guest-memory paths.
@@ -961,8 +981,10 @@ matches the CPU reference within the documented tolerance, and a
   lifecycle, and guest-memory paths.
 - [x] VAL-03 — Build reusable differential harnesses for PPU/SPU interpreter
   versus JIT and later CPU versus CUDA.
-- [ ] VAL-04 — Cover rounding, NaN, infinity, signed zero, denormals, fused
-  operations, conversion, and saturation for floating-point paths.
+- [x] VAL-04 — Cover rounding, NaN, infinity, signed zero, denormals, fused
+  operations, conversion, and saturation for floating-point paths. Six focused
+  PPU/SPU edge tests pass; tier counts are 506 unit, 1,079 component, 97
+  integration, and 13 differential, with 1,695 tests total.
 - [ ] VAL-05 — Keep a title compatibility matrix for boot, menu, gameplay,
   graphics, audio, input, save, performance, and known issues.
 - [x] VAL-06 — Expand homebrew/regression suite before progressing to complex
@@ -1114,4 +1136,5 @@ The checklist above carries the full roadmap into actionable slices:
 | 2026-11-20 | VAL-01 test tiers | Kept the single `cellforge_tests` executable and all 1,680 test identities, then added mutually exclusive CTest labels plus `test_all`/tier build targets and Debug/Release label presets. Test tiers are unit, component, integration, and differential with counts of 498, 1,075, 97, and 10. | Debug build; `ctest --print-labels` listed all four labels; each labeled preset passed its tier and the unfiltered suite still reported 1,680 tests; `test_differential` target passed. |
 | 2026-11-20 | VAL-02 mutation checks | Added deterministic mutation coverage for PPU/SPU decoder fields, PPU/SPU ELF header bounds, 64-bit big-endian guest-memory round-trips, and SPU status lifecycle transitions. Mutations verify invalid headers are rejected, stable opcodes survive operand-bit flips, and stale status bits cannot restart an SPU. | Debug build; 6 focused mutation tests passed; tier counts are 500 unit, 1,079 component, 97 integration, and 10 differential; full 1,686-test suite passed. |
 | 2026-11-20 | VAL-03 differential harnesses | Added shared differential reporting/runner helpers, broad PPU/SPU interpreter-versus-JIT harnesses, and a generic CPU-reference frame comparator that wraps Vulkan now and can wrap CUDA later. Added three differential-tier harness tests without renaming existing tests. The PPU harness exposed a real parity gap, so `ppu_run_jit` now propagates `fetch_fault` and `illegal_word` from `PpuState` into `PpuRunResult`. | Debug build; 3 focused harness tests passed; tier counts are 500 unit, 1,079 component, 97 integration, and 13 differential; full 1,689-test suite passed. |
+| 2026-11-20 | VAL-04 floating-point edges | Added PPU/SPU interpreter edge coverage for rounding ties, NaN, infinity, signed zero, denormals, fused operations, conversion saturation, and special-value load/store or widen/narrow paths. Six new unit tests keep all existing test identities unchanged. | Debug build; 27 focused PPU/SPU FP tests passed; tier counts are 506 unit, 1,079 component, 97 integration, and 13 differential; full 1,695-test suite passed. |
 

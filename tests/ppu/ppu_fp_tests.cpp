@@ -1,3 +1,4 @@
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -21,6 +22,49 @@ inline bool fl(const PpuState& s) { return s.fpscr_fl(); }
 inline bool fg(const PpuState& s) { return s.fpscr_fg(); }
 inline bool fe(const PpuState& s) { return s.fpscr_fe(); }
 inline bool fu(const PpuState& s) { return s.fpscr_fu(); }
+
+constexpr u64 kPosZeroBits = 0x0000000000000000ull;
+constexpr u64 kNegZeroBits = 0x8000000000000000ull;
+constexpr u64 kPosInfBits = 0x7ff0000000000000ull;
+constexpr u64 kNegInfBits = 0xfff0000000000000ull;
+constexpr u64 kQNaNBits = 0x7ff8000000000000ull;
+constexpr u64 kMinDenormBits = 0x0000000000000001ull;
+
+inline void store_be32(u8* p, u32 v)
+{
+	for (u32 i = 0; i < 4; ++i)
+	{
+		p[i] = static_cast<u8>(v >> (24 - 8 * i));
+	}
+}
+
+inline void store_be64(u8* p, u64 v)
+{
+	for (u32 i = 0; i < 8; ++i)
+	{
+		p[i] = static_cast<u8>(v >> (56 - 8 * i));
+	}
+}
+
+inline u32 load_be32(const u8* p)
+{
+	u32 v = 0;
+	for (u32 i = 0; i < 4; ++i)
+	{
+		v = (v << 8) | p[i];
+	}
+	return v;
+}
+
+inline u64 load_be64(const u8* p)
+{
+	u64 v = 0;
+	for (u32 i = 0; i < 8; ++i)
+	{
+		v = (v << 8) | p[i];
+	}
+	return v;
+}
 
 } // namespace
 
@@ -379,4 +423,192 @@ TEST(PpuFp, MffsMtfs)
 	r = run_inst(s, (63u << 26) | (3u << 23) | (4u << 18) | (0x040u << 1));
 	EXPECT_TRUE(executed_ok(r));
 	EXPECT_EQ(crf(s, 3), 0b0100);
+}
+
+TEST(PpuFp, SpecialValueArithmetic)
+{
+	MemorySpace mem;
+	PpuState s{mem};
+
+	s.fpr[1] = kPosInfBits;
+	set_fpr(s, 2, 1.0);
+	auto r = run_inst(s, fp_a_form(63, 0x15, 3, 1, 2, 0));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.fpr[3], kPosInfBits);
+
+	s.fpr[2] = kPosInfBits;
+	r = run_inst(s, fp_a_form(63, 0x14, 3, 1, 2, 0));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_TRUE(std::isnan(fpr_value(s, 3)));
+	EXPECT_TRUE(fu(s));
+
+	s.fpr[1] = kPosZeroBits;
+	set_fpr(s, 2, -1.0);
+	r = run_inst(s, fp_a_form(63, 0x19, 3, 1, 0, 2));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.fpr[3], kNegZeroBits);
+
+	set_fpr(s, 1, 1.0);
+	s.fpr[2] = kPosZeroBits;
+	r = run_inst(s, fp_a_form(63, 0x12, 3, 1, 2, 0));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.fpr[3], kPosInfBits);
+
+	s.fpr[1] = kNegZeroBits;
+	r = run_inst(s, fp_x_form(63, 0x16, 3, 0, 1));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.fpr[3], kNegZeroBits);
+
+	s.fpr[1] = kQNaNBits;
+	set_fpr(s, 2, 1.0);
+	set_fpr(s, 4, 2.0);
+	r = run_inst(s, fp_a_form(63, 0x17, 3, 1, 2, 4));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.fpr[3], fbits(1.0));
+
+	s.fpr[1] = kQNaNBits;
+	set_fpr(s, 2, 1.0);
+	r = run_inst(s, fp_a_form(63, 0x15, 3, 1, 2, 0));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_TRUE(std::isnan(fpr_value(s, 3)));
+
+	s.fpr[1] = kPosZeroBits;
+	s.fpr[2] = kNegZeroBits;
+	r = run_inst(s, fp_x_form_cmp(63, 0x000, 3, 1, 2));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(crf(s, 3), 0b0010);
+	EXPECT_TRUE(fe(s));
+
+	s.fpr[1] = kQNaNBits;
+	r = run_inst(s, fp_x_form_cmp(63, 0x000, 4, 1, 2));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(crf(s, 4), 0b0001);
+	EXPECT_TRUE(fu(s));
+}
+
+TEST(PpuFp, RoundingAndFusedSingleEdges)
+{
+	MemorySpace mem;
+	PpuState s{mem};
+
+	const double below_tie = 1.0 + std::ldexp(1.0, -24);
+	set_fpr(s, 1, below_tie);
+	auto r = run_inst(s, fp_x_form(63, 0x00c, 3, 0, 1));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.fpr[3], fbits(1.0));
+
+	const double above_tie = 1.0 + 3.0 * std::ldexp(1.0, -24);
+	set_fpr(s, 1, above_tie);
+	r = run_inst(s, fp_x_form(63, 0x00c, 3, 0, 1));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.fpr[3], fbits(static_cast<double>(static_cast<float>(above_tie))));
+
+	s.fpr[1] = kMinDenormBits;
+	r = run_inst(s, fp_x_form(63, 0x00c, 3, 0, 1));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.fpr[3], kPosZeroBits);
+
+	s.fpr[1] = kNegInfBits;
+	r = run_inst(s, fp_x_form(63, 0x00c, 3, 0, 1));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.fpr[3], kNegInfBits);
+
+	const double a = 1.0000001192092896;
+	const double b = 1.0000001192092896;
+	const double c = -1.0;
+	set_fpr(s, 1, a);
+	set_fpr(s, 2, c);
+	set_fpr(s, 3, b);
+
+	const double fmadd_expected = static_cast<double>(static_cast<float>(std::fma(a, b, c)));
+	r = run_inst(s, fp_a_form(59, 0x1d, 4, 1, 2, 3));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.fpr[4], fbits(fmadd_expected));
+
+	const double fmsub_expected = static_cast<double>(static_cast<float>(std::fma(a, b, -c)));
+	r = run_inst(s, fp_a_form(59, 0x1c, 4, 1, 2, 3));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.fpr[4], fbits(fmsub_expected));
+
+	const double fnmsub_expected = static_cast<double>(static_cast<float>(-std::fma(a, b, -c)));
+	r = run_inst(s, fp_a_form(59, 0x1e, 4, 1, 2, 3));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.fpr[4], fbits(fnmsub_expected));
+
+	const double fnmadd_expected = static_cast<double>(static_cast<float>(-std::fma(a, b, c)));
+	r = run_inst(s, fp_a_form(59, 0x1f, 4, 1, 2, 3));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.fpr[4], fbits(fnmadd_expected));
+}
+
+TEST(PpuFp, ConversionSaturationEdges)
+{
+	MemorySpace mem;
+	PpuState s{mem};
+
+	s.fpr[1] = kPosInfBits;
+	auto r = run_inst(s, fp_x_form(63, 0x00f, 3, 0, 1));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.fpr[3], fbits(static_cast<double>(std::numeric_limits<s32>::max())));
+
+	s.fpr[1] = kNegInfBits;
+	r = run_inst(s, fp_x_form(63, 0x00f, 3, 0, 1));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.fpr[3], fbits(static_cast<double>(std::numeric_limits<s32>::min())));
+
+	s.fpr[1] = kQNaNBits;
+	r = run_inst(s, fp_x_form(63, 0x00e, 3, 0, 1));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.fpr[3], fbits(static_cast<double>(std::numeric_limits<s32>::min())));
+
+	s.fpr[1] = kNegZeroBits;
+	r = run_inst(s, fp_x_form(63, 0x00f, 3, 0, 1));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.fpr[3], kPosZeroBits);
+
+	s.fpr[1] = kPosInfBits;
+	r = run_inst(s, fp_x_form(63, 0x32f, 3, 0, 1));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.fpr[3], fbits(static_cast<double>(std::numeric_limits<s64>::max())));
+
+	s.fpr[1] = kNegInfBits;
+	r = run_inst(s, fp_x_form(63, 0x32f, 3, 0, 1));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.fpr[3], fbits(static_cast<double>(std::numeric_limits<s64>::min())));
+
+	s.fpr[1] = static_cast<u64>(std::numeric_limits<s64>::max());
+	r = run_inst(s, fp_x_form(63, 0x34e, 3, 0, 1));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.fpr[3], fbits(static_cast<double>(std::numeric_limits<s64>::max())));
+}
+
+TEST(PpuFp, LoadStoreSpecialBitPatterns)
+{
+	MemorySpace mem;
+	PpuState s{mem};
+
+	u8* m = s.mem.ptr(0x300);
+	store_be64(m, kQNaNBits);
+	store_be32(m + 8, 0x80000000u);
+	auto r = run_inst(s, fp_d_form(0x32, 3, 0, 0x300));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.fpr[3], kQNaNBits);
+
+	r = run_inst(s, fp_d_form(0x30, 4, 0, 0x308));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.fpr[4], kNegZeroBits);
+
+	s.fpr[5] = kPosInfBits;
+	r = run_inst(s, fp_d_form(0x34, 5, 0, 0x380));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(load_be32(s.mem.cptr(0x380)), 0x7f800000u);
+
+	s.fpr[6] = kMinDenormBits;
+	r = run_inst(s, fp_d_form(0x36, 6, 0, 0x390));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(load_be64(s.mem.cptr(0x390)), kMinDenormBits);
+
+	r = run_inst(s, fp_d_form(0x34, 6, 0, 0x398));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(load_be32(s.mem.cptr(0x398)), 0u);
 }

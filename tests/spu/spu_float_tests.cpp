@@ -20,6 +20,19 @@ VReg from_words(u32 w0, u32 w1, u32 w2, u32 w3)
 	return r;
 }
 
+constexpr u32 kF32PosZeroBits = 0x00000000u;
+constexpr u32 kF32NegZeroBits = 0x80000000u;
+constexpr u32 kF32OneBits = 0x3f800000u;
+constexpr u32 kF32NegOneBits = 0xbf800000u;
+constexpr u32 kF32PosInfBits = 0x7f800000u;
+constexpr u32 kF32NegInfBits = 0xff800000u;
+constexpr u32 kF32QNaNBits = 0x7fc00000u;
+
+inline bool is_nan_word(u32 bits)
+{
+	return (bits & 0x7f800000u) == 0x7f800000u && (bits & 0x007fffffu) != 0;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -337,4 +350,63 @@ TEST(SpuFloat, FscrReadWrite)
 	// FSCRRD clears the destination.
 	run_inst(st, enc3(SpuOpcode::FSCRRD, 12, 0, 0));
 	EXPECT_EQ(st.r[12], VReg{});
+}
+
+TEST(SpuFloat, SpecialValueArithmetic)
+{
+	SpuState st;
+	st.r[10] = from_words(kF32PosZeroBits, kF32NegZeroBits, kF32NegInfBits, kF32QNaNBits);
+	st.r[11] = from_words(kF32NegZeroBits, kF32NegZeroBits, kF32OneBits, kF32OneBits);
+
+	run_inst(st, enc3(SpuOpcode::FA, 12, 10, 11));
+	EXPECT_EQ(st.r[12].u32(0), kF32PosZeroBits);
+	EXPECT_EQ(st.r[12].u32(1), kF32NegZeroBits);
+	EXPECT_EQ(st.r[12].u32(2), kF32NegInfBits);
+	EXPECT_TRUE(is_nan_word(st.r[12].u32(3)));
+
+	run_inst(st, enc3(SpuOpcode::FS, 13, 10, 11));
+	EXPECT_EQ(st.r[13].u32(0), kF32PosZeroBits);
+	EXPECT_EQ(st.r[13].u32(1), kF32PosZeroBits);
+	EXPECT_EQ(st.r[13].u32(2), kF32NegInfBits);
+	EXPECT_TRUE(is_nan_word(st.r[13].u32(3)));
+
+	st.r[10] = from_words(kF32PosZeroBits, kF32OneBits, kF32NegInfBits, kF32QNaNBits);
+	st.r[11] = from_words(kF32NegOneBits, kF32NegZeroBits, kF32OneBits, kF32OneBits);
+	run_inst(st, enc3(SpuOpcode::FM, 14, 10, 11));
+	EXPECT_EQ(st.r[14].u32(0), kF32PosZeroBits);
+	EXPECT_EQ(st.r[14].u32(1), kF32PosZeroBits);
+	EXPECT_EQ(st.r[14].u32(2), kF32NegInfBits);
+	EXPECT_TRUE(is_nan_word(st.r[14].u32(3)));
+
+	st.r[10] = VReg::from32r(kF32OneBits);
+	st.r[11] = VReg::from32r(kF32OneBits);
+	st.r[6] = from_words(kF32NegZeroBits, kF32PosInfBits, kF32NegInfBits, kF32QNaNBits);
+	run_inst(st, enc4(SpuOpcode::FMA, 15, 10, 11, 6));
+	EXPECT_EQ(st.r[15].u32(0), kF32OneBits);
+	EXPECT_EQ(st.r[15].u32(1), kF32PosInfBits);
+	EXPECT_EQ(st.r[15].u32(2), kF32NegInfBits);
+	EXPECT_TRUE(is_nan_word(st.r[15].u32(3)));
+}
+
+TEST(SpuFloat, ConversionAndWidenNarrowEdges)
+{
+	SpuState st;
+	st.r[10] = from_words(kF32PosInfBits, kF32NegInfBits, kF32QNaNBits, kF32NegZeroBits);
+
+	run_inst(st, enc_rri(SpuOpcode::CFLTS, 12, 10, 155, 8));
+	EXPECT_EQ(st.r[12], from_words(0x80000000u, 0x80000000u, 0x80000000u, 0));
+
+	run_inst(st, enc_rri(SpuOpcode::CFLTU, 13, 10, 155, 8));
+	EXPECT_EQ(st.r[13], from_words(0xffffffffu, 0, 0, 0));
+
+	st.r[10] = from_words(0, kF32PosInfBits, 0, kF32NegZeroBits);
+	run_inst(st, enc3(SpuOpcode::FESD, 11, 10, 11));
+	EXPECT_EQ(st.r[11], VReg::from64(0x7ff0000000000000ull, 0x8000000000000000ull));
+
+	st.r[10] = VReg::from64(0x7ff8000000000000ull, 0xfff0000000000000ull);
+	run_inst(st, enc3(SpuOpcode::FRDS, 12, 10, 11));
+	EXPECT_EQ(st.r[12].u32(0), 0u);
+	EXPECT_TRUE(is_nan_word(st.r[12].u32(1)));
+	EXPECT_EQ(st.r[12].u32(2), 0u);
+	EXPECT_EQ(st.r[12].u32(3), kF32NegInfBits);
 }
