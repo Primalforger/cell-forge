@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -145,7 +146,9 @@ private:
 // and so the port assignment is a decision made in one place.
 class InputSystem {
 public:
-    explicit InputSystem(pad::PadSystem& pads);
+    using DeviceSourceFactory = std::function<std::unique_ptr<DeviceSource>(std::int64_t)>;
+
+    explicit InputSystem(pad::PadSystem& pads, DeviceSourceFactory factory = {});
     ~InputSystem();
 
     InputSystem(const InputSystem&) = delete;
@@ -162,6 +165,7 @@ private:
     struct Entry;
 
     pad::PadSystem& pads_;
+    DeviceSourceFactory factory_;
     std::vector<std::unique_ptr<Entry>> entries_;
     bool owns_subsystem_ = false;
 };

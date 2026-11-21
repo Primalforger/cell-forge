@@ -6,16 +6,20 @@
 #include "sdl_frame_presenter.h"
 #include "system_loop.h"
 
+#include "../input/bridge.h"
 #include "../input/sdl_controller.h"
 
 #include <fmt/format.h>
 
+#include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
 #include <memory>
+#include <sstream>
 #include <span>
 #include <string>
 #include <string_view>
@@ -92,6 +96,155 @@ bool parse_trace_filter(const std::string& text, cellforge::debug::TraceFilter& 
     return true;
 }
 
+cellforge::debug::ReplayInput make_replay_input(
+    std::uint32_t source, std::uint64_t tick, bool available,
+    const cellforge::input::sdl::DeviceSource& device_source,
+    const cellforge::input::sdl::Device& device)
+{
+    cellforge::debug::ReplayInput input;
+    input.source = source;
+    input.tick = tick;
+    input.available = available;
+    input.name = device_source.name();
+    input.vendor_id = device_source.vendor_id();
+    input.product_id = device_source.product_id();
+    input.has_accel = device_source.has_accel();
+    input.has_gyro = device_source.has_gyro();
+    input.has_rumble = device_source.has_rumble();
+    if (!available)
+    {
+        return input;
+    }
+    for (std::size_t i = 0;
+         i < cellforge::input::sdl::kSdlButtonCount && i < sizeof(input.buttons) * 8; ++i)
+    {
+        input.buttons |= device.buttons[i] ? (1u << i) : 0u;
+    }
+    for (std::size_t i = 0; i < input.axes.size(); ++i)
+    {
+        input.axes[i] = device.axes[i];
+    }
+    for (std::size_t i = 0; i < input.accel_bits.size(); ++i)
+    {
+        input.accel_bits[i] = std::bit_cast<std::uint32_t>(device.accel[i]);
+        input.gyro_bits[i] = std::bit_cast<std::uint32_t>(device.gyro[i]);
+    }
+    return input;
+}
+
+class RecordingDeviceSource final : public cellforge::input::sdl::DeviceSource
+{
+public:
+    RecordingDeviceSource(std::unique_ptr<cellforge::input::sdl::DeviceSource> real,
+                          std::vector<cellforge::debug::ReplayInput>* inputs,
+                          std::uint32_t source)
+        : real_(std::move(real)), inputs_(inputs), source_(source)
+    {
+    }
+
+    bool available() const override { return real_ && real_->available(); }
+    std::string name() const override { return real_ ? real_->name() : std::string{}; }
+    std::uint16_t vendor_id() const override { return real_ ? real_->vendor_id() : 0; }
+    std::uint16_t product_id() const override { return real_ ? real_->product_id() : 0; }
+    bool has_accel() const override { return real_ && real_->has_accel(); }
+    bool has_gyro() const override { return real_ && real_->has_gyro(); }
+    bool has_rumble() const override { return real_ && real_->has_rumble(); }
+
+    bool read(cellforge::input::sdl::Device& out) override
+    {
+        if (!real_)
+        {
+            inputs_->push_back(make_replay_input(source_, tick_++, false, *this, out));
+            return false;
+        }
+        const bool ok = real_->read(out);
+        inputs_->push_back(make_replay_input(source_, tick_++, ok, *this, out));
+        return ok;
+    }
+
+    bool rumble(std::uint8_t lowfreq, std::uint8_t highfreq) override
+    {
+        return real_ && real_->rumble(lowfreq, highfreq);
+    }
+
+private:
+    std::unique_ptr<cellforge::input::sdl::DeviceSource> real_;
+    std::vector<cellforge::debug::ReplayInput>* inputs_;
+    std::uint32_t source_ = 0;
+    std::uint64_t tick_ = 0;
+};
+
+class ReplayDeviceSource final : public cellforge::input::sdl::DeviceSource
+{
+public:
+    explicit ReplayDeviceSource(std::vector<cellforge::debug::ReplayInput> samples)
+        : samples_(std::move(samples))
+    {
+        if (!samples_.empty())
+        {
+            name_ = samples_.front().name;
+            vendor_id_ = samples_.front().vendor_id;
+            product_id_ = samples_.front().product_id;
+            has_accel_ = samples_.front().has_accel;
+            has_gyro_ = samples_.front().has_gyro;
+            has_rumble_ = samples_.front().has_rumble;
+        }
+    }
+
+    bool available() const override
+    {
+        return index_ < samples_.size() && samples_[index_].available;
+    }
+    std::string name() const override { return name_; }
+    std::uint16_t vendor_id() const override { return vendor_id_; }
+    std::uint16_t product_id() const override { return product_id_; }
+    bool has_accel() const override { return has_accel_; }
+    bool has_gyro() const override { return has_gyro_; }
+    bool has_rumble() const override { return has_rumble_; }
+
+    bool read(cellforge::input::sdl::Device& out) override
+    {
+        if (!available())
+        {
+            if (index_ < samples_.size())
+            {
+                ++index_;
+            }
+            return false;
+        }
+        const cellforge::debug::ReplayInput& sample = samples_[index_++];
+        out = cellforge::input::sdl::Device{};
+        for (std::size_t i = 0; i < out.buttons.size(); ++i)
+        {
+            out.buttons[i] = (sample.buttons & (1u << i)) != 0;
+        }
+        for (std::size_t i = 0; i < out.axes.size(); ++i)
+        {
+            out.axes[i] = sample.axes[i];
+        }
+        for (std::size_t i = 0; i < sample.accel_bits.size(); ++i)
+        {
+            out.accel[i] = std::bit_cast<float>(sample.accel_bits[i]);
+            out.gyro[i] = std::bit_cast<float>(sample.gyro_bits[i]);
+        }
+        out.has_accel = sample.has_accel;
+        out.has_gyro = sample.has_gyro;
+        return true;
+    }
+
+    bool rumble(std::uint8_t, std::uint8_t) override { return false; }
+
+private:
+    std::vector<cellforge::debug::ReplayInput> samples_;
+    std::size_t index_ = 0;
+    std::string name_;
+    std::uint16_t vendor_id_ = 0;
+    std::uint16_t product_id_ = 0;
+    bool has_accel_ = false;
+    bool has_gyro_ = false;
+    bool has_rumble_ = false;
+};
+
 struct Options
 {
     bool version = false;
@@ -122,6 +275,11 @@ struct Options
     std::size_t trace_limit = cellforge::debug::kDefaultTraceEntries;
     std::vector<cellforge::debug::TraceFilter> trace_filters;
     std::string trace_out;
+    std::string replay_record;
+    std::string replay_playback;
+    std::string replay_id = "manual";
+    std::uint64_t replay_clock_sec = 0;
+    std::uint64_t replay_clock_nsec = 0;
     bool window = false;
     bool audio = false;
 };
@@ -153,6 +311,10 @@ void print_banner() {
     fmt::print("  --trace-filter <f>=<v>    filter records; repeatable (a,b,c,d,detail)\n");
     fmt::print("      numeric <v> accepts <u32> or <u32>:<u32>; detail accepts a substring\n");
     fmt::print("  --trace-out <out.json>    write the combined debug trace\n");
+    fmt::print("  --replay-record <out.rp>  write a deterministic replay package\n");
+    fmt::print("  --replay-play <in.rp>     replay a recorded package and verify it\n");
+    fmt::print("  --replay-id <name>        replay session id (default manual)\n");
+    fmt::print("  --replay-clock <s>:<ns>   fixed guest clock for a replay session\n");
     fmt::print("  --run-frames <n>          run a paced host loop for n completed frames\n");
     fmt::print("  --window                  present completed frames in an SDL window\n");
     fmt::print("  --audio                   pump host audio from the system loop\n");
@@ -169,6 +331,7 @@ bool parse_options(int argc, char* argv[], Options& options, std::string& error)
     std::string watch_text;
     std::string trace_limit_text;
     std::string trace_filter_text;
+    std::string replay_clock_text;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         if (arg == "--version") {
@@ -462,6 +625,43 @@ bool parse_options(int argc, char* argv[], Options& options, std::string& error)
             options.trace_filters.push_back(filter);
             continue;
         }
+        matched = take("--replay-record", options.replay_record);
+        if (matched < 0) {
+            return false;
+        }
+        if (matched > 0) {
+            continue;
+        }
+        matched = take("--replay-play", options.replay_playback);
+        if (matched < 0) {
+            return false;
+        }
+        if (matched > 0) {
+            continue;
+        }
+        matched = take("--replay-id", options.replay_id);
+        if (matched < 0) {
+            return false;
+        }
+        if (matched > 0) {
+            continue;
+        }
+        matched = take("--replay-clock", replay_clock_text);
+        if (matched < 0) {
+            return false;
+        }
+        if (matched > 0) {
+            const auto colon = replay_clock_text.find(':');
+            if (colon == std::string::npos ||
+                !cellforge::debug::parse_dec_u64(replay_clock_text.substr(0, colon),
+                                                  options.replay_clock_sec) ||
+                !cellforge::debug::parse_dec_u64(replay_clock_text.substr(colon + 1),
+                                                  options.replay_clock_nsec)) {
+                error = "--replay-clock requires <seconds>:<nanoseconds>";
+                return false;
+            }
+            continue;
+        }
         matched = take("--run-frames", frames_text);
         if (matched < 0) {
             return false;
@@ -493,6 +693,10 @@ bool parse_options(int argc, char* argv[], Options& options, std::string& error)
     }
     if ((options.window || options.audio) && options.run_frames == 0) {
         error = "--window and --audio require --run-frames";
+        return false;
+    }
+    if (!options.replay_record.empty() && !options.replay_playback.empty()) {
+        error = "--replay-record and --replay-play are mutually exclusive";
         return false;
     }
     return true;
@@ -704,9 +908,43 @@ int main(int argc, char* argv[]) {
     if (!options.audio_probe.empty()) {
         return run_audio_probe(options.audio_probe);
     }
+    cellforge::debug::ReplaySession replay_session;
+    bool replay_playing = false;
+    if (!options.replay_playback.empty()) {
+        std::ifstream in(options.replay_playback, std::ios::binary);
+        if (!in) {
+            fmt::print("error: could not open replay package {}\n", options.replay_playback);
+            return 1;
+        }
+        std::ostringstream buffer;
+        buffer << in.rdbuf();
+        if (!cellforge::debug::parse_replay_text(buffer.str(), replay_session, error)) {
+            fmt::print("error: {}\n", error);
+            return 1;
+        }
+        replay_playing = true;
+        if (options.image.empty()) {
+            options.image = replay_session.image;
+        } else if (options.image != replay_session.image) {
+            fmt::print("error: replay package image does not match {}\n", options.image);
+            return 1;
+        }
+        if (options.max_steps == 0 && replay_session.max_steps != 0) {
+            options.max_steps = replay_session.max_steps;
+        }
+    }
     if (options.image.empty()) {
         print_banner();
         return 1;
+    }
+    if (!options.replay_record.empty()) {
+        replay_session.id = options.replay_id;
+        replay_session.image = options.image;
+        replay_session.image_kind = "elf";
+        replay_session.clock_sec = options.replay_clock_sec;
+        replay_session.clock_nsec = options.replay_clock_nsec;
+        replay_session.step_time_ns = 1;
+        replay_session.trace_entries = cellforge::debug::kDefaultTraceEntries;
     }
 
     const bool debug_run = !options.capture_rsx.empty() || !options.dump_frame.empty() ||
@@ -716,14 +954,63 @@ int main(int argc, char* argv[]) {
                            options.trace_ppu || options.trace_spu || options.trace_dma ||
                            options.trace_mailbox || options.trace_syscalls ||
                            options.trace_rsx || !options.trace_filters.empty() ||
-                           !options.trace_out.empty();
+                           !options.trace_out.empty() || !options.replay_record.empty() ||
+                           replay_playing;
     const std::uint64_t max_steps =
         options.max_steps != 0
             ? options.max_steps
             : options.run_frames != 0 ? 1ull << 28 : debug_run ? 1ull << 26 : 1ull << 22;
 
     cellforge::EmulatedDevices devices;
-    cellforge::input::sdl::InputSystem input(devices.pad());
+    std::vector<cellforge::debug::ReplayInput> recorded_inputs;
+    std::unique_ptr<cellforge::input::sdl::InputSystem> input;
+    std::vector<std::unique_ptr<cellforge::input::sdl::Controller>> replay_controllers;
+    std::vector<std::unique_ptr<cellforge::input::PadBridge>> replay_bridges;
+    if (replay_playing) {
+        std::uint32_t max_source = 0;
+        for (const auto& sample : replay_session.inputs) {
+            max_source = std::max(max_source, sample.source + 1);
+        }
+        for (std::uint32_t source = 0; source < max_source; ++source) {
+            std::vector<cellforge::debug::ReplayInput> samples;
+            for (const auto& sample : replay_session.inputs) {
+                if (sample.source == source) {
+                    samples.push_back(sample);
+                }
+            }
+            if (samples.empty() || replay_bridges.size() >= cellforge::pad::kCellMaxPads) {
+                continue;
+            }
+            auto replay_source = std::make_unique<ReplayDeviceSource>(std::move(samples));
+            replay_controllers.push_back(
+                std::make_unique<cellforge::input::sdl::Controller>(std::move(replay_source)));
+            replay_bridges.push_back(std::make_unique<cellforge::input::PadBridge>(
+                devices.pad(), static_cast<std::uint32_t>(replay_bridges.size())));
+        }
+    } else {
+        cellforge::input::sdl::InputSystem::DeviceSourceFactory factory;
+        if (!options.replay_record.empty()) {
+            std::uint32_t next_source = 0;
+            factory = [&recorded_inputs, next_source](std::int64_t id) mutable {
+                return std::make_unique<RecordingDeviceSource>(
+                    cellforge::input::sdl::make_sdl_device_source(id), &recorded_inputs,
+                    next_source++);
+            };
+        }
+        input = std::make_unique<cellforge::input::sdl::InputSystem>(devices.pad(),
+                                                                     std::move(factory));
+    }
+    const auto poll_input = [&] {
+        if (replay_playing) {
+            for (std::size_t i = 0; i < replay_bridges.size(); ++i) {
+                if (replay_bridges[i]->poll(*replay_controllers[i])) {
+                    replay_bridges[i]->sync_actuators(*replay_controllers[i]);
+                }
+            }
+        } else if (input) {
+            input->poll();
+        }
+    };
 
     std::unique_ptr<cellforge::audio::SdlAudioSink> audio_sink;
     std::unique_ptr<cellforge::audio::HostAudioOutput> audio_output;
@@ -756,7 +1043,7 @@ int main(int argc, char* argv[]) {
         cellforge::SystemLoop::Config config;
         config.max_frames = options.run_frames;
         cellforge::SystemLoop::Hooks hooks;
-        hooks.pump_input = [&input] { input.poll(); };
+        hooks.pump_input = poll_input;
         if (audio_ready) {
             hooks.pump_audio = [&] {
                 if (audio_bridge)
@@ -793,7 +1080,7 @@ int main(int argc, char* argv[]) {
             return loop.on_frame(view);
         });
     } else {
-        devices.set_host_tick([&input] { input.poll(); });
+        devices.set_host_tick(poll_input);
     }
 
     cellforge::DebugOptions debug;
@@ -810,6 +1097,14 @@ int main(int argc, char* argv[]) {
     debug.trace.rsx = options.trace_rsx;
     debug.trace.entries = options.trace_limit;
     debug.trace.filters = options.trace_filters;
+    if (!options.replay_record.empty()) {
+        debug.replay.mode = cellforge::debug::ReplayMode::Record;
+        debug.replay.session = replay_session;
+        debug.replay.recording = &recorded_inputs;
+    } else if (replay_playing) {
+        debug.replay.mode = cellforge::debug::ReplayMode::Playback;
+        debug.replay.session = replay_session;
+    }
     const cellforge::BootResult r =
         cellforge::boot_image(options.image, max_steps, &devices,
                                options.ppu_dump_instructions,
@@ -824,6 +1119,29 @@ int main(int argc, char* argv[]) {
         fmt::print("system loop  : {}\n", loop.stats_json());
 
     bool missing_artifact = false;
+    if (!options.replay_record.empty()) {
+        if (!r.replay_session_valid) {
+            fmt::print("replay record: no session was captured\n");
+            missing_artifact = true;
+        } else if (!write_text(options.replay_record,
+                               cellforge::debug::to_replay_text(r.replay_session))) {
+            fmt::print("replay record: could not write {}\n", options.replay_record);
+            return 1;
+        } else {
+            fmt::print("replay record: {}\n", options.replay_record);
+        }
+    }
+    if (replay_playing) {
+        if (!r.replay_session_valid) {
+            fmt::print("replay       : no session was produced\n");
+            missing_artifact = true;
+        } else if (!r.replay_mismatch.empty()) {
+            fmt::print("replay       : mismatch ({})\n", r.replay_mismatch);
+            missing_artifact = true;
+        } else {
+            fmt::print("replay       : matched {}\n", replay_session.id);
+        }
+    }
     if (!options.capture_rsx.empty()) {
         if (r.rsx_first_shader_capture_json.empty()) {
             fmt::print("RSX capture : no draw was captured\n");

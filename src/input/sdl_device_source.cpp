@@ -3,6 +3,8 @@
 #include "bridge.h"
 #include "sdl_controller.h"
 
+#include <utility>
+
 // ---------------------------------------------------------------------------
 // The one file in the input chain that talks to SDL.
 //
@@ -154,7 +156,8 @@ struct InputSystem::Entry
     PadBridge bridge;
 };
 
-InputSystem::InputSystem(pad::PadSystem& pads) : pads_(pads)
+InputSystem::InputSystem(pad::PadSystem& pads, DeviceSourceFactory factory)
+    : pads_(pads), factory_(std::move(factory))
 {
     // SDL's gamepad subsystem is process-global, so this owns it for as long as it
     // lives rather than leaving it to whoever created the InputSystem. SDL_Init is
@@ -219,7 +222,8 @@ void InputSystem::poll()
         if (claimed)
             continue;
 
-        auto controller = std::make_unique<Controller>(make_sdl_device_source(id));
+        auto source = factory_ ? factory_(id) : make_sdl_device_source(id);
+        auto controller = std::make_unique<Controller>(std::move(source));
         HostState state;
         if (!controller->poll(state))
             continue; // present but not something this host can drive

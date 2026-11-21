@@ -12,7 +12,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 1669 tests)
+- Unit testing (GoogleTest, 1673 tests)
 - Basic CLI executable
 
 Implemented so far:
@@ -1425,6 +1425,14 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   substring; filters on enabled streams are ANDed, and exports include the
   active filters plus per-stream `filtered` counts. Disabled streams remain
   no-ops. Three focused filter tests and the full 1,669-test suite pass.
+- DBG-07 adds opt-in deterministic replay packages. `--replay-record <out.rp>`
+  writes the image identity, storage seed hash, launch and clock inputs, host
+  input samples, and expected run state plus a bounded syscall/DMA/scheduler
+  trace digest; `--replay-play <in.rp>` restores those inputs and reports a
+  named match or a field-specific mismatch with exit code 2. Replay packages do
+  not replace the debug traces, which remain audit evidence rather than an
+  authoritative event log. Normal boots remain unchanged. Four focused replay
+  tests and the full 1,673-test suite pass.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
   <output.json> <path-to-gs_gcm_cube.elf>`.
@@ -1435,6 +1443,10 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   --trace-syscalls --trace-rsx --trace-limit 1024
   --trace-filter a=0x100:0x200 --trace-filter detail=put
   --trace-out <trace.json> <image>`.
+- Replay commands: `cellforge.exe --replay-record <out.rp> --replay-id smoke
+  --replay-clock 123:456 --max-steps 16 <image>` records a package, then
+  `cellforge.exe --replay-play <in.rp>` restores it and verifies the recorded
+  state. The image path in the package must match the replay boot.
 - Audio probe: `cellforge.exe --audio-probe <audio.json>` opens the default
   playback device, pushes 128 stereo blocks, drains, shuts down, and writes the
   buffer/lifecycle statistics as JSON.

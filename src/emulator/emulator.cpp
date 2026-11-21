@@ -266,6 +266,96 @@ void apply_debug_result(BootResult& r, const kernel::KernelRunResult& run)
 	r.debug_watchpoint_thread = run.debug_watchpoint_thread;
 }
 
+std::uint64_t replay_clock_sec = 0;
+std::uint64_t replay_clock_nsec = 0;
+
+void replay_clock_now(std::uint64_t& sec, std::uint64_t& nsec)
+{
+	sec = replay_clock_sec;
+	nsec = replay_clock_nsec;
+}
+
+std::uint64_t hash_image(const std::uint8_t* data, std::size_t size)
+{
+	if (size == 0)
+	{
+		return debug::replay_hash({});
+	}
+	return debug::replay_hash(std::string_view(reinterpret_cast<const char*>(data), size));
+}
+
+std::uint64_t hash_storage_seed(const kernel::StorageSeed& seed)
+{
+	std::ostringstream out;
+	for (const kernel::StorageSeedEntry& entry : seed.entries)
+	{
+		out << "e:" << entry.path << '\0' << entry.source_path << '\0' << entry.size << ':'
+		    << (entry.directory ? 1 : 0) << '\n';
+	}
+	for (const kernel::StorageSeedFile& file : seed.files)
+	{
+		out << "f:" << file.path << '\0' << hash_image(file.data.data(), file.data.size()) << ':'
+		    << file.data.size() << '\n';
+	}
+	for (const auto& param : seed.params)
+	{
+		out << "p:" << param.first << '\0' << param.second << '\n';
+	}
+	return debug::replay_hash(out.str());
+}
+
+void finalize_replay_session(BootResult& r, const DebugOptions& debug,
+                             const EmulatedDevices& devices, const std::uint8_t* elf,
+                             std::size_t size, std::uint64_t max_steps,
+                             const std::string& trace_json, const std::string& thread_dump)
+{
+	if (debug.replay.mode == debug::ReplayMode::Off)
+	{
+		return;
+	}
+	debug::ReplaySession session = debug.replay.session;
+	session.schema = debug::kReplaySchema;
+	if (session.id.empty())
+	{
+		session.id = "manual";
+	}
+	session.image_hash = hash_image(elf, size);
+	session.title_id = devices.title_id();
+	session.storage_hash = hash_storage_seed(devices.storage_seed());
+	session.max_steps = max_steps;
+	session.step_time_ns = debug.replay.session.step_time_ns != 0
+	                           ? debug.replay.session.step_time_ns
+	                           : 1;
+	session.trace_entries = debug.replay.session.trace_entries != 0
+	                            ? debug.replay.session.trace_entries
+	                            : debug::kDefaultTraceEntries;
+	session.inputs = debug.replay.recording != nullptr ? *debug.replay.recording
+	                                                 : debug.replay.session.inputs;
+
+	debug::ReplaySummary summary;
+	summary.steps = r.steps;
+	summary.final_pc = r.final_pc;
+	summary.exit_code = r.exit_code;
+	summary.halted = r.halted;
+	summary.exited = r.exited;
+	summary.step_limit = r.step_limit;
+	summary.stopped = r.stopped;
+	summary.illegal = r.illegal;
+	summary.rsx_flip_count = r.rsx_flip_count;
+	std::ostringstream digest_input;
+	digest_input << trace_json << '\n' << thread_dump;
+	summary.trace_digest = debug::replay_hash(digest_input.str());
+	summary.digest = debug::replay_summary_digest(summary);
+	session.expected = summary;
+
+	r.replay_session = std::move(session);
+	r.replay_session_valid = true;
+	if (debug.replay.mode == debug::ReplayMode::Playback)
+	{
+		r.replay_mismatch = debug::replay_mismatch(debug.replay.session, r.replay_session);
+	}
+}
+
 spu::SpuRunResult run_spu_with_debug(spu::SpuState& state, std::uint64_t max_steps,
                                       const DebugOptions& debug,
                                       ::cellforge::debug::TraceRecorder& trace, BootResult& r)
@@ -365,6 +455,10 @@ BootResult boot_decrypted_self(const loader::SelfDecryptResult& decrypted,
 	booted.self_revision = result.self_revision;
 	booted.self_program_type = result.self_program_type;
 	booted.self_program_version = result.self_program_version;
+	if (booted.replay_session_valid)
+	{
+		booted.replay_session.image_kind = "self";
+	}
 	return booted;
 }
 
@@ -380,6 +474,8 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 	{
 		return r;
 	}
+	const bool replay_active = debug.replay.mode != debug::ReplayMode::Off;
+	const std::uint64_t image_hash = hash_image(elf, size);
 
 	// The registry is populated even for a run that never calls a module, so
 	// that a caller holding this instance sees the same set of modules
@@ -508,7 +604,15 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 		// Advance the guest clock with retired instructions. Without this the
 		// virtual clock only moves when every thread is blocked, which never
 		// happens on a title whose worker threads busy-wait on an usleep loop.
-		kern.set_step_time(1);
+		kern.set_step_time(replay_active && debug.replay.session.step_time_ns != 0
+		                       ? debug.replay.session.step_time_ns
+		                       : 1);
+		if (replay_active)
+		{
+			replay_clock_sec = debug.replay.session.clock_sec;
+			replay_clock_nsec = debug.replay.session.clock_nsec;
+			kern.set_clock(replay_clock_now);
+		}
 		if (devs.frame_callback())
 			kern.set_frame_callback(devs.frame_callback());
 		kern.set_storage_seed(devs.storage_seed());
@@ -522,6 +626,17 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 		kernel_debug.watch_ea = debug.watch_ea;
 		kernel_debug.watch_bytes = debug.watch_bytes;
 		kernel_debug.trace = debug.trace;
+		if (replay_active)
+		{
+			kernel_debug.trace.ppu = true;
+			kernel_debug.trace.spu = true;
+			kernel_debug.trace.dma = true;
+			kernel_debug.trace.mailbox = true;
+			kernel_debug.trace.syscall = true;
+			kernel_debug.trace.entries = debug.replay.session.trace_entries != 0
+			                                 ? debug.replay.session.trace_entries
+			                                 : debug::kDefaultTraceEntries;
+		}
 		kern.set_debug_options(kernel_debug);
 		const kernel::KernelRunResult run = kern.run(state, max_steps);
 		apply_debug_result(r, run);
@@ -562,10 +677,20 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 		r.rsx_first_cpu_frame_ppm = kern.cell_gcm_first_cpu_frame_ppm();
 		r.rsx_stats_json = kern.cell_gcm_stats_json();
 		r.rsx_command_trace_json = kern.cell_gcm_command_trace_json();
+		std::string replay_trace_json;
+		std::string replay_thread_dump;
+		if (replay_active)
+		{
+			replay_trace_json = kern.debug_trace().to_json();
+			replay_thread_dump = kern.thread_dump();
+		}
 		if (debug.trace.any())
 		{
-			r.debug_trace_json = kern.debug_trace().to_json(
-			    debug.trace.rsx ? r.rsx_command_trace_json : std::string{});
+			r.debug_trace_json = replay_active
+			                         ? replay_trace_json
+			                         : kern.debug_trace().to_json(
+			                               debug.trace.rsx ? r.rsx_command_trace_json
+			                                               : std::string{});
 		}
 		for (std::uint32_t slot = 0; slot < 4; ++slot)
 		{
@@ -593,6 +718,8 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 		r.exit_code = run.exit_code;
 		r.syscall_unhandled = run.unhandled_syscall;
 		r.cpu_signal = run.syscall_id;
+		finalize_replay_session(r, debug, devs, elf, size, max_steps, replay_trace_json,
+		                        replay_thread_dump);
 		devs.set_storage_seed(kern.storage_snapshot());
 		if (run.illegal)
 		{
@@ -662,7 +789,17 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 
 	if (is_spu)
 	{
-		::cellforge::debug::TraceRecorder trace(debug.trace);
+		debug::TraceConfig spu_trace_config = debug.trace;
+		if (replay_active)
+		{
+			spu_trace_config.spu = true;
+			spu_trace_config.dma = true;
+			spu_trace_config.mailbox = true;
+			spu_trace_config.entries = debug.replay.session.trace_entries != 0
+			                               ? debug.replay.session.trace_entries
+			                               : debug::kDefaultTraceEntries;
+		}
+		::cellforge::debug::TraceRecorder trace(spu_trace_config);
 		memory::MemorySpace mem;
 		spu::SpuState state;
 		state.attach_memory(&mem);
@@ -682,16 +819,22 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 		state.trace = &trace;
 		state.trace_slot = 0;
 		const spu::SpuRunResult run = run_spu_with_debug(state, max_steps, debug, trace, r);
+		std::string replay_trace_json;
+		std::string replay_thread_dump;
+		if (replay_active)
+		{
+			replay_trace_json = trace.to_json();
+		}
 		if (debug.trace.any())
 		{
-			r.debug_trace_json = trace.to_json();
+			r.debug_trace_json = replay_active ? replay_trace_json : trace.to_json();
 		}
 		r.halted = run.halted;
 		r.illegal = run.illegal;
 		r.step_limit = run.step_limit;
 		r.steps = run.steps;
 		r.cpu_signal = run.signal;
-		if (debug.dump_threads)
+		if (debug.dump_threads || replay_active)
 		{
 			std::ostringstream dump;
 			dump << "threads: total=0 ready=0 current=0\n"
@@ -699,7 +842,14 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 			     << "spu 0: id=0 alive=1 isolated=0 pc=0x" << std::hex << std::setw(8)
 			     << std::setfill('0') << state.pc << " halted=" << std::dec
 			     << (state.halted ? 1 : 0) << " signal=" << state.signal_code << '\n';
-			r.thread_dump = dump.str();
+			if (replay_active)
+			{
+				replay_thread_dump = dump.str();
+			}
+			if (debug.dump_threads)
+			{
+				r.thread_dump = dump.str();
+			}
 		}
 		if (spu_dump_instructions != 0)
 		{
@@ -715,6 +865,8 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 			                                     : static_cast<std::uint32_t>(memory_dump_bytes);
 			r.memory_dump = memory::memory_dump(mem, memory_dump_ea, dump_bytes);
 		}
+		finalize_replay_session(r, debug, devs, elf, size, max_steps, replay_trace_json,
+		                        replay_thread_dump);
 		r.ok = true;
 		return r;
 	}
@@ -765,6 +917,10 @@ BootResult boot_image(const std::string& path, std::uint64_t max_steps,
 		                             spu_dump_instructions, memory_dump_ea, memory_dump_bytes,
 		                             debug);
 		result.was_iso = true;
+		if (result.replay_session_valid)
+		{
+			result.replay_session.image_kind = "iso";
+		}
 		return result;
 	}
 

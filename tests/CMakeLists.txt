@@ -7,6 +7,7 @@ add_executable(cellforge_tests
     emulator/memory_dump_tests.cpp
     emulator/debug_tests.cpp
     debug/debug_trace_tests.cpp
+    debug/replay_tests.cpp
     spu/spu_decoder_tests.cpp
     spu/spu_disassembler_tests.cpp
 
