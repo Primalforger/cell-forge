@@ -25,6 +25,7 @@ add_executable(cellforge_tests
     emulator/kernel_shape_benchmark_tests.cpp
     emulator/workload_execution_interface_tests.cpp
     emulator/spu_ir_translation_tests.cpp
+    emulator/cuda_result_comparison_tests.cpp
     emulator/ppu_dump_tests.cpp
     emulator/spu_dump_tests.cpp
     emulator/memory_dump_tests.cpp

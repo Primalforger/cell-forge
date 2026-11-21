@@ -14,7 +14,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1811 tests across four labeled tiers)
+- Testing (GoogleTest, 1816 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1624,6 +1624,16 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   the full 1,811-test suite pass; no GPU execution path, wall-clock timing, host
   utilization, FPS/Hz, latency or speedup claim, benchmark TSV schema change,
   or capture artifact was added.
+- CUDA-14 adds a header-only comparison model for abstract interpreter, CPU JIT,
+  single-CUDA, and batched-CUDA result records across registers, local store,
+  memory, DMA, channels, and status. The single/batched CUDA labels are record
+  roles only; the model validates metadata, compares deterministic state
+  digests, reports mismatches in canonical domain order, and emits stable JSON
+  without executing CUDA, registering adapters, changing runtime modes, or
+  altering emulator semantics. Five focused comparison tests and the full
+  1,816-test suite pass; no toolkit dependency, GPU execution path, wall-clock
+  timing, host utilization, FPS/Hz, latency or speedup claim, benchmark TSV
+  schema change, or capture artifact was added.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
 
