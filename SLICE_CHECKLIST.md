@@ -94,7 +94,7 @@ exposing host sockets. This snapshot follows the repository state on
 
 ## Active slice
 
-CUDA-21 - Cache measured workload results by workload hash and hardware configuration.
+CUDA-22 - Add optional game profiles for known workloads, safe backends, batching, timing adjustments, and compatibility flags.
 
 ## Last completed slice
 
@@ -282,6 +282,26 @@ exercise explicit SPU synchronization retirements, and can be reused as the
 synchronization shape for a later CUDA comparison. Tier counts are now 506
 unit, 1,178 component, 99 integration, and 13 differential, with 1,796 tests
 total.
+
+### CUDA-21 - Cache measured workload results by workload hash and hardware configuration.
+
+- [x] Added a header-only bounded result cache keyed by workload hash,
+  profile/comparison digests, I/O digests, and a hashed hardware configuration.
+- [x] Added bounded abstract cost-unit records with best-backend selection,
+  deterministic updates, least-recently-used eviction, and hit, miss, insert,
+  update, eviction, and write counters.
+- [x] Added explicit invalid input/capacity rejection, record and key validation,
+  bounded names and sample counts, overflow guards, and stable timing-free JSON.
+- [x] Kept the model isolated from runtime coupling, adapter registration,
+  scheduler execution, toolkit dependencies, GPU execution paths, wall-clock
+  timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic
+  changes, benchmark TSV schema changes, or capture artifacts.
+
+**Acceptance:** met for CUDA-21 as a CPU-only result cache model. The cache stores
+bounded abstract records under deterministic workload and hardware identity keys,
+selects advisory backends from cost units, and exposes counters and rejections
+without execution coupling. Tier counts are now 506 unit, 1,233 component, 99
+integration, and 13 differential, with 1,851 tests total.
 
 ### CUDA-20 - Add residency tracking and reduce transfers across consecutive eligible workloads.
 
@@ -1609,8 +1629,13 @@ matches the CPU reference within the documented tolerance, and a
   steps, explicit rejections, overflow checks, and stable timing-free JSON; tier
   counts are 506 unit, 1,228 component, 99 integration, and 13 differential,
   with 1,846 tests total.
-- [ ] CUDA-21 — Cache measured workload results by workload hash and hardware
-  configuration.
+- [x] CUDA-21 — Cache measured workload results by workload hash and hardware
+  configuration. Implemented as a header-only bounded result cache with hashed
+  hardware identity, workload/profile/comparison/I/O digests, abstract cost-unit
+  records, advisory best-backend selection, deterministic updates,
+  least-recently-used eviction, counters, explicit rejections, overflow checks,
+  and stable timing-free JSON; tier counts are 506 unit, 1,233 component, 99
+  integration, and 13 differential, with 1,851 tests total.
 - [ ] CUDA-22 — Add optional game profiles for known workloads, safe backends,
   batching, timing adjustments, and compatibility flags.
 - [ ] CUDA-23 — Add specialized adapters only when profiling demonstrates a
@@ -1739,4 +1764,5 @@ The checklist above carries the full roadmap into actionable slices:
 | 2026-11-21 | CUDA-18 predicted workload cost | Added a header-only deterministic predicted-cost model with bounded CPU decode, execute, and memory accounts plus GPU submission, transfer, kernel, and synchronization accounts. Added integer weights, overflow rejection, profile/classification validation, batched submission amortization, classifier-CPU rejection, strict profitability, explicit offload decisions, and stable timing-free JSON. Kept the model isolated from runtime coupling, adapter registration, scheduler execution, toolkit dependencies, GPU execution paths, wall-clock timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic changes, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `PredictedWorkloadCost` tests passed; tier counts are 506 unit, 1,218 component, 99 integration, and 13 differential; full 1,836-test suite passed. |
 | 2026-11-21 | CUDA-19 workload execution queue | Added a header-only bounded queue model for correctness-gated offload work with stream-indexed batches, explicit rejection decisions, deterministic submitted/completed states, persistent buffer descriptor reuse, saved transfer accounting, overflow rejection, and stable timing-free JSON. Kept the model isolated from runtime coupling, adapter registration, scheduler execution, toolkit dependencies, GPU execution paths, host threads or callbacks, wall-clock timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic changes, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `WorkloadExecutionQueue` tests passed; tier counts are 506 unit, 1,223 component, 99 integration, and 13 differential; full 1,841-test suite passed. |
 | 2026-11-21 | CUDA-20 residency tracking | Added a header-only bounded residency model over accepted correctness-gated queues with deterministic least-recently-used eviction, retained buffer counts, avoided byte accounting, duplicate request suppression, per-workload steps, resident entry use counts, explicit rejections, overflow checks, and stable timing-free JSON. Kept the model isolated from runtime coupling, adapter registration, scheduler execution, toolkit dependencies, GPU execution paths, handles, host threads or callbacks, wall-clock timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic changes, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `WorkloadResidencyTracker` tests passed; tier counts are 506 unit, 1,228 component, 99 integration, and 13 differential; full 1,846-test suite passed. |
+| 2026-11-21 | CUDA-21 workload result cache | Added a header-only bounded result cache keyed by workload hash, profile/comparison/I/O digests, and hashed hardware configuration. Added bounded abstract cost-unit records, advisory best-backend selection, deterministic updates, least-recently-used eviction, hit/miss/insert/update/eviction/write counters, explicit invalid input/capacity rejection, bounded names and sample counts, overflow guards, and stable timing-free JSON. Kept the model isolated from runtime coupling, adapter registration, scheduler execution, toolkit dependencies, GPU execution paths, wall-clock timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic changes, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `WorkloadResultCache` tests passed; tier counts are 506 unit, 1,233 component, 99 integration, and 13 differential; full 1,851-test suite passed. |
 

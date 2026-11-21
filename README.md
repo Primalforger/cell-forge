@@ -14,7 +14,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1846 tests across four labeled tiers)
+- Testing (GoogleTest, 1851 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1691,6 +1691,17 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   callbacks, wall-clock timing, host utilization, FPS/Hz,
   latency or speedup claim, emulator semantic change, benchmark TSV schema
   change, or capture artifact was added.
+- CUDA-21 adds a header-only CPU-only workload result cache model keyed by
+  workload hash, profile/comparison digests, and a hashed hardware configuration.
+  It stores bounded abstract cost-unit records, selects a best backend from
+  those units, updates existing entries deterministically, evicts
+  least-recently-used entries at capacity, counts hits/misses/inserts/updates,
+  rejects invalid inputs and capacities, and emits stable timing-free JSON. Five
+  focused cache tests and the full 1,851-test suite pass; no toolkit dependency,
+  GPU execution path, runtime coupling, adapter registration, scheduler
+  execution, wall-clock timing, host utilization, FPS/Hz, latency or speedup
+  claim, emulator semantic change, benchmark TSV schema change, or capture
+  artifact was added.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
 
