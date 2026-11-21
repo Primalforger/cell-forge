@@ -15,6 +15,7 @@ struct PpuRunResult
 	bool blocked = false;  // a far jump parked the thread
 	bool step_limit = false;
 	bool fetch_fault = false;
+	bool memory_fault = false;
 	u32 illegal_pc = 0;
 	u32 illegal_word = 0;
 	u64 steps = 0;

@@ -54,6 +54,8 @@ struct BootResult
 	std::string watched_import;
 	bool step_limit = false; // step budget exhausted
 	bool stopped = false;    // host frame callback stopped the run cleanly
+	bool deadlock = false;
+	bool memory_fault = false;
 	std::uint64_t steps = 0;
 	std::uint32_t final_pc = 0; // PPU NIA of the active thread when the run stopped
 
@@ -125,6 +127,8 @@ struct BootResult
 
 	std::string error;
 };
+
+std::string format_termination(const BootResult& r);
 
 // Detect whether `elf` is a PPU or SPU image and boot it: load all PT_LOAD
 // segments into the CPU's memory model (PPU main RAM / SPU local store), set

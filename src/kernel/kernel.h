@@ -1136,6 +1136,7 @@ struct KernelRunResult
 	bool unhandled_syscall = false;  // Halted on unknown/unimplemented syscall
 	bool illegal = false;
 	bool fetch_fault = false;        // `illegal` came from the fetch, not decode/dispatch
+	bool memory_fault = false;
 	u32 illegal_pc = 0;              // fetch address when `illegal`
 	u32 illegal_word = 0;            // guest instruction word at `illegal_pc`
 	u64 illegal_lr = 0;

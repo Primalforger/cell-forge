@@ -203,6 +203,7 @@ TEST(PpuControl, MisalignedFetch)
 	s.nia = 2;
 	auto r = ppu_run(s, 4);
 	EXPECT_TRUE(r.illegal);
+	EXPECT_TRUE(r.memory_fault);
 	EXPECT_TRUE(r.halted);
 	EXPECT_EQ(r.illegal_pc, 2);
 
@@ -226,6 +227,7 @@ TEST(PpuControl, IllegalOp)
 	// XO 0x002 is unassigned in the X-form map (0x7C000004)
 	auto r = run_inst(s, x_form(0x002, 0, 0, 0));
 	EXPECT_TRUE(r.illegal);
+	EXPECT_FALSE(r.memory_fault);
 	EXPECT_TRUE(r.halted);
 }
 

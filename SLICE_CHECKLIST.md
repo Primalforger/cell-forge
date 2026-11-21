@@ -74,17 +74,39 @@ seed hash, launch/clock inputs, host input samples, and expected terminal state
 plus a bounded syscall/DMA/scheduler trace digest; playback restores those
 inputs and reports field-specific mismatches. Failed playback can now write a
 bounded mismatch package with engine/backend/workload identity plus guest-state,
-relevant-memory, thread, illegal-context, and unresolved-import evidence. No
-local guest image imports networking, so SYS-08 preserves the unresolved-import
-boundary instead of exposing host sockets. This snapshot follows the repository
-state on 2026-11-20; generated `captures/` artifacts remain untracked.
+relevant-memory, thread, illegal-context, and unresolved-import evidence. CLI
+output now separates normal exit, unsupported import, memory fault, illegal
+instruction, deadlock, and step-limit terminations while retaining the existing
+process exit codes. No local guest image imports networking, so SYS-08 preserves
+the unresolved-import boundary instead of exposing host sockets. This snapshot
+follows the repository state on 2026-11-20; generated `captures/` artifacts
+remain untracked.
 
 ## Active slice
 
-DBG-09 - Make illegal instruction, memory fault, unsupported import, deadlock,
-step limit, and normal exit diagnostics distinct in CLI output.
+VAL-01 - Maintain unit, component, integration, and differential test tiers as
+separate targets and report their results clearly.
 
 ## Last completed slice
+
+### DBG-09 - Make illegal instruction, memory fault, unsupported import,
+deadlock, step limit, and normal exit diagnostics distinct in CLI output.
+
+- [x] Added a single `format_termination` seam so CLI result blocks are
+  deterministic, testable, and distinct for all six terminal categories while
+  preserving existing debug-stop, host-stop, and generic-halt output.
+- [x] Propagated PPU/SPU memory-fault and kernel deadlock state into
+  `BootResult`; unsupported imports, memory faults, and illegal instructions now
+  carry their own result lines and keep their bounded context evidence.
+- [x] Added six focused formatter tests plus memory-fault and illegal-op
+  propagation assertions. CLI smoke runs distinguished normal exit, step limit,
+  illegal instruction, and data memory fault. The full 1,680-test suite passes.
+
+**Acceptance:** met for distinct CLI diagnostics. Terminal causes are now
+separable without changing process exit codes, replay behavior, or normal boot
+output.
+
+## Previously completed slices
 
 ### DBG-08 - Replay mismatch packages containing guest state, relevant memory,
 engine/backend, and workload identity.
@@ -762,7 +784,7 @@ matches the CPU reference within the documented tolerance, and a
   process parameters as a guest-visible launch configuration.
 - [ ] LDR-08 — Add boot stages for synthetic PPU/SPU programs, ELF homebrew,
   complex homebrew, system modules, and progressively harder titles.
-- [ ] LDR-09 — Keep boot failures distinguishable from guest exceptions,
+- [x] LDR-09 — Keep boot failures distinguishable from guest exceptions,
   unresolved imports, step exhaustion, deadlock, and normal process exit.
 
 ### 5a. Developer tools
@@ -874,7 +896,7 @@ matches the CPU reference within the documented tolerance, and a
   choices, seeds, and timing inputs.
 - [x] DBG-08 — Replay mismatch packages containing guest state, relevant
   memory, engine/backend, and workload identity.
-- [ ] DBG-09 — Make illegal instruction, memory fault, unsupported import,
+- [x] DBG-09 — Make illegal instruction, memory fault, unsupported import,
   deadlock, step limit, and normal exit diagnostics distinct in CLI output.
 
 ### 9. Correctness, regression, compatibility, and performance
@@ -1034,4 +1056,5 @@ The checklist above carries the full roadmap into actionable slices:
 | 2026-11-20 | DBG-06 trace filtering | Added `TraceFilter` and repeatable `--trace-filter <field>=<value>` support over raw fields `a`-`d` (exact or inclusive hex ranges) and `detail` substrings, with AND composition, per-stream `filtered` counters, and self-describing filter JSON. Filters run only on enabled streams before bounded buffering. | Debug build; 3 focused debug trace tests passed; full 1,669-test suite passed; `--trace-ppu --trace-filter a=0x104:0x108 --max-steps 4 --trace-out <out.json> tests/ppu/data/homebrew.elf` kept only PCs 0x104/0x108 and reported `filtered:2`. |
 | 2026-11-20 | DBG-07 deterministic replay | Added `src/debug/replay.h` with `cellforge-replay-v1` packages, input/config/seed/clock capture, forced bounded trace digests, expected-state verification, and field-specific mismatch reports. Wired opt-in `--replay-record`, `--replay-play`, `--replay-id`, and `--replay-clock` through boot, host input, and CLI; normal boots are unchanged. | Debug build; 4 focused replay tests passed; full 1,673-test suite passed; record/play smoke with `--replay-id smoke --replay-clock 123:456 --max-steps 16 tests/ppu/data/homebrew.elf` matched, and a tampered `expected_steps` reported `retired steps` with exit 2. |
 | 2026-11-20 | DBG-08 replay mismatch packages | Extended `cellforge-replay-v1` with optional engine/backend/workload identity, baseline summary, mismatch label, and bounded PPU/SPU state, memory, thread, illegal-context, and unresolved-import evidence. Added forced replay dumps and `--replay-mismatch <out.rp>` to write diagnostic packages on failed verification without changing the named mismatch, exit code 2, or normal boots. | Debug build; 5 focused replay tests passed; full 1,674-test suite passed; record/play smoke matched and a tampered `expected_steps` package wrote a mismatch package containing identity and hex-encoded guest-state/memory dumps. |
+| 2026-11-20 | DBG-09 terminal diagnostics | Added `format_termination()` and propagated PPU/SPU memory-fault plus kernel deadlock state into `BootResult`. CLI result lines now distinguish normal exit, unsupported import, memory fault, illegal instruction, deadlock, and step limit while retaining bounded fault context, import identity, process exit codes, replay behavior, and normal boots. | Debug build; 6 focused formatter tests passed; full 1,680-test suite passed; CLI smoke runs printed distinct `result` lines for normal exit, step limit, illegal instruction, and data memory fault. |
 

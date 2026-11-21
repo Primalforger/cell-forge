@@ -12,7 +12,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 1674 tests)
+- Unit testing (GoogleTest, 1680 tests)
 - Basic CLI executable
 
 Implemented so far:
@@ -1440,6 +1440,13 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   package when verification fails, while the named mismatch and exit code 2 are
   unchanged. Normal boots remain unchanged. Five focused replay tests and the
   full 1,674-test suite pass.
+- DBG-09 makes terminal diagnostics distinct in CLI output. Normal exit,
+  unsupported import, memory fault (fetch or data), illegal instruction,
+  deadlock, and step limit each print their own `result` line; memory and
+  illegal-instruction stops retain the bounded instruction/LR/CTR/SP/context
+  evidence, and unsupported imports retain the import identity. Process exit
+  codes and normal boots remain unchanged. Six focused formatter tests and the
+  full 1,680-test suite pass.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
   <output.json> <path-to-gs_gcm_cube.elf>`.

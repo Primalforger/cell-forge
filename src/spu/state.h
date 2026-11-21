@@ -275,6 +275,7 @@ struct SpuState
 
 	debug::TraceRecorder* trace = nullptr;
 	u32 trace_slot = 0;
+	bool memory_fault = false;
 
 	// Note on `status`/`npc`: the reference publishes these from the SPU thread, and
 	// reads `SPU_NPC_offs` as zero while `SPU_STATUS_RUNNING` is set. `spu_run` is
@@ -502,6 +503,7 @@ struct SpuState
 		npc = 0;
 run_ctrl = 0;
 		stop_requested = false;
+		memory_fault = false;
 		mfc_prxy_mask = 0;
 		mfc_prxy_cmd = {};
 		mfc_prxy_write_state = 0;

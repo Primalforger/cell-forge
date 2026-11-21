@@ -105,6 +105,7 @@ struct PpuState
 	// quantum, parks the thread, and resumes it at the already-positioned `nia`
 	// once another thread wakes it.
 	bool blocked = false;
+	bool memory_fault = false;
 
 	// ---- Condition Register helpers ----------------------------------------
 
@@ -239,6 +240,7 @@ struct PpuState
 		illegal = false;
 		trap = false;
 		fetch_fault = false;
+		memory_fault = false;
 		illegal_pc = 0;
 		illegal_word = 0;
 		for (auto& reg : vr)

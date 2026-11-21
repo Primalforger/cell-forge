@@ -870,9 +870,11 @@ SpuRunResult spu_run_jit(SpuState& state, u64 max_steps)
 			result.step_limit = true;
 			break;
 		}
+		state.memory_fault = false;
 		if (state.pc & 3)
 		{
 			state.illegal = true;
+			state.memory_fault = true;
 			state.illegal_pc = state.pc;
 			state.halted = true;
 			result.halted = true;
@@ -884,6 +886,7 @@ SpuRunResult spu_run_jit(SpuState& state, u64 max_steps)
 		if (state.pc >= spu_ls_size)
 		{
 			state.illegal = true;
+			state.memory_fault = true;
 			state.illegal_pc = state.pc;
 			state.halted = true;
 			result.halted = true;
@@ -932,6 +935,7 @@ SpuRunResult spu_run_jit(SpuState& state, u64 max_steps)
 	}
 
 	result.illegal = state.illegal;
+	result.memory_fault = state.memory_fault;
 	result.illegal_pc = state.illegal_pc;
 	result.signal = state.signal_code;
 	return result;

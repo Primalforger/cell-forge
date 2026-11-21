@@ -448,6 +448,7 @@ TEST(PpuElfLoader, ReportsAnUnresolvedImport)
 	const cellforge::BootResult r = cellforge::boot_elf(elf.data(), elf.size(), 64);
 	ASSERT_TRUE(r.ok) << r.error;
 	EXPECT_TRUE(r.illegal);
+	EXPECT_FALSE(r.memory_fault);
 	EXPECT_EQ(r.illegal_pc, 0x10100u);
 	EXPECT_EQ(r.steps, 1u); // the branch; the unresolved stub consumes no step
 

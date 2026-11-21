@@ -109,9 +109,10 @@ void collect_events(SpuState& s, u32 mask_hint)
 	}
 }
 
-void fault(SpuState& s)
+void fault(SpuState& s, bool memory_fault = true)
 {
 	s.illegal = true;
+	s.memory_fault = memory_fault;
 	s.illegal_pc = s.pc;
 	s.halted = true;
 }
@@ -376,7 +377,7 @@ void spu_execute_mfc(SpuState& s, const MfcCommand& cmd)
 	case MfcKind::Invalid:
 	default:
 	{
-		fault(s);
+		fault(s, false);
 		return;
 	}
 	}

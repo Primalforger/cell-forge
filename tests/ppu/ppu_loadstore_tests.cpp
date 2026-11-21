@@ -405,6 +405,7 @@ TEST(PpuLoadStore, AtomicsFaultOnUnalignedAddresses)
 	{
 		const PpuRunResult r = run_at(x_form(0x014, 3, 4, 5), addr);
 		EXPECT_TRUE(r.illegal) << "lwarx addr=" << addr;
+		EXPECT_TRUE(r.memory_fault) << "lwarx addr=" << addr;
 		EXPECT_TRUE(r.halted) << "lwarx addr=" << addr;
 		EXPECT_FALSE(s.mem.reservation_valid()) << "lwarx addr=" << addr;
 	}
@@ -413,6 +414,7 @@ TEST(PpuLoadStore, AtomicsFaultOnUnalignedAddresses)
 	{
 		const PpuRunResult r = run_at(x_form(0x054, 3, 4, 5), addr);
 		EXPECT_TRUE(r.illegal) << "ldarx addr=" << addr;
+		EXPECT_TRUE(r.memory_fault) << "ldarx addr=" << addr;
 		EXPECT_FALSE(s.mem.reservation_valid()) << "ldarx addr=" << addr;
 	}
 	// stwcx. needs 4-byte alignment.
@@ -420,12 +422,14 @@ TEST(PpuLoadStore, AtomicsFaultOnUnalignedAddresses)
 	{
 		const PpuRunResult r = run_at(x_form(0x096, 6, 4, 5, false, true), addr);
 		EXPECT_TRUE(r.illegal) << "stwcx addr=" << addr;
+		EXPECT_TRUE(r.memory_fault) << "stwcx addr=" << addr;
 	}
 	// stdcx. needs 8-byte alignment.
 	for (u32 addr : {0x201u, 0x204u, 0x207u})
 	{
 		const PpuRunResult r = run_at(x_form(0x0d6, 6, 4, 5, false, true), addr);
 		EXPECT_TRUE(r.illegal) << "stdcx addr=" << addr;
+		EXPECT_TRUE(r.memory_fault) << "stdcx addr=" << addr;
 	}
 
 	// Alignment is the only new gate: an aligned reservation still commits.
@@ -484,12 +488,14 @@ TEST(PpuLoadStore, FaultOnOutOfRange)
 	s.gpr[4] = 0x0FFFFFFC; // 4 bytes short of the end
 	auto r = run_inst(s, d_form(0x20, 3, 4, 8)); // lwz r3, 8(4)
 	EXPECT_TRUE(r.illegal);
+	EXPECT_TRUE(r.memory_fault);
 	EXPECT_TRUE(r.halted);
 	EXPECT_EQ(r.illegal_pc, 0);
 
 	s.gpr[4] = 0x0FFFFFF0;
 	r = run_inst(s, d_form(0x20, 3, 4, 16)); // still within (0x0FFFFFF0+16 = 0x10000000) -> fault
 	EXPECT_TRUE(r.illegal);
+	EXPECT_TRUE(r.memory_fault);
 }
 
 TEST(PpuLoadStore, VectorLoadStore)

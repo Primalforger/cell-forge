@@ -58,6 +58,82 @@ void init_logging() {
     spdlog::flush_on(spdlog::level::warn);
 }
 
+std::string format_termination(const BootResult& r)
+{
+    std::ostringstream out;
+    const auto append_illegal_detail = [&] {
+        out << "instruction  : 0x" << std::hex << std::setw(8) << std::setfill('0')
+            << r.illegal_word << '\n';
+        out << "lr           : 0x" << std::hex << std::setw(8) << std::setfill('0')
+            << r.illegal_lr << '\n';
+        out << "ctr          : 0x" << std::hex << std::setw(8) << std::setfill('0')
+            << r.illegal_ctr << '\n';
+        out << "sp           : 0x" << std::hex << std::setw(8) << std::setfill('0')
+            << r.illegal_sp << '\n' << std::dec;
+        if (!r.illegal_context.empty())
+        {
+            out << "context      :\n" << r.illegal_context;
+        }
+        if (!r.unresolved_import.empty())
+        {
+            out << "import       : unresolved " << r.unresolved_import << '\n';
+        }
+    };
+
+    if (r.debug_breakpoint_hit || r.debug_watchpoint_hit)
+    {
+        out << "result       : debug stop\n";
+    }
+    else if (r.exited)
+    {
+        out << "result       : exited with code " << r.exit_code << '\n';
+    }
+    else if (!r.unresolved_import.empty())
+    {
+        out << "result       : unsupported import " << r.unresolved_import << '\n';
+        append_illegal_detail();
+    }
+    else if (r.memory_fault)
+    {
+        out << "result       : memory fault at 0x" << std::hex << std::setw(8)
+            << std::setfill('0') << r.illegal_pc << '\n' << std::dec;
+        out << "fault        : " << (r.fetch_fault ? "fetch" : "data") << '\n';
+        append_illegal_detail();
+    }
+    else if (r.illegal)
+    {
+        out << "result       : illegal instruction at 0x" << std::hex << std::setw(8)
+            << std::setfill('0') << r.illegal_pc << '\n' << std::dec;
+        out << "fault        : decode\n";
+        append_illegal_detail();
+    }
+    else if (r.deadlock)
+    {
+        out << "result       : deadlock\n";
+    }
+    else if (r.stopped)
+    {
+        out << "result       : stopped by host loop\n";
+    }
+    else if (r.halted)
+    {
+        out << "result       : halted (syscall/signal " << r.cpu_signal << ")\n";
+    }
+    else if (r.step_limit)
+    {
+        if (r.machine == 21)
+        {
+            out << "result       : step limit reached at 0x" << std::hex << std::setw(8)
+                << std::setfill('0') << r.final_pc << '\n' << std::dec;
+        }
+        else
+        {
+            out << "result       : step limit reached\n";
+        }
+    }
+    return out.str();
+}
+
 namespace {
 
 constexpr std::uint8_t el_ei_magic0 = 0x7f;
@@ -691,6 +767,8 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 		r.illegal_sp = run.illegal_sp;
 		r.step_limit = run.step_limit;
 		r.stopped = run.stopped;
+		r.deadlock = run.deadlock;
+		r.memory_fault = run.memory_fault;
 		r.steps = run.steps;
 		r.final_pc = run.final_pc;
 		r.rsx_draw_calls = kern.cell_gcm_draw_calls();
@@ -868,6 +946,7 @@ BootResult boot_elf(const std::uint8_t* elf, std::size_t size, std::uint64_t max
 		}
 		r.halted = run.halted;
 		r.illegal = run.illegal;
+		r.memory_fault = run.memory_fault;
 		r.step_limit = run.step_limit;
 		r.steps = run.steps;
 		r.cpu_signal = run.signal;

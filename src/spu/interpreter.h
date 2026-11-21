@@ -12,6 +12,7 @@ struct SpuRunResult
 {
 	bool halted = false;
 	bool illegal = false;
+	bool memory_fault = false;
 	bool step_limit = false;
 	// The SPU was already stopped by a `SPU_RunCntl` stop when the run began, so no
 	// instructions executed. Kept distinct from `halted` because the two publish

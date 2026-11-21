@@ -2479,9 +2479,11 @@ bool spu_step(SpuState& state, debug::TraceRecorder* trace, u32 slot)
 	{
 		return false;
 	}
+	state.memory_fault = false;
 	if (state.pc & 3)
 	{
 		state.illegal = true;
+		state.memory_fault = true;
 		state.illegal_pc = state.pc;
 		state.halted = true;
 		return false;
@@ -2489,6 +2491,7 @@ bool spu_step(SpuState& state, debug::TraceRecorder* trace, u32 slot)
 	if (state.pc >= spu_ls_size)
 	{
 		state.illegal = true;
+		state.memory_fault = true;
 		state.illegal_pc = state.pc;
 		state.halted = true;
 		return false;
@@ -2568,6 +2571,7 @@ SpuRunResult spu_run(SpuState& state, u64 max_steps, debug::TraceRecorder* trace
 		result.steps++;
 	}
 	result.illegal = state.illegal;
+	result.memory_fault = state.memory_fault;
 	result.illegal_pc = state.illegal_pc;
 	result.signal = state.signal_code;
 	return result;

@@ -23,6 +23,81 @@ TEST(Emulator, LoggingInitializes) {
     EXPECT_NO_THROW(cellforge::init_logging());
 }
 
+TEST(Emulator, FormatTerminationDistinguishesNormalExit) {
+    cellforge::BootResult r;
+    r.exited = true;
+    r.exit_code = 42;
+    EXPECT_EQ(cellforge::format_termination(r), "result       : exited with code 42\n");
+}
+
+TEST(Emulator, FormatTerminationDistinguishesUnsupportedImport) {
+    cellforge::BootResult r;
+    r.illegal = true;
+    r.illegal_pc = 0x100;
+    r.illegal_word = 0x48000000;
+    r.illegal_lr = 0x200;
+    r.illegal_ctr = 0x300;
+    r.illegal_sp = 0x400;
+    r.unresolved_import = "cellTest:0x00001234";
+    EXPECT_EQ(cellforge::format_termination(r),
+              "result       : unsupported import cellTest:0x00001234\n"
+              "instruction  : 0x48000000\n"
+              "lr           : 0x00000200\n"
+              "ctr          : 0x00000300\n"
+              "sp           : 0x00000400\n"
+              "import       : unresolved cellTest:0x00001234\n");
+}
+
+TEST(Emulator, FormatTerminationDistinguishesMemoryFault) {
+    cellforge::BootResult r;
+    r.illegal = true;
+    r.memory_fault = true;
+    r.illegal_pc = 0x200;
+    r.illegal_word = 0x80000000;
+    r.illegal_lr = 0x300;
+    r.illegal_ctr = 0x400;
+    r.illegal_sp = 0x500;
+    EXPECT_EQ(cellforge::format_termination(r),
+              "result       : memory fault at 0x00000200\n"
+              "fault        : data\n"
+              "instruction  : 0x80000000\n"
+              "lr           : 0x00000300\n"
+              "ctr          : 0x00000400\n"
+              "sp           : 0x00000500\n");
+}
+
+TEST(Emulator, FormatTerminationDistinguishesIllegalInstruction) {
+    cellforge::BootResult r;
+    r.illegal = true;
+    r.illegal_pc = 0x300;
+    r.illegal_word = 0xffffffff;
+    r.illegal_lr = 0x400;
+    r.illegal_ctr = 0x500;
+    r.illegal_sp = 0x600;
+    EXPECT_EQ(cellforge::format_termination(r),
+              "result       : illegal instruction at 0x00000300\n"
+              "fault        : decode\n"
+              "instruction  : 0xffffffff\n"
+              "lr           : 0x00000400\n"
+              "ctr          : 0x00000500\n"
+              "sp           : 0x00000600\n");
+}
+
+TEST(Emulator, FormatTerminationDistinguishesDeadlock) {
+    cellforge::BootResult r;
+    r.halted = true;
+    r.deadlock = true;
+    EXPECT_EQ(cellforge::format_termination(r), "result       : deadlock\n");
+}
+
+TEST(Emulator, FormatTerminationDistinguishesStepLimit) {
+    cellforge::BootResult r;
+    r.machine = 21;
+    r.step_limit = true;
+    r.final_pc = 0x500;
+    EXPECT_EQ(cellforge::format_termination(r), "result       : step limit reached at 0x00000500\n");
+}
+
 namespace {
 
 std::vector<std::uint8_t> read_fixture(const std::string& name)

@@ -867,34 +867,7 @@ void print_result(const cellforge::BootResult& r) {
     if (!r.thread_dump.empty()) {
         fmt::print("threads:\n{}", r.thread_dump);
     }
-    if (r.debug_breakpoint_hit || r.debug_watchpoint_hit) {
-        fmt::print("result       : debug stop\n");
-    } else if (r.exited) {
-        fmt::print("result       : exited with code {}\n", r.exit_code);
-    } else if (r.illegal) {
-        fmt::print("result       : illegal instruction at 0x{:08x}\n", r.illegal_pc);
-        fmt::print("fault        : {}\n", r.fetch_fault ? "fetch" : "decode");
-        fmt::print("instruction  : 0x{:08x}\n", r.illegal_word);
-        fmt::print("lr           : 0x{:08x}\n", r.illegal_lr);
-        fmt::print("ctr          : 0x{:08x}\n", r.illegal_ctr);
-        fmt::print("sp           : 0x{:08x}\n", r.illegal_sp);
-        if (!r.illegal_context.empty()) {
-            fmt::print("context      :\n{}", r.illegal_context);
-        }
-        if (!r.unresolved_import.empty()) {
-            fmt::print("import       : unresolved {}\n", r.unresolved_import);
-        }
-    } else if (r.stopped) {
-        fmt::print("result       : stopped by host loop\n");
-    } else if (r.halted) {
-        fmt::print("result       : halted (syscall/signal {})\n", r.cpu_signal);
-    } else if (r.step_limit) {
-        if (r.machine == 21) {
-            fmt::print("result       : step limit reached at 0x{:08x}\n", r.final_pc);
-        } else {
-            fmt::print("result       : step limit reached\n");
-        }
-    }
+    fmt::print("{}", cellforge::format_termination(r));
     fmt::print("{}", r.loaded ? "exit: 0\n" : "exit: 1\n");
 }
 

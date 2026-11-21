@@ -743,6 +743,7 @@ PpuRunResult ppu_run_jit(PpuState& state, u64 max_steps)
 		if (state.nia & 3)
 		{
 			state.illegal = true;
+			state.memory_fault = true;
 			state.illegal_pc = static_cast<u32>(state.nia);
 			state.halted = true;
 			result.halted = true;
@@ -752,6 +753,7 @@ PpuRunResult ppu_run_jit(PpuState& state, u64 max_steps)
 		if (!state.mem.valid(ea, 4))
 		{
 			state.illegal = true;
+			state.memory_fault = true;
 			state.illegal_pc = ea;
 			state.halted = true;
 			result.halted = true;
@@ -794,6 +796,7 @@ PpuRunResult ppu_run_jit(PpuState& state, u64 max_steps)
 	}
 
 	result.illegal = state.illegal;
+	result.memory_fault = state.memory_fault;
 	result.illegal_pc = static_cast<u32>(state.illegal_pc);
 	return result;
 }

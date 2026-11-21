@@ -153,6 +153,7 @@ bool ld_be(PpuState& s, u32 ea, T& out)
 		if (s.mem.read_u32(ea, v) != memory::AccessResult::ok)
 		{
 			s.illegal = true;
+			s.memory_fault = true;
 			s.illegal_pc = static_cast<u32>(s.nia);
 			s.halted = true;
 			return false;
@@ -173,6 +174,7 @@ bool ld_be(PpuState& s, u32 ea, T& out)
 			if (!s.mem.valid(ea, sizeof(T)))
 			{
 				s.illegal = true;
+				s.memory_fault = true;
 				s.illegal_pc = static_cast<u32>(s.nia);
 				s.halted = true;
 				return false;
@@ -201,6 +203,7 @@ bool ld_le(PpuState& s, u32 ea, T& out)
 		if (!s.mem.valid(ea, sizeof(T)))
 		{
 			s.illegal = true;
+			s.memory_fault = true;
 			s.illegal_pc = static_cast<u32>(s.nia);
 			s.halted = true;
 			return false;
@@ -228,6 +231,7 @@ bool st_be(PpuState& s, u32 ea, u64 v)
 		if (s.mem.write_u32(ea, static_cast<u32>(v)) != memory::AccessResult::ok)
 		{
 			s.illegal = true;
+			s.memory_fault = true;
 			s.illegal_pc = static_cast<u32>(s.nia);
 			s.halted = true;
 			return false;
@@ -245,6 +249,7 @@ bool st_be(PpuState& s, u32 ea, u64 v)
 			if (!s.mem.valid(ea, sizeof(T)))
 			{
 				s.illegal = true;
+				s.memory_fault = true;
 				s.illegal_pc = static_cast<u32>(s.nia);
 				s.halted = true;
 				return false;
@@ -268,6 +273,7 @@ bool st_le(PpuState& s, u32 ea, u64 v)
 		if (!s.mem.valid(ea, sizeof(T)))
 		{
 			s.illegal = true;
+			s.memory_fault = true;
 			s.illegal_pc = static_cast<u32>(s.nia);
 			s.halted = true;
 			return false;
@@ -1938,6 +1944,7 @@ bool atomic_aligned(PpuState& s, u32 ea, u32 size)
 		return true;
 	}
 	s.illegal = true;
+	s.memory_fault = true;
 	s.illegal_pc = static_cast<u32>(s.nia);
 	s.halted = true;
 	return false;
@@ -2867,6 +2874,7 @@ bool op_DCBZ(PpuState& s, const PpuInstruction& op)
 	if (!s.mem.valid(line, 128))
 	{
 		s.illegal = true;
+		s.memory_fault = true;
 		s.illegal_pc = static_cast<u32>(s.nia);
 		s.halted = true;
 		return false;
@@ -3397,6 +3405,7 @@ bool ppu_step(PpuState& state, debug::TraceRecorder* trace, u32 trace_id)
 	}
 
 	state.fetch_fault = false;
+	state.memory_fault = false;
 	state.illegal_word = 0;
 
 	// A branch to a module export must land on the handler rather than on the
@@ -3435,6 +3444,7 @@ bool ppu_step(PpuState& state, debug::TraceRecorder* trace, u32 trace_id)
 	{
 		state.illegal = true;
 		state.fetch_fault = true;
+		state.memory_fault = true;
 		state.illegal_pc = static_cast<u32>(state.nia);
 		state.halted = true;
 		return false;
@@ -3444,6 +3454,7 @@ bool ppu_step(PpuState& state, debug::TraceRecorder* trace, u32 trace_id)
 	{
 		state.illegal = true;
 		state.fetch_fault = true;
+		state.memory_fault = true;
 		state.illegal_pc = ea;
 		state.halted = true;
 		return false;
@@ -3497,6 +3508,7 @@ PpuRunResult ppu_run(PpuState& state, u64 max_steps, debug::TraceRecorder* trace
 	}
 	result.illegal = state.illegal;
 	result.fetch_fault = state.fetch_fault;
+	result.memory_fault = state.memory_fault;
 	result.illegal_pc = static_cast<u32>(state.illegal_pc);
 	result.illegal_word = state.illegal_word;
 	return result;

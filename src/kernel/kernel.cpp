@@ -9637,6 +9637,10 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 					spu.state->trace = &trace_;
 					spu.state->trace_slot = static_cast<u32>(index);
 					spu::spu_run(*spu.state, budget, &trace_, static_cast<u32>(index));
+					if (spu.state->memory_fault)
+					{
+						total.memory_fault = true;
+					}
 					active_spu_ = index;
 				}
 			}
@@ -9680,6 +9684,7 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 		if (part.illegal)
 		{
 			total.fetch_fault = part.fetch_fault;
+			total.memory_fault = part.memory_fault;
 			total.illegal_pc = part.illegal_pc;
 			total.illegal_word = part.illegal_word;
 			total.illegal_lr = tctx.lr;
