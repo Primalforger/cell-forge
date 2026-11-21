@@ -14,7 +14,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1707 tests across four labeled tiers)
+- Testing (GoogleTest, 1715 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1486,6 +1486,9 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   PPU/SPU throughput, workload latency, SPU DMA throughput, proxy memory
   bandwidth, synchronization, frame timing/stutter, and work-share utilization.
   Four focused tests and the full 1,707-test suite pass.
+- VAL-08 adds deterministic benchmark snapshots, subsystem/total grouping, local
+  TSV baselines, and comparison deltas without pass/fail thresholds. Eight
+  focused benchmark tests and the full 1,715-test suite pass.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
 
@@ -1514,3 +1517,9 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   <image>` writes grouped PPU/SPU, workload, DMA, memory, synchronization,
   frame, loop, and utilization counters. The reported utilization fields are
   deterministic work/present shares, not host CPU/GPU utilization.
+- Benchmark report: `cellforge.exe --benchmark <report.json> --max-steps 16
+  --benchmark-baseline tests\data\benchmark_baselines.tsv
+  --benchmark-label homebrew_ppu_16 tests\ppu\data\homebrew.elf` writes a
+  profiled snapshot with subsystem/total groups and an optional baseline
+  comparison. Comparisons report deltas only; regression thresholds are not
+  enforced.

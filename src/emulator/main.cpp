@@ -1,3 +1,4 @@
+#include "benchmark_profile.h"
 #include "devices.h"
 #include "emulator.h"
 
@@ -255,6 +256,9 @@ struct Options
     std::string rsx_stats;
     std::string rsx_trace;
     std::string perf_stats;
+    std::string benchmark;
+    std::string benchmark_baseline;
+    std::string benchmark_label;
     std::string audio_probe;
     std::uint64_t run_frames = 0;
     std::uint64_t max_steps = 0;
@@ -295,6 +299,9 @@ void print_banner() {
     fmt::print("  --rsx-stats <out.json>    write RSX draw and frame statistics\n");
     fmt::print("  --rsx-trace <out.json>    write the bounded RSX command trace\n");
     fmt::print("  --perf-stats <out.json>   write deterministic performance counters\n");
+    fmt::print("  --benchmark <out.json>    write a profiled benchmark report\n");
+    fmt::print("  --benchmark-baseline <f>  compare the benchmark to a TSV baseline row\n");
+    fmt::print("  --benchmark-label <name>  override the benchmark baseline label\n");
     fmt::print("  --audio-probe <out.json>  open the host audio device and write probe stats\n");
     fmt::print("  --max-steps <n>           cap the PPU step budget for a diagnostic run\n");
     fmt::print("  --dump-ppu <n>            dump PPU registers and n next instructions\n");
@@ -424,6 +431,27 @@ bool parse_options(int argc, char* argv[], Options& options, std::string& error)
             continue;
         }
         matched = take("--perf-stats", options.perf_stats);
+        if (matched < 0) {
+            return false;
+        }
+        if (matched > 0) {
+            continue;
+        }
+        matched = take("--benchmark", options.benchmark);
+        if (matched < 0) {
+            return false;
+        }
+        if (matched > 0) {
+            continue;
+        }
+        matched = take("--benchmark-baseline", options.benchmark_baseline);
+        if (matched < 0) {
+            return false;
+        }
+        if (matched > 0) {
+            continue;
+        }
+        matched = take("--benchmark-label", options.benchmark_label);
         if (matched < 0) {
             return false;
         }
@@ -719,6 +747,14 @@ bool parse_options(int argc, char* argv[], Options& options, std::string& error)
     }
     if (!options.replay_mismatch.empty() && options.replay_playback.empty()) {
         error = "--replay-mismatch requires --replay-play";
+        return false;
+    }
+    if (!options.benchmark_baseline.empty() && options.benchmark.empty()) {
+        error = "--benchmark-baseline requires --benchmark";
+        return false;
+    }
+    if (!options.benchmark_label.empty() && options.benchmark.empty()) {
+        error = "--benchmark-label requires --benchmark";
         return false;
     }
     return true;
@@ -1205,6 +1241,44 @@ int main(int argc, char* argv[]) {
             return 1;
         }
         fmt::print("perf stats  : {}\n", options.perf_stats);
+    }
+
+    if (!options.benchmark.empty()) {
+        cellforge::BenchmarkIdentity identity;
+        identity.label = options.benchmark_label.empty()
+                             ? cellforge::benchmark_label_from_image(options.image)
+                             : options.benchmark_label;
+        identity.image = options.image;
+        identity.max_steps = max_steps;
+        identity.run_frames = options.run_frames;
+        const cellforge::BenchmarkSnapshot snapshot =
+            cellforge::make_benchmark_snapshot(identity, r.performance);
+        cellforge::BenchmarkComparison comparison;
+        const cellforge::BenchmarkComparison* comparison_ptr = nullptr;
+        if (!options.benchmark_baseline.empty()) {
+            std::vector<cellforge::BenchmarkBaselineRow> rows;
+            std::string load_error;
+            if (!cellforge::load_benchmark_baselines(options.benchmark_baseline, rows,
+                                                     load_error)) {
+                fmt::print("benchmark   : {}\n", load_error);
+                return 1;
+            }
+            const cellforge::BenchmarkBaselineRow* baseline =
+                cellforge::find_benchmark_baseline(rows, identity.label);
+            if (baseline == nullptr) {
+                fmt::print("benchmark   : baseline '{}' was not found in {}\n", identity.label,
+                           options.benchmark_baseline);
+                return 1;
+            }
+            comparison = cellforge::compare_benchmark_snapshot(snapshot, *baseline);
+            comparison_ptr = &comparison;
+        }
+        if (!write_text(options.benchmark,
+                        cellforge::to_benchmark_report_json(snapshot, comparison_ptr))) {
+            fmt::print("benchmark   : could not write {}\n", options.benchmark);
+            return 1;
+        }
+        fmt::print("benchmark   : {}\n", options.benchmark);
     }
 
     if (!options.rsx_trace.empty()) {

@@ -1,0 +1,2 @@
+label	image	max_steps	ppu_steps	spu_steps	dma_transfers	frame_flips	guest_time_ns
+homebrew_ppu_16	tests/ppu/data/homebrew.elf	16	5	0	0	0	5

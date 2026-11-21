@@ -9,6 +9,7 @@ add_executable(cellforge_tests
     emulator/gcm_sample_tests.cpp
     emulator/compatibility_matrix_tests.cpp
     emulator/performance_stats_tests.cpp
+    emulator/benchmark_profile_tests.cpp
     emulator/ppu_dump_tests.cpp
     emulator/spu_dump_tests.cpp
     emulator/memory_dump_tests.cpp
@@ -123,6 +124,7 @@ target_compile_definitions(cellforge_tests PRIVATE
     CELLFORGE_PPU_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/ppu/data"
     CELLFORGE_GCM_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../resources/rpcs3/bin/test"
     CELLFORGE_MATRIX_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data"
+    CELLFORGE_BENCHMARK_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data"
     CELLFORGE_MATRIX_DOCS_PATH="${CMAKE_SOURCE_DIR}/docs/COMPATIBILITY.md"
 )
 

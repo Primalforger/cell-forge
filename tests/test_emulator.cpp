@@ -1,4 +1,5 @@
 #include "emulator.h"
+#include "benchmark_profile.h"
 #include "devices.h"
 
 #include "../src/input/bridge.h"
@@ -152,6 +153,28 @@ TEST(Emulator, BootsHomebrewPpuToSyscall)
 	EXPECT_FALSE(r.syscall_unhandled);
 	EXPECT_EQ(r.cpu_signal, 3u); // sys_process_exit id from r11
 	EXPECT_EQ(r.steps, 5u);
+}
+
+TEST(Emulator, BenchmarkSnapshotUsesLocalHomebrewBoot)
+{
+	const auto elf = read_fixture(std::string(CELLFORGE_PPU_TEST_DATA_DIR) + "/homebrew.elf");
+	ASSERT_FALSE(elf.empty());
+
+	const cellforge::BootResult r = cellforge::boot_elf(elf.data(), elf.size(), 16);
+	ASSERT_TRUE(r.ok) << r.error;
+	ASSERT_TRUE(r.exited);
+
+	cellforge::BenchmarkIdentity identity;
+	identity.label = "homebrew_ppu_16";
+	identity.image = "tests/ppu/data/homebrew.elf";
+	identity.max_steps = 16;
+	const cellforge::BenchmarkSnapshot snapshot =
+	    cellforge::make_benchmark_snapshot(identity, r.performance);
+	EXPECT_EQ(snapshot.performance.ppu_steps, 5u);
+	EXPECT_EQ(snapshot.performance.guest_time_ns, 5u);
+	const std::string json = cellforge::to_benchmark_snapshot_json(snapshot);
+	EXPECT_NE(json.find("\"label\":\"homebrew_ppu_16\""), std::string::npos);
+	EXPECT_NE(json.find("\"ppu_steps\":5"), std::string::npos);
 }
 
 TEST(Emulator, HostTickDrivesASyntheticControllerIntoThePadModel)
