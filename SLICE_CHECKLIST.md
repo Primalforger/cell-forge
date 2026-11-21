@@ -94,7 +94,7 @@ exposing host sockets. This snapshot follows the repository state on
 
 ## Active slice
 
-PROD-04 - Implement optional backend selection: interpreter, CPU JIT, CUDA, batched CUDA, graphics backend, and adaptive mode.
+PROD-05 - Demonstrate correct PPU, SPU, DMA, memory, kernel, and RSX execution with reproducible evidence.
 
 ## Last completed slice
 
@@ -281,6 +281,28 @@ control-flow shape for a later CUDA comparison. Tier counts are now 506 unit,
 exercise explicit SPU synchronization retirements, and can be reused as the
 synchronization shape for a later CUDA comparison. Tier counts are now 506
 unit, 1,178 component, 99 integration, and 13 differential, with 1,796 tests
+total.
+
+### PROD-04 - Implement optional backend selection: interpreter, CPU JIT, CUDA, batched CUDA, graphics backend, and adaptive mode.
+
+- [x] Added a header-only backend vocabulary for interpreter, CPU JIT, CUDA,
+  batched CUDA, graphics, and adaptive backends.
+- [x] Added deterministic canonical-name and alias parsing with explicit
+  unknown-backend errors.
+- [x] Added availability-aware selection that leaves available requests unchanged
+  and falls back to the CPU interpreter for unavailable optional backends.
+- [x] Added deferred adaptive selection without claiming a runtime decision.
+- [x] Added stable selection JSON with request, selected backend, fallback state,
+  reason, and diagnostics.
+- [x] Kept the slice isolated from CLI flags, boot dispatch, execution routing,
+  runtime mode semantics, CUDA/adaptive execution, compatibility claims,
+  benchmark TSV schema changes, or capture artifacts.
+
+**Acceptance:** met for a conservative backend selection seam. The new header
+models the roadmap backend vocabulary and deterministic availability-aware
+selection with CPU fallback and stable JSON, while the CLI, boot dispatch,
+runtime modes, and execution routing remain unchanged. Tier counts are now 506
+unit, 1,273 component, 109 integration, and 13 differential, with 1,901 tests
 total.
 
 ### PROD-03 - Run multiple homebrew samples across PPU, SPU, RSX, audio, input, and filesystem paths.
@@ -1906,8 +1928,12 @@ matches the CPU reference within the documented tolerance, and a
   local GCM samples, deterministic real SPU fixtures, tetris input/silent-audio/
   frame evidence, and explicit compatibility gaps; tier counts are 506 unit,
   1,268 component, 109 integration, and 13 differential, with 1,896 tests total.
-- [ ] PROD-04 — Implement optional backend selection: interpreter, CPU JIT,
-  CUDA, batched CUDA, graphics backend, and adaptive mode.
+- [x] PROD-04 — Implement optional backend selection: interpreter, CPU JIT,
+  CUDA, batched CUDA, graphics backend, and adaptive mode. Implemented as a
+  header-only backend vocabulary and availability-aware selection seam with
+  deterministic parsing, CPU fallback, deferred adaptive selection, and stable
+  JSON; tier counts are 506 unit, 1,273 component, 109 integration, and 13
+  differential, with 1,901 tests total.
 - [ ] PROD-05 — Demonstrate correct PPU, SPU, DMA, memory, kernel, and RSX
   execution with reproducible evidence.
 - [ ] PROD-06 — Demonstrate safe CUDA acceleration for suitable workloads and
@@ -2023,4 +2049,5 @@ The checklist above carries the full roadmap into actionable slices:
 | 2026-11-21 | PROD-01 normal boot policy seam | Added a header-only bounded normal boot reporting and configuration seam for existing ISO/SELF/EBOOT/ELF boot results. Added exact source classification and metadata formatting, failure/termination/exit formatting, and step-budget precedence helpers, then wired the CLI to those helpers without changing boot dispatch, replay, runtime mode/backend parsing, or process exit codes. Kept the slice isolated from config-file parsing, guest argv/environment/process parameters, loader semantics, CUDA/adaptive execution, emulator semantic changes, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `NormalBootPolicy` tests passed; tier counts are 506 unit, 1,268 component, 99 integration, and 13 differential; full 1,886-test suite passed. |
 | 2026-11-21 | PROD-02 interactive frame evidence | Added bounded local-homebrew evidence for `gs_gcm_tetris.elf` through the existing ELF boot path with a two-frame unpaced system loop, synthetic guest-visible pad input, valid packed CPU-reference frame delivery to a fake presenter, and deterministic repeated runs. Kept the slice isolated from physical gamepad evidence, SDL window automation, guest display-buffer scanout, audio, CLI flags, boot paths, kernel semantics, CUDA/adaptive execution, compatibility promotion, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `Emulator.Prod02` integration tests passed; tier counts are 506 unit, 1,268 component, 104 integration, and 13 differential; full 1,891-test suite passed. |
 | 2026-11-21 | PROD-03 multi-path homebrew evidence | Added bounded aggregate evidence for five local GCM homebrew samples with clean boot, PPU accounting, RSX draw/flip counters, frame callbacks, and performance counters; added deterministic real SPU ELF fixture runs for `prog1.elf` and `prog2.elf`; added tetris evidence combining synthetic guest-visible pad input, silent host-audio bridge pumps, valid packed CPU-reference frame presentation, and repeated-run comparisons; added explicit compatibility-gap checks preserving `UNKNOWN` audio, save, and performance statuses. Kept the slice isolated from physical gamepad evidence, SDL window automation, guest display-buffer scanout, guest `cellAudio`, guest filesystem or save-data evidence, CLI flags, boot paths, kernel semantics, CUDA/adaptive execution, compatibility promotion, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `Emulator.Prod03` integration tests passed; tier counts are 506 unit, 1,268 component, 109 integration, and 13 differential; full 1,896-test suite passed. |
+| 2026-11-21 | PROD-04 backend selection seam | Added a header-only backend vocabulary and availability-aware selection seam for interpreter, CPU JIT, CUDA, batched CUDA, graphics, and adaptive backends with canonical/alias parsing, explicit unknown errors, CPU fallback for unavailable optional backends, deferred adaptive selection, and stable JSON. Kept the slice isolated from CLI flags, boot dispatch, execution routing, runtime mode semantics, CUDA/adaptive execution, compatibility claims, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `BackendSelection` component tests passed; tier counts are 506 unit, 1,273 component, 109 integration, and 13 differential; full 1,901-test suite passed. |
 

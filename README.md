@@ -14,7 +14,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1896 tests across four labeled tiers)
+- Testing (GoogleTest, 1901 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1780,6 +1780,14 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   the full 1,896-test suite pass; no physical gamepad, visible SDL window, guest
   display-buffer scanout, CLI flag, boot path, kernel semantic, CUDA/adaptive
   behavior, benchmark TSV schema change, or capture artifact was added.
+- PROD-04 adds a header-only backend vocabulary and availability-aware selection
+  seam for interpreter, CPU JIT, CUDA, batched CUDA, graphics, and adaptive
+  backends. It provides deterministic parsing, CPU fallback for unavailable
+  optional backends, deferred adaptive selection, and stable JSON. Five focused
+  component tests and the full 1,901-test suite pass; no CLI flag, boot dispatch,
+  execution routing, runtime mode semantic, CUDA/adaptive execution,
+  compatibility claim, benchmark TSV schema change, or capture artifact was
+  added.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
 
