@@ -14,6 +14,7 @@ add_executable(cellforge_tests
     emulator/benchmark_profile_tests.cpp
     emulator/accelerator_fallback_tests.cpp
     emulator/backend_selection_tests.cpp
+    emulator/prod05_execution_evidence_tests.cpp
     emulator/runtime_mode_tests.cpp
     emulator/execution_adapter_tests.cpp
     emulator/cpu_execution_baseline_tests.cpp

@@ -90,11 +90,11 @@ observed homebrew results while keeping the local commercial ISO field values
 `UNKNOWN`. No local guest image imports
 networking, so SYS-08 preserves the unresolved-import boundary instead of
 exposing host sockets. This snapshot follows the repository state on
-2026-11-20; generated `captures/` artifacts remain untracked.
+2026-11-21; generated `captures/` artifacts remain untracked.
 
 ## Active slice
 
-PROD-05 - Demonstrate correct PPU, SPU, DMA, memory, kernel, and RSX execution with reproducible evidence.
+PROD-06 - Demonstrate safe CUDA acceleration for suitable workloads and measurable end-to-end performance gains.
 
 ## Last completed slice
 
@@ -282,6 +282,25 @@ exercise explicit SPU synchronization retirements, and can be reused as the
 synchronization shape for a later CUDA comparison. Tier counts are now 506
 unit, 1,178 component, 99 integration, and 13 differential, with 1,796 tests
 total.
+
+### PROD-05 - Demonstrate correct PPU, SPU, DMA, memory, kernel, and RSX execution with reproducible evidence.
+
+- [x] Added a header-only execution-evidence vocabulary with one record for each
+  of PPU, SPU, DMA, memory, kernel, and RSX.
+- [x] Added deterministic fixed-seed PPU interpreter/JIT differential evidence.
+- [x] Added real SPU fixture, MFC bulk-transfer, and annotated memory evidence.
+- [x] Added kernel boot trace and replay record/playback evidence.
+- [x] Added bounded two-frame GCM RSX frame evidence.
+- [x] Added stable timing-free JSON with explicit completeness, digest, and gap
+  validation.
+- [x] Kept the slice isolated from compatibility promotion, commercial-title
+  playability, performance claims, CUDA/adaptive execution, CLI/runtime routing,
+  benchmark TSV schema changes, or capture artifacts.
+
+**Acceptance:** met for a bounded local execution-evidence gate. The new report
+aggregates reproducible evidence for all six named subsystems without claiming
+universal correctness or playability. Tier counts are now 506 unit, 1,273
+component, 114 integration, and 13 differential, with 1,906 tests total.
 
 ### PROD-04 - Implement optional backend selection: interpreter, CPU JIT, CUDA, batched CUDA, graphics backend, and adaptive mode.
 
@@ -1934,8 +1953,12 @@ matches the CPU reference within the documented tolerance, and a
   deterministic parsing, CPU fallback, deferred adaptive selection, and stable
   JSON; tier counts are 506 unit, 1,273 component, 109 integration, and 13
   differential, with 1,901 tests total.
-- [ ] PROD-05 — Demonstrate correct PPU, SPU, DMA, memory, kernel, and RSX
-  execution with reproducible evidence.
+- [x] PROD-05 — Demonstrate correct PPU, SPU, DMA, memory, kernel, and RSX
+  execution with reproducible evidence. Implemented as a bounded execution-evidence
+  gate with fixed-seed PPU differential parity, real SPU/MFC/memory checks, kernel
+  replay record/playback, bounded two-frame RSX evidence, and stable timing-free
+  JSON; tier counts are 506 unit, 1,273 component, 114 integration, and 13
+  differential, with 1,906 tests total.
 - [ ] PROD-06 — Demonstrate safe CUDA acceleration for suitable workloads and
   measurable end-to-end performance gains.
 - [ ] PROD-07 — Demonstrate automatic workload classification, batching,

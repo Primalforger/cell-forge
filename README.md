@@ -14,7 +14,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1901 tests across four labeled tiers)
+- Testing (GoogleTest, 1906 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1787,6 +1787,15 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   component tests and the full 1,901-test suite pass; no CLI flag, boot dispatch,
   execution routing, runtime mode semantic, CUDA/adaptive execution,
   compatibility claim, benchmark TSV schema change, or capture artifact was
+  added.
+- PROD-05 adds a bounded execution-evidence gate for PPU, SPU, DMA, memory,
+  kernel, and RSX. It combines fixed-seed interpreter/JIT differential parity,
+  real SPU fixture and MFC transfer checks, annotated memory evidence, kernel
+  replay record/playback, and bounded two-frame GCM frame evidence into a stable
+  timing-free JSON report with explicit gap validation. Five focused integration
+  tests and the full 1,906-test suite pass; no compatibility claim,
+  commercial-title playability, performance claim, CUDA/adaptive execution,
+  CLI/runtime routing, benchmark TSV schema change, or capture artifact was
   added.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
