@@ -36,6 +36,7 @@ add_executable(cellforge_tests
     emulator/game_profile_tests.cpp
     emulator/specialized_adapter_eligibility_tests.cpp
     emulator/portable_execution_tuning_tests.cpp
+    emulator/experimental_workload_fallback_tests.cpp
     emulator/ppu_dump_tests.cpp
     emulator/spu_dump_tests.cpp
     emulator/memory_dump_tests.cpp

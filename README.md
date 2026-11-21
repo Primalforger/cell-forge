@@ -14,7 +14,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1866 tests across four labeled tiers)
+- Testing (GoogleTest, 1871 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1731,6 +1731,14 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   registration, scheduler execution, wall-clock timing, host utilization, FPS/Hz,
   latency or speedup claim, emulator semantic change, benchmark TSV schema change,
   or capture artifact was added.
+- CUDA-25 adds a header-only CPU-only experimental workload fallback policy. It
+  forces experimental, unknown, and unprofiled workloads to CPU, preserves CPU
+  fallback after result, eligibility, or plan mismatches, allows offload only for
+  fully verified known workloads, and emits stable timing-free JSON. Five focused
+  fallback tests and the full 1,871-test suite pass; no toolkit dependency, GPU
+  execution path, runtime coupling, adapter registration, scheduler execution,
+  wall-clock timing, host utilization, FPS/Hz, latency or speedup claim, emulator
+  semantic change, benchmark TSV schema change, or capture artifact was added.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
 
