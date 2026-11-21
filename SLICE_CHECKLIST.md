@@ -77,17 +77,39 @@ bounded mismatch package with engine/backend/workload identity plus guest-state,
 relevant-memory, thread, illegal-context, and unresolved-import evidence. CLI
 output now separates normal exit, unsupported import, memory fault, illegal
 instruction, deadlock, and step-limit terminations while retaining the existing
-process exit codes. No local guest image imports networking, so SYS-08 preserves
-the unresolved-import boundary instead of exposing host sockets. This snapshot
+process exit codes. The suite now exposes unit, component, integration, and
+differential tiers as labeled CTest targets and presets, with counts of 498,
+1,075, 97, and 10 covering all 1,680 existing tests without renaming any of
+them. No local guest image imports networking, so SYS-08 preserves the
+unresolved-import boundary instead of exposing host sockets. This snapshot
 follows the repository state on 2026-11-20; generated `captures/` artifacts
 remain untracked.
 
 ## Active slice
 
-VAL-01 - Maintain unit, component, integration, and differential test tiers as
-separate targets and report their results clearly.
+VAL-02 - Add mutation checks to high-risk decoder, bounds, endian, lifecycle,
+and guest-memory paths.
 
 ## Last completed slice
+
+### VAL-01 - Maintain unit, component, integration, and differential test tiers
+as separate targets and report their results clearly.
+
+- [x] Kept the single `cellforge_tests` executable and all 1,680 test identities
+  unchanged while adding mutually exclusive CTest labels for unit, component,
+  integration, and differential tests.
+- [x] Added `test_all`, `test_unit`, `test_component`, `test_integration`, and
+  `test_differential` build targets plus Debug and Release label presets with
+  clear per-tier CTest output.
+- [x] Verified label counts of 498 unit, 1,075 component, 97 integration, and 10
+  differential tests; every tier passed, and the unfiltered suite remained at
+  1,680 tests.
+
+**Acceptance:** met for test tiers and reporting. Each tier has dedicated
+targets and presets, the labels partition the unchanged full suite, and CTest
+reports each tier separately.
+
+## Previously completed slices
 
 ### DBG-09 - Make illegal instruction, memory fault, unsupported import,
 deadlock, step limit, and normal exit diagnostics distinct in CLI output.
@@ -105,8 +127,6 @@ deadlock, step limit, and normal exit diagnostics distinct in CLI output.
 **Acceptance:** met for distinct CLI diagnostics. Terminal causes are now
 separable without changing process exit codes, replay behavior, or normal boot
 output.
-
-## Previously completed slices
 
 ### DBG-08 - Replay mismatch packages containing guest state, relevant memory,
 engine/backend, and workload identity.
@@ -128,11 +148,8 @@ enough bounded guest-state, memory, and identity evidence to diagnose the run
 without changing normal boots. Distinct CLI failure diagnostics are deferred to
 DBG-09.
 
-## Previously completed slices
-
 ### DBG-07 - Deterministic record/replay of inputs, syscalls, DMA, scheduler
 choices, seeds, and timing inputs.
-
 
 - [x] Added a `cellforge-replay-v1` package with image identity and hash, title
   id, storage seed hash, max steps, fixed clock, step time, host input samples,
@@ -901,7 +918,7 @@ matches the CPU reference within the documented tolerance, and a
 
 ### 9. Correctness, regression, compatibility, and performance
 
-- [ ] VAL-01 — Maintain unit, component, integration, and differential test
+- [x] VAL-01 — Maintain unit, component, integration, and differential test
   tiers as separate targets and report their results clearly.
 - [ ] VAL-02 — Add mutation checks to high-risk decoder, bounds, endian,
   lifecycle, and guest-memory paths.
@@ -1057,4 +1074,5 @@ The checklist above carries the full roadmap into actionable slices:
 | 2026-11-20 | DBG-07 deterministic replay | Added `src/debug/replay.h` with `cellforge-replay-v1` packages, input/config/seed/clock capture, forced bounded trace digests, expected-state verification, and field-specific mismatch reports. Wired opt-in `--replay-record`, `--replay-play`, `--replay-id`, and `--replay-clock` through boot, host input, and CLI; normal boots are unchanged. | Debug build; 4 focused replay tests passed; full 1,673-test suite passed; record/play smoke with `--replay-id smoke --replay-clock 123:456 --max-steps 16 tests/ppu/data/homebrew.elf` matched, and a tampered `expected_steps` reported `retired steps` with exit 2. |
 | 2026-11-20 | DBG-08 replay mismatch packages | Extended `cellforge-replay-v1` with optional engine/backend/workload identity, baseline summary, mismatch label, and bounded PPU/SPU state, memory, thread, illegal-context, and unresolved-import evidence. Added forced replay dumps and `--replay-mismatch <out.rp>` to write diagnostic packages on failed verification without changing the named mismatch, exit code 2, or normal boots. | Debug build; 5 focused replay tests passed; full 1,674-test suite passed; record/play smoke matched and a tampered `expected_steps` package wrote a mismatch package containing identity and hex-encoded guest-state/memory dumps. |
 | 2026-11-20 | DBG-09 terminal diagnostics | Added `format_termination()` and propagated PPU/SPU memory-fault plus kernel deadlock state into `BootResult`. CLI result lines now distinguish normal exit, unsupported import, memory fault, illegal instruction, deadlock, and step limit while retaining bounded fault context, import identity, process exit codes, replay behavior, and normal boots. | Debug build; 6 focused formatter tests passed; full 1,680-test suite passed; CLI smoke runs printed distinct `result` lines for normal exit, step limit, illegal instruction, and data memory fault. |
+| 2026-11-20 | VAL-01 test tiers | Kept the single `cellforge_tests` executable and all 1,680 test identities, then added mutually exclusive CTest labels plus `test_all`/tier build targets and Debug/Release label presets. Test tiers are unit, component, integration, and differential with counts of 498, 1,075, 97, and 10. | Debug build; `ctest --print-labels` listed all four labels; each labeled preset passed its tier and the unfiltered suite still reported 1,680 tests; `test_differential` target passed. |
 

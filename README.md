@@ -12,7 +12,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Unit testing (GoogleTest, 1680 tests)
+- Testing (GoogleTest, 1680 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1157,6 +1157,20 @@ $env:VCPKG_ROOT = "D:\web_apps\ps3\vcpkg"
 & D:\web_apps\ps3\downloads\tools\cmake\cmake-4.0.2-windows-x86_64\bin\cmake.exe --build --preset windows-vs-debug
 & D:\web_apps\ps3\downloads\tools\cmake\cmake-4.0.2-windows-x86_64\bin\ctest.exe --preset windows-vs-debug --output-on-failure
 ```
+
+Tiered test runs use the same executable with mutually exclusive CTest labels:
+
+```powershell
+& D:\web_apps\ps3\downloads\tools\cmake\cmake-4.0.2-windows-x86_64\bin\ctest.exe --preset windows-vs-debug-unit --output-on-failure
+& D:\web_apps\ps3\downloads\tools\cmake\cmake-4.0.2-windows-x86_64\bin\ctest.exe --preset windows-vs-debug-component --output-on-failure
+& D:\web_apps\ps3\downloads\tools\cmake\cmake-4.0.2-windows-x86_64\bin\ctest.exe --preset windows-vs-debug-integration --output-on-failure
+& D:\web_apps\ps3\downloads\tools\cmake\cmake-4.0.2-windows-x86_64\bin\ctest.exe --preset windows-vs-debug-differential --output-on-failure
+```
+
+Expected tier counts are 498 unit, 1,075 component, 97 integration, and 10
+differential, totaling the unchanged 1,680 tests. The `test_all`, `test_unit`,
+`test_component`, `test_integration`, and `test_differential` build targets run
+the full suite or a single tier and depend on `cellforge_tests`.
 
 Run the CLI:
 

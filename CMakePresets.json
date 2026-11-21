@@ -38,6 +38,62 @@
       "configurePreset": "windows-vs",
       "configuration": "Release",
       "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "windows-vs-debug-unit",
+      "configurePreset": "windows-vs",
+      "configuration": "Debug",
+      "filter": { "include": { "label": "unit" } },
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "windows-vs-debug-component",
+      "configurePreset": "windows-vs",
+      "configuration": "Debug",
+      "filter": { "include": { "label": "component" } },
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "windows-vs-debug-integration",
+      "configurePreset": "windows-vs",
+      "configuration": "Debug",
+      "filter": { "include": { "label": "integration" } },
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "windows-vs-debug-differential",
+      "configurePreset": "windows-vs",
+      "configuration": "Debug",
+      "filter": { "include": { "label": "differential" } },
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "windows-vs-release-unit",
+      "configurePreset": "windows-vs",
+      "configuration": "Release",
+      "filter": { "include": { "label": "unit" } },
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "windows-vs-release-component",
+      "configurePreset": "windows-vs",
+      "configuration": "Release",
+      "filter": { "include": { "label": "component" } },
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "windows-vs-release-integration",
+      "configurePreset": "windows-vs",
+      "configuration": "Release",
+      "filter": { "include": { "label": "integration" } },
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "windows-vs-release-differential",
+      "configurePreset": "windows-vs",
+      "configuration": "Release",
+      "filter": { "include": { "label": "differential" } },
+      "output": { "outputOnFailure": true }
     }
   ]
 }

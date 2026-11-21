@@ -141,7 +141,50 @@ if(MSVC)
 endif()
 
 include(GoogleTest)
-gtest_discover_tests(cellforge_tests)
 
+set(CELLFORGE_DIFFERENTIAL_TEST_FILTER
+    "PpuJit.Differential*:SpuJit.Differential*:RsxVulkanBackend.MatchesCpuReference*")
+set(CELLFORGE_INTEGRATION_TEST_FILTER
+    "Emulator.*:SystemLoop.*:DebugBoot.*:Rpcs3GcmSamples/*:RsxPipelineIntegration.*:InputBridge.*:Fixture.*:GuestAudioBridge.*:HostAudioOutput.*:Replay.*:CellAudioDevice.*:KernelBoot.*")
+set(CELLFORGE_UNIT_TEST_FILTER_ALL
+    "Aes.*:FarJump.*:Fnid.*:Iso9660.*:Self.*:PpuArithmetic.*:PpuBranch.*:PpuControl.*:PpuDecoder.*:PpuDisassembler.*:PpuFp.*:PpuLoadStore.*:PpuJit.*:SpuArithmetic.*:SpuBranch.*:SpuDecoder.*:SpuDisassembler.*:SpuFloat.*:SpuLoadStore.*:SpuJit.*:SpuVReg.*:InputClamp.*:InputConvertAxis.*:InputMotion.*:InputMultipliedInput.*:InputNormalizeDirectedInput.*:InputNormalizeStickInput.*:InputNormalizeTriggerInput.*:InputScaledAxisInput.*:InputScaledInput.*:InputSquircle.*:InputStickDeadzone.*:SdlMapping.*:SdlTranslate.*:RsxAddress.*:RsxFifoDecode.*:RsxRenderState.*:RsxShaderDecoderFixtures.*:RsxTexture.*:RsxMemoryBridge.*:DrawClause.*:IndexSpan.*:Interleaved.*:PrimitiveAssembler.*:TransformRateTest.*:VertexDataRegs.*:VertexFetch.*:VertexStream.*:VertexUnpack.*")
+set(CELLFORGE_UNIT_TEST_FILTER
+    "${CELLFORGE_UNIT_TEST_FILTER_ALL}-${CELLFORGE_DIFFERENTIAL_TEST_FILTER}")
+set(CELLFORGE_COMPONENT_TEST_FILTER
+    "*-${CELLFORGE_DIFFERENTIAL_TEST_FILTER}:${CELLFORGE_INTEGRATION_TEST_FILTER}:${CELLFORGE_UNIT_TEST_FILTER_ALL}")
+
+gtest_discover_tests(cellforge_tests
+    TEST_FILTER "${CELLFORGE_UNIT_TEST_FILTER}"
+    PROPERTIES LABELS unit)
+gtest_discover_tests(cellforge_tests
+    TEST_FILTER "${CELLFORGE_COMPONENT_TEST_FILTER}"
+    PROPERTIES LABELS component)
+gtest_discover_tests(cellforge_tests
+    TEST_FILTER "${CELLFORGE_INTEGRATION_TEST_FILTER}"
+    PROPERTIES LABELS integration)
+gtest_discover_tests(cellforge_tests
+    TEST_FILTER "${CELLFORGE_DIFFERENTIAL_TEST_FILTER}"
+    PROPERTIES LABELS differential)
+
+add_custom_target(test_all
+    COMMAND ${CMAKE_CTEST_COMMAND} --test-dir "${CMAKE_BINARY_DIR}" -C "$<CONFIG>" --output-on-failure
+    DEPENDS cellforge_tests
+    WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_custom_target(test_unit
+    COMMAND ${CMAKE_CTEST_COMMAND} --test-dir "${CMAKE_BINARY_DIR}" -C "$<CONFIG>" -L unit --output-on-failure
+    DEPENDS cellforge_tests
+    WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_custom_target(test_component
+    COMMAND ${CMAKE_CTEST_COMMAND} --test-dir "${CMAKE_BINARY_DIR}" -C "$<CONFIG>" -L component --output-on-failure
+    DEPENDS cellforge_tests
+    WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_custom_target(test_integration
+    COMMAND ${CMAKE_CTEST_COMMAND} --test-dir "${CMAKE_BINARY_DIR}" -C "$<CONFIG>" -L integration --output-on-failure
+    DEPENDS cellforge_tests
+    WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_custom_target(test_differential
+    COMMAND ${CMAKE_CTEST_COMMAND} --test-dir "${CMAKE_BINARY_DIR}" -C "$<CONFIG>" -L differential --output-on-failure
+    DEPENDS cellforge_tests
+    WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 
 
