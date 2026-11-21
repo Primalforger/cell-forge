@@ -14,7 +14,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1851 tests across four labeled tiers)
+- Testing (GoogleTest, 1856 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1702,6 +1702,15 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   execution, wall-clock timing, host utilization, FPS/Hz, latency or speedup
   claim, emulator semantic change, benchmark TSV schema change, or capture
   artifact was added.
+- CUDA-22 adds a header-only CPU-only optional game profile registry for known
+  workloads, title/version and workload/program-digest identity, advisory safe
+  backend selection, batch downgrades, bounded abstract cost-unit adjustments,
+  compatibility flags, conflict/capacity rejection, deterministic CPU fallback,
+  overflow guards, and stable timing-free JSON. Five focused game profile tests
+  and the full 1,856-test suite pass; no toolkit dependency, GPU execution path,
+  runtime coupling, adapter registration, scheduler execution, wall-clock timing,
+  host utilization, FPS/Hz, latency or speedup claim, emulator semantic change,
+  benchmark TSV schema change, or capture artifact was added.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
 

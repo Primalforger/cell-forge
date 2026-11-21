@@ -94,7 +94,7 @@ exposing host sockets. This snapshot follows the repository state on
 
 ## Active slice
 
-CUDA-22 - Add optional game profiles for known workloads, safe backends, batching, timing adjustments, and compatibility flags.
+CUDA-23 - Add specialized adapters only when profiling demonstrates a measurable end-to-end benefit.
 
 ## Last completed slice
 
@@ -282,6 +282,28 @@ exercise explicit SPU synchronization retirements, and can be reused as the
 synchronization shape for a later CUDA comparison. Tier counts are now 506
 unit, 1,178 component, 99 integration, and 13 differential, with 1,796 tests
 total.
+
+### CUDA-22 - Add optional game profiles for known workloads, safe backends, batching, timing adjustments, and compatibility flags.
+
+- [x] Added a header-only bounded profile registry keyed by title and version.
+- [x] Added profile workloads keyed by workload name and program digest with safe
+  backend flags, advisory CUDA backend selection, batching permission, bounded
+  cost-unit adjustment, and compatibility flags.
+- [x] Added deterministic advisory backend selection with batch downgrades,
+  offload-disabled fallback, unknown-profile/workload fallback, and unsafe-entry
+  fallback to CPU.
+- [x] Added explicit invalid input/capacity/conflict rejection, overflow guards,
+  and stable timing-free JSON.
+- [x] Kept the model isolated from runtime coupling, adapter registration,
+  scheduler execution, toolkit dependencies, GPU execution paths, wall-clock
+  timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic
+  changes, benchmark TSV schema changes, or capture artifacts.
+
+**Acceptance:** met for CUDA-22 as a CPU-only optional game profile model. Profiles
+remain an explicit registry, classify only known workloads, downgrade unsafe or
+disabled selections to CPU, and keep all adjustments in abstract cost units. Tier
+counts are now 506 unit, 1,238 component, 99 integration, and 13 differential,
+with 1,856 tests total.
 
 ### CUDA-21 - Cache measured workload results by workload hash and hardware configuration.
 
@@ -1636,8 +1658,14 @@ matches the CPU reference within the documented tolerance, and a
   least-recently-used eviction, counters, explicit rejections, overflow checks,
   and stable timing-free JSON; tier counts are 506 unit, 1,233 component, 99
   integration, and 13 differential, with 1,851 tests total.
-- [ ] CUDA-22 — Add optional game profiles for known workloads, safe backends,
-  batching, timing adjustments, and compatibility flags.
+- [x] CUDA-22 — Add optional game profiles for known workloads, safe backends,
+  batching, timing adjustments, and compatibility flags. Implemented as a
+  header-only bounded registry with title/version and workload/program-digest
+  identity, advisory safe backend selection, batch downgrade when batching is
+  disabled, bounded cost-unit adjustments, compatibility flags, deterministic CPU
+  fallback, explicit invalid/conflict/capacity rejection, overflow checks, and
+  stable timing-free JSON; tier counts are 506 unit, 1,238 component, 99
+  integration, and 13 differential, with 1,856 tests total.
 - [ ] CUDA-23 — Add specialized adapters only when profiling demonstrates a
   measurable end-to-end benefit.
 - [ ] CUDA-24 — Tune portable CUDA execution for the RTX 4080 after baseline
@@ -1765,4 +1793,5 @@ The checklist above carries the full roadmap into actionable slices:
 | 2026-11-21 | CUDA-19 workload execution queue | Added a header-only bounded queue model for correctness-gated offload work with stream-indexed batches, explicit rejection decisions, deterministic submitted/completed states, persistent buffer descriptor reuse, saved transfer accounting, overflow rejection, and stable timing-free JSON. Kept the model isolated from runtime coupling, adapter registration, scheduler execution, toolkit dependencies, GPU execution paths, host threads or callbacks, wall-clock timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic changes, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `WorkloadExecutionQueue` tests passed; tier counts are 506 unit, 1,223 component, 99 integration, and 13 differential; full 1,841-test suite passed. |
 | 2026-11-21 | CUDA-20 residency tracking | Added a header-only bounded residency model over accepted correctness-gated queues with deterministic least-recently-used eviction, retained buffer counts, avoided byte accounting, duplicate request suppression, per-workload steps, resident entry use counts, explicit rejections, overflow checks, and stable timing-free JSON. Kept the model isolated from runtime coupling, adapter registration, scheduler execution, toolkit dependencies, GPU execution paths, handles, host threads or callbacks, wall-clock timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic changes, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `WorkloadResidencyTracker` tests passed; tier counts are 506 unit, 1,228 component, 99 integration, and 13 differential; full 1,846-test suite passed. |
 | 2026-11-21 | CUDA-21 workload result cache | Added a header-only bounded result cache keyed by workload hash, profile/comparison/I/O digests, and hashed hardware configuration. Added bounded abstract cost-unit records, advisory best-backend selection, deterministic updates, least-recently-used eviction, hit/miss/insert/update/eviction/write counters, explicit invalid input/capacity rejection, bounded names and sample counts, overflow guards, and stable timing-free JSON. Kept the model isolated from runtime coupling, adapter registration, scheduler execution, toolkit dependencies, GPU execution paths, wall-clock timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic changes, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `WorkloadResultCache` tests passed; tier counts are 506 unit, 1,233 component, 99 integration, and 13 differential; full 1,851-test suite passed. |
+| 2026-11-21 | CUDA-22 optional game profiles | Added a header-only bounded optional game profile registry keyed by title and version with profile workloads keyed by workload name and program digest. Added advisory safe backend selection, preferred CUDA backends, batching permission with deterministic downgrade, bounded abstract cost-unit adjustments, compatibility flags, offload-disabled/unknown/unsafe CPU fallback, explicit invalid input/capacity/conflict rejection, overflow guards, and stable timing-free JSON. Kept the model isolated from runtime coupling, adapter registration, scheduler execution, toolkit dependencies, GPU execution paths, wall-clock timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic changes, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `GameProfile` tests passed; tier counts are 506 unit, 1,238 component, 99 integration, and 13 differential; full 1,856-test suite passed. |
 
