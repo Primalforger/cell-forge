@@ -14,7 +14,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1871 tests across four labeled tiers)
+- Testing (GoogleTest, 1876 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1737,6 +1737,15 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   fully verified known workloads, and emits stable timing-free JSON. Five focused
   fallback tests and the full 1,871-test suite pass; no toolkit dependency, GPU
   execution path, runtime coupling, adapter registration, scheduler execution,
+  wall-clock timing, host utilization, FPS/Hz, latency or speedup claim, emulator
+  semantic change, benchmark TSV schema change, or capture artifact was added.
+- CUDA-26 adds a header-only CPU-only profiled kernel specialization gate. It
+  requires sufficient profiled samples and matching differential result digests,
+  rejects invalid or insufficient evidence and differential mismatches, allows
+  specialization only for strict end-to-end cost-unit benefit at or above a
+  required threshold, and emits stable timing-free JSON. Five focused
+  specialization tests and the full 1,876-test suite pass; no toolkit dependency,
+  GPU execution path, runtime coupling, adapter registration, scheduler execution,
   wall-clock timing, host utilization, FPS/Hz, latency or speedup claim, emulator
   semantic change, benchmark TSV schema change, or capture artifact was added.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>

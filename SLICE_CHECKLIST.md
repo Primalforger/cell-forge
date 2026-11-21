@@ -94,7 +94,7 @@ exposing host sockets. This snapshot follows the repository state on
 
 ## Active slice
 
-CUDA-26 - Add profiled kernel specialization only when it improves the end-to-end workload while preserving differential correctness.
+CUDA-27 - Consider dynamic kernel generation/JIT only after fixed kernels, IR translation, and specialization have measured justification.
 
 ## Last completed slice
 
@@ -282,6 +282,26 @@ exercise explicit SPU synchronization retirements, and can be reused as the
 synchronization shape for a later CUDA comparison. Tier counts are now 506
 unit, 1,178 component, 99 integration, and 13 differential, with 1,796 tests
 total.
+
+### CUDA-26 - Add profiled kernel specialization only when it improves the end-to-end workload while preserving differential correctness.
+
+- [x] Added a header-only bounded profiled kernel specialization gate.
+- [x] Added workload, kernel, program, profile, and hardware identity with bounded
+  sample counts, baseline and specialized end-to-end units, required benefit, and
+  baseline/specialized differential result digests.
+- [x] Added a minimum profile sample requirement and differential digest match.
+- [x] Added strict end-to-end benefit checks with invalid, insufficient,
+  differential-mismatch, no-benefit, and below-threshold rejections.
+- [x] Added stable timing-free JSON for decisions and cost units.
+- [x] Kept the model isolated from runtime coupling, adapter registration,
+  scheduler execution, toolkit dependencies, GPU execution paths, wall-clock
+  timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic
+  changes, benchmark TSV schema changes, or capture artifacts.
+
+**Acceptance:** met for CUDA-26 as a CPU-only profiled kernel specialization gate.
+Specialization is allowed only with sufficient matching differential evidence and
+strict end-to-end benefit. Tier counts are now 506 unit, 1,258 component, 99
+integration, and 13 differential, with 1,876 tests total.
 
 ### CUDA-25 - Keep all experimental/unknown workloads on CPU and preserve a safe fallback after any mismatch.
 
@@ -1751,8 +1771,13 @@ matches the CPU reference within the documented tolerance, and a
   verified known workloads, rejects invalid evidence, and emits stable timing-free
   JSON; tier counts are 506 unit, 1,253 component, 99 integration, and 13
   differential, with 1,871 tests total.
-- [ ] CUDA-26 — Add profiled kernel specialization only when it improves the
-  end-to-end workload while preserving differential correctness.
+- [x] CUDA-26 — Add profiled kernel specialization only when it improves the
+  end-to-end workload while preserving differential correctness. Implemented as a
+  header-only bounded gate over profiled workload/kernel identity, minimum sample
+  count, differential result-digest match, strict end-to-end cost-unit benefit,
+  required benefit threshold, explicit rejections, and stable timing-free JSON;
+  tier counts are 506 unit, 1,258 component, 99 integration, and 13 differential,
+  with 1,876 tests total.
 - [ ] CUDA-27 — Consider dynamic kernel generation/JIT only after fixed kernels,
   IR translation, and specialization have measured justification.
 
@@ -1876,4 +1901,5 @@ The checklist above carries the full roadmap into actionable slices:
 | 2026-11-21 | CUDA-23 specialized adapter eligibility | Added a header-only bounded eligibility gate for specialized adapter candidates using verified end-to-end cost-unit evidence. Added workload/adapter/profile/comparison/result/hardware identity, bounded units and sample counts, minimum sample requirement, result verification, explicit specialization permission, strict required benefit, explicit invalid/insufficient/unverified/disabled/equal-cost/higher-cost/below-threshold rejections, and stable timing-free JSON. Kept the model isolated from adapter registration, runtime coupling, scheduler execution, toolkit dependencies, GPU execution paths, wall-clock timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic changes, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `SpecializedAdapterEligibility` tests passed; tier counts are 506 unit, 1,243 component, 99 integration, and 13 differential; full 1,861-test suite passed. |
 | 2026-11-21 | CUDA-24 portable execution tuning | Added a header-only bounded CPU-only portable execution tuning model gated on verified specialized adapter eligibility and bounded cost-unit evidence. Added workload/adapter/profile/comparison/result/hardware identity matching, explicit invalid/mismatched/ineligible rejections, deterministic bounded stream/batch/resident-limit plans, CPU fallback when offload is not beneficial, overflow guards, and stable timing-free JSON. Kept the model isolated from runtime coupling, adapter registration, scheduler execution, toolkit dependencies, GPU execution paths, wall-clock timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic changes, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `PortableExecutionTuning` tests passed; tier counts are 506 unit, 1,248 component, 99 integration, and 13 differential; full 1,866-test suite passed. |
 | 2026-11-21 | CUDA-25 experimental workload fallback | Added a header-only bounded CPU-only fallback policy for experimental and unknown workloads. Added bounded familiarity, profile, workload, adapter, program/comparison/result identity, hardware identity, and cost-unit evidence; explicit CPU forcing for experimental, unknown, and unprofiled workloads; CPU fallback after result, eligibility, plan identity, and non-beneficial plan mismatches; and stable timing-free JSON. Kept the model isolated from runtime coupling, adapter registration, scheduler execution, toolkit dependencies, GPU execution paths, wall-clock timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic changes, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `ExperimentalWorkloadFallback` tests passed; tier counts are 506 unit, 1,253 component, 99 integration, and 13 differential; full 1,871-test suite passed. |
+| 2026-11-21 | CUDA-26 profiled kernel specialization | Added a header-only bounded CPU-only profiled kernel specialization gate with workload/kernel/program/profile/hardware identity, minimum sample count, baseline and specialized end-to-end cost units, required benefit, and baseline/specialized differential result digests. Added explicit invalid, insufficient, differential-mismatch, no-benefit, and below-threshold rejections, strict end-to-end benefit checks, and stable timing-free JSON. Kept the model isolated from runtime coupling, adapter registration, scheduler execution, toolkit dependencies, GPU execution paths, wall-clock timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic changes, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `ProfiledKernelSpecialization` tests passed; tier counts are 506 unit, 1,258 component, 99 integration, and 13 differential; full 1,876-test suite passed. |
 
