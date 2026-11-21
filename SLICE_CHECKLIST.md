@@ -94,7 +94,7 @@ exposing host sockets. This snapshot follows the repository state on
 
 ## Active slice
 
-CUDA-07 - Benchmark E: multiple independent SPU programs.
+CUDA-08 - Benchmark F: DMA plus compute.
 
 ## Last completed slice
 
@@ -203,6 +203,25 @@ reproducible, include bounded launch and iteration accounting for a counted
 back-edge loop, and can be reused as the control-flow shape for a later CUDA
 comparison. Tier counts are now 506 unit, 1,158 component, 99 integration, and 13
 differential, with 1,776 tests total.
+
+### CUDA-07 - Benchmark E: multiple independent SPU programs.
+
+- [x] Added a header-only multi-program benchmark that aggregates three distinct
+  SPU baseline workloads: vector add, the four-iteration SPU loop, and
+  matrix-vector work, with deterministic abstract launch, transfer, iteration,
+  execution, and total work units.
+- [x] Verified each sub-program retains its own identity and interpreter/JIT
+  parity without adding a scheduler, runtime mode, adapter registration,
+  emulator semantic change, benchmark TSV schema change, or existing test
+  identity change.
+- [x] Kept CUDA execution, CUDA toolkit dependencies, GPU reports, wall-clock
+  timing, host utilization, FPS/Hz, and latency/speedup claims out of scope.
+
+**Acceptance:** met for CPU-only Benchmark E. The aggregated records are
+reproducible, include bounded work-unit accounting for three independent
+programs, and can be reused as the batch shape for a later CUDA comparison. Tier
+counts are now 506 unit, 1,163 component, 99 integration, and 13 differential,
+with 1,781 tests total.
 
 ### VAL-11 - Add explicit build/runtime modes for debug, trace, validation,
 deterministic behavior, benchmark, and GPU validation.
@@ -1263,7 +1282,10 @@ matches the CPU reference within the documented tolerance, and a
   `CGTI`/`BRNZ` loop records with deterministic iteration and execution work
   units are implemented; tier counts are 506 unit, 1,158 component, 99
   integration, and 13 differential, with 1,776 tests total.
-- [ ] CUDA-07 — Benchmark E: multiple independent SPU programs.
+- [x] CUDA-07 — Benchmark E: multiple independent SPU programs. Aggregated
+  vector-add, SPU-loop, and matrix-vector records with deterministic transfer,
+  iteration, and execution work units are implemented; tier counts are 506 unit,
+  1,163 component, 99 integration, and 13 differential, with 1,781 tests total.
 - [ ] CUDA-08 — Benchmark F: DMA plus compute.
 - [ ] CUDA-09 — Benchmark G: branch-heavy workload.
 - [ ] CUDA-10 — Benchmark H: synchronization-heavy workload.
@@ -1400,7 +1422,7 @@ The checklist above carries the full roadmap into actionable slices:
 | 2026-11-20 | CUDA-02 CPU baselines | Added header-only SPU interpreter/CPU JIT baseline records with workload identity, retired-step counters, termination flags, and register/local-store digests. No CUDA toolkit, GPU execution, runtime mode, adapter registration, emulator semantic change, benchmark TSV schema change, or capture artifact was added. | Debug build; 5 focused `CpuBaseline` tests passed; tier counts are 506 unit, 1,138 component, 99 integration, and 13 differential; full 1,756-test suite passed. |
 | 2026-11-20 | CUDA-03 vector-add benchmark | Added a header-only canonical four-lane SPU vector-add benchmark that reuses interpreter/JIT baseline samples and adds bounded abstract launch, input-transfer, output-transfer, execution, and total work-unit counters. No CUDA toolkit, GPU execution, wall-clock timing, host utilization, FPS/Hz, latency/speedup claim, adapter registration, runtime mode, emulator semantic change, benchmark TSV schema change, or capture artifact was added. | Debug build; 5 focused `VectorAddBenchmark` tests passed; tier counts are 506 unit, 1,143 component, 99 integration, and 13 differential; full 1,761-test suite passed. |
 | 2026-11-20 | CUDA-04 vector multiply/add benchmark | Added a header-only canonical four-lane SPU Benchmark B model using `IL`, `MPYA`, and `STOP`, reusing interpreter/JIT baseline samples and CUDA-03 transfer accounting for three input vectors and one output vector. Added bounded abstract launch, input-transfer, output-transfer, execution, and total work-unit counters. No CUDA toolkit, GPU execution, wall-clock timing, host utilization, FPS/Hz, latency/speedup claim, adapter registration, runtime mode, emulator semantic change, benchmark TSV schema change, or capture artifact was added. | Debug build; 5 focused `VectorMultiplyAddBenchmark` tests passed; tier counts are 506 unit, 1,148 component, 99 integration, and 13 differential; full 1,766-test suite passed. |
-| 2026-11-20 | CUDA-05 matrix-vector benchmark | Added a header-only canonical 2x2 four-lane SPU Benchmark C model using `IL`, `MPYA`, and `STOP`, reusing interpreter/JIT baseline samples and CUDA-03 transfer accounting for one matrix, one input vector, and one output vector. Added bounded abstract launch, matrix-transfer, vector-transfer, output-transfer, execution, and total work-unit counters and verified the canonical row results. No CUDA toolkit, GPU execution, wall-clock timing, host utilization, FPS/Hz, latency/speedup claim, adapter registration, runtime mode, emulator semantic change, benchmark TSV schema change, or capture artifact was added. | Debug build; 5 focused `MatrixVectorBenchmark` tests passed; tier counts are 506 unit, 1,153 component, 99 integration, and 13 differential; full 1,771-test suite passed.
+| 2026-11-20 | CUDA-05 matrix-vector benchmark | Added a header-only canonical 2x2 four-lane SPU Benchmark C model using `IL`, `MPYA`, and `STOP`, reusing interpreter/JIT baseline samples and CUDA-03 transfer accounting for one matrix, one input vector, and one output vector. Added bounded abstract launch, matrix-transfer, vector-transfer, output-transfer, execution, and total work-unit counters and verified the canonical row results. No CUDA toolkit, GPU execution, wall-clock timing, host utilization, FPS/Hz, latency/speedup claim, adapter registration, runtime mode, emulator semantic change, benchmark TSV schema change, or capture artifact was added. | Debug build; 5 focused `MatrixVectorBenchmark` tests passed; tier counts are 506 unit, 1,153 component, 99 integration, and 13 differential; full 1,771-test suite passed. |
 | 2026-11-21 | CUDA-06 SPU-style loop | Added a header-only canonical four-iteration SPU Benchmark D model using `IL`, `AI`, `SF`, `CGTI`, `BRNZ`, and `STOP`, reusing interpreter/JIT baseline records. Added bounded abstract launch, iteration, execution, and total work-unit counters and verified the canonical stop signal and 20-step retirement count. No CUDA toolkit, GPU execution, wall-clock timing, host utilization, FPS/Hz, latency/speedup claim, adapter registration, runtime mode, emulator semantic change, benchmark TSV schema change, or capture artifact was added. | Debug build; 5 focused `SpuLoopBenchmark` tests passed; tier counts are 506 unit, 1,158 component, 99 integration, and 13 differential; full 1,776-test suite passed. |
- |
+| 2026-11-21 | CUDA-07 multi-program benchmark | Added a header-only canonical Benchmark E model aggregating three independent SPU baselines for vector add, the four-iteration SPU loop, and matrix-vector work. Added bounded abstract launch, transfer, iteration, execution, and total work-unit counters without adding a scheduler, runtime mode, adapter registration, emulator semantic change, benchmark TSV schema change, or capture artifact. | Debug build; 5 focused `MultiProgramBenchmark` tests passed; tier counts are 506 unit, 1,163 component, 99 integration, and 13 differential; full 1,781-test suite passed. |
 
