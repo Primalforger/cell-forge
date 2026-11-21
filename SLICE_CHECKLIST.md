@@ -94,7 +94,7 @@ exposing host sockets. This snapshot follows the repository state on
 
 ## Active slice
 
-CUDA-13 - Build SPU IR translation for the supported CUDA-safe subset.
+CUDA-14 - Compare interpreter, CPU JIT, single CUDA, and batched CUDA results across registers, local store, memory, DMA, channels, and status.
 
 ## Last completed slice
 
@@ -282,6 +282,24 @@ exercise explicit SPU synchronization retirements, and can be reused as the
 synchronization shape for a later CUDA comparison. Tier counts are now 506
 unit, 1,178 component, 99 integration, and 13 differential, with 1,796 tests
 total.
+
+### CUDA-13 - Build SPU IR translation for the supported CUDA-safe subset.
+
+- [x] Added a header-only translation model for `IL`/`ILHU`/`ILH`, `A`, `SF`,
+  `MPYA`, `AI`, `CGTI`, `BRZ`/`BRNZ`, `SYNC`/`DSYNC`, and terminal `STOP`.
+- [x] Added bounded program validation with deterministic digest, decoded
+  operand preservation, branch-target checks, explicit rejection reasons,
+  comparison, safe-subset query, and stable timing-free JSON.
+- [x] Kept the translation independent of interpreter execution, CPU JIT,
+  benchmark baselines, adapter registration, runtime modes, emulator
+  semantics, CUDA toolkit dependencies, GPU execution paths, and capture
+  artifacts.
+
+**Acceptance:** met for CUDA-13. The isolated IR model translates the bounded
+instruction subset used by the canonical benchmark programs and rejects
+unsupported or malformed programs without claiming the broader shared SPU IR
+refactor. Tier counts are now 506 unit, 1,193 component, 99 integration, and
+13 differential, with 1,811 tests total.
 
 ### CUDA-12 - Workload input/output and execution adapter interfaces.
 
@@ -1406,7 +1424,7 @@ matches the CPU reference within the documented tolerance, and a
   request/plan model with deterministic buffers, work units, launch shape, and
   stable timing-free JSON; tier counts are 506 unit, 1,188 component, 99
   integration, and 13 differential, with 1,806 tests total.
-- [ ] CUDA-13 — Build SPU IR translation for the supported CUDA-safe subset.
+- [x] CUDA-13 — Build SPU IR translation for the supported CUDA-safe subset. Implemented as a header-only bounded translation model with deterministic digest, operand preservation, branch validation, explicit rejection reasons, and stable timing-free JSON; tier counts are 506 unit, 1,193 component, 99 integration, and 13 differential, with 1,811 tests total.
 - [ ] CUDA-14 — Compare interpreter, CPU JIT, single CUDA, and batched CUDA
   results across registers, local store, memory, DMA, channels, and status.
 - [ ] CUDA-15 — Measure launch, copy, synchronization, and kernel time
@@ -1543,4 +1561,5 @@ The checklist above carries the full roadmap into actionable slices:
 | 2026-11-21 | CUDA-10 synchronization-heavy benchmark | Added a header-only canonical Benchmark H model built from a deterministic twelve-word SPU program that retires `SYNC` and `DSYNC` instructions on each loop iteration. The record includes bounded launch, sync-instruction, branch-instruction, execution, and total work units plus iteration and accumulator shape counters, with interpreter/JIT parity verified and no changes to emulator execution, runtime modes, adapter registration, benchmark TSV schemas, or existing test identities. | Debug build; 5 focused `SynchronizationBenchmark` tests passed; tier counts are 506 unit, 1,178 component, 99 integration, and 13 differential; full 1,796-test suite passed. |
 | 2026-11-21 | CUDA-11 CPU-only kernel shape | Added a header-only hand-written kernel-shape model for the proven vector add workload with fixed two-block, four-thread-per-block launch shape, deterministic element and transfer counters, and bounded block, thread, execution, and total work units. Verified interpreter/JIT parity and stable timing-free JSON without introducing a CUDA toolkit dependency, GPU execution path, runtime coupling, emulator semantic change, benchmark TSV schema change, or new capture artifact. | Debug build; 5 focused `KernelShapeBenchmark` tests passed; tier counts are 506 unit, 1,183 component, 99 integration, and 13 differential; full 1,801-test suite passed. |
 | 2026-11-21 | CUDA-12 workload execution interfaces | Added header-only workload buffer, I/O, execution request, execution plan, and bounded adapter interfaces with deterministic validation, comparison, work units, launch shape, and stable timing-free JSON. Verified independence from the existing execution adapter and CUDA stub without introducing toolkit dependencies, GPU execution paths, runtime coupling, emulator semantic changes, benchmark TSV schema changes, adapter registration, or new capture artifacts. | Debug build; 5 focused `WorkloadExecutionInterface` tests passed; tier counts are 506 unit, 1,188 component, 99 integration, and 13 differential; full 1,806-test suite passed. |
+| 2026-11-21 | CUDA-13 SPU IR translation | Added a header-only translation model for the bounded CUDA-safe SPU subset used by canonical benchmarks: immediate loads, word arithmetic, multiply-add-low, compare, conditional branches, synchronization, and terminal STOP. Added program-size and local-store bounds, deterministic digest, operand preservation, branch-target validation, explicit rejection reasons, safe-subset query, comparison, and stable timing-free JSON. Kept the IR isolated from interpreter execution, CPU JIT, benchmark baselines, adapter registration, runtime modes, emulator semantics, CUDA toolkit dependencies, GPU execution paths, and capture artifacts. | Debug build; 5 focused `SpuIrTranslation` tests passed; tier counts are 506 unit, 1,193 component, 99 integration, and 13 differential; full 1,811-test suite passed. |
 

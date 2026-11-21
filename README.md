@@ -14,7 +14,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1806 tests across four labeled tiers)
+- Testing (GoogleTest, 1811 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1614,6 +1614,16 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   no CUDA toolkit, GPU execution, wall-clock timing, host utilization, FPS/Hz,
   latency or speedup claim, adapter registration, runtime mode, emulator
   semantic change, benchmark TSV schema change, or capture artifact was added.
+- CUDA-13 adds a header-only SPU IR translation model for the bounded CUDA-safe
+  subset already used by the canonical benchmark programs: immediate loads,
+  word arithmetic, multiply-add-low, compare, conditional branches,
+  synchronization, and terminal STOP. It validates program shape and branch
+  bounds, preserves decoded operands, and emits deterministic timing-free JSON
+  without adding a CUDA kernel, toolkit dependency, backend registration,
+  runtime mode, or emulator semantic change. Five focused translation tests and
+  the full 1,811-test suite pass; no GPU execution path, wall-clock timing, host
+  utilization, FPS/Hz, latency or speedup claim, benchmark TSV schema change,
+  or capture artifact was added.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
 
