@@ -14,7 +14,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1881 tests across four labeled tiers)
+- Testing (GoogleTest, 1886 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1757,6 +1757,14 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   coupling, adapter registration, scheduler execution, wall-clock timing, host
   utilization, FPS/Hz, latency or speedup claim, emulator semantic change,
   benchmark TSV schema change, or capture artifact was added.
+- PROD-01 adds a conservative normal boot reporting and configuration seam. It
+  keeps the existing content-based ISO/SELF/EBOOT/ELF boot dispatch and process
+  exit codes unchanged, adds testable helpers for source classification,
+  failure/termination text, and default/debug/frame step-budget precedence, and
+  wires the CLI to those helpers. Five focused boot-policy tests and the full
+  1,886-test suite pass; no config file, guest argv/environment/process
+  parameters, loader semantic change, CUDA/adaptive execution change, emulator
+  semantic change, benchmark TSV schema change, or capture artifact was added.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
 

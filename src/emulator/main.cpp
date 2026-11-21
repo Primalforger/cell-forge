@@ -1,6 +1,7 @@
 #include "benchmark_profile.h"
 #include "devices.h"
 #include "emulator.h"
+#include "normal_boot_policy.h"
 #include "runtime_mode.h"
 
 #include "../audio/guest_audio.h"
@@ -932,14 +933,10 @@ int run_audio_probe(const std::string& path) {
 
 void print_result(const cellforge::BootResult& r) {
     if (!r.ok) {
-        fmt::print("boot failed: {}\n", r.error);
+        fmt::print("{}", cellforge::format_normal_boot_failure(r));
         return;
     }
-    fmt::print("source       : {}\n", r.was_iso ? "ISO9660" : r.was_self ? "SELF" : "ELF");
-    if (r.was_self) {
-        fmt::print("self         : revision 0x{:04x}, program type {}, version 0x{:016x}\n",
-                   r.self_revision, r.self_program_type, r.self_program_version);
-    }
+    fmt::print("{}", cellforge::format_normal_boot_source(r));
     fmt::print("machine      : {}\n", r.machine == 21 ? "PPU (PPC64)" : r.machine == 23 ? "SPU" : "unknown");
     fmt::print("entry        : 0x{:016x}\n", r.entry);
     fmt::print("segments     : {}\n", r.loaded_segments);
@@ -1002,8 +999,7 @@ void print_result(const cellforge::BootResult& r) {
     if (!r.thread_dump.empty()) {
         fmt::print("threads:\n{}", r.thread_dump);
     }
-    fmt::print("{}", cellforge::format_termination(r));
-    fmt::print("{}", r.loaded ? "exit: 0\n" : "exit: 1\n");
+    fmt::print("{}", cellforge::format_normal_boot_termination_and_exit(r));
 }
 
 } // namespace
@@ -1079,9 +1075,7 @@ int main(int argc, char* argv[]) {
                             replay_playing ||
                             options.runtime_mode.selected != cellforge::RuntimeMode::normal;
     const std::uint64_t max_steps =
-        options.max_steps != 0
-            ? options.max_steps
-            : options.run_frames != 0 ? 1ull << 28 : debug_run ? 1ull << 26 : 1ull << 22;
+        cellforge::normal_boot_step_limit(options.max_steps, debug_run, options.run_frames);
 
     cellforge::EmulatedDevices devices;
     std::vector<cellforge::debug::ReplayInput> recorded_inputs;

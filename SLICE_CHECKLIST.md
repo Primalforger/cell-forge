@@ -94,7 +94,7 @@ exposing host sockets. This snapshot follows the repository state on
 
 ## Active slice
 
-PROD-01 - Normal CLI boot for ISO, SELF/EBOOT, and ELF with clear result and configuration handling.
+PROD-02 - Run a small homebrew through interactive input and displayed graphics, not only to an instruction budget.
 
 ## Last completed slice
 
@@ -282,6 +282,30 @@ exercise explicit SPU synchronization retirements, and can be reused as the
 synchronization shape for a later CUDA comparison. Tier counts are now 506
 unit, 1,178 component, 99 integration, and 13 differential, with 1,796 tests
 total.
+
+### PROD-01 - Normal CLI boot for ISO, SELF/EBOOT, and ELF with clear result and configuration handling.
+
+- [x] Added a header-only bounded normal boot reporting and step-budget seam.
+- [x] Added source classification for ELF, SELF, and ISO/EBOOT results with exact
+  `source` and SELF metadata lines.
+- [x] Added failure and termination/exit formatting helpers that preserve the
+  existing CLI text and process exit semantics.
+- [x] Added step-budget precedence for explicit, frame-based, debug, and normal
+  default configurations.
+- [x] Wired `main.cpp` to the helpers without changing boot dispatch, replay,
+  runtime mode/backend parsing, or process exit codes.
+- [x] Kept the slice isolated from config-file parsing, guest argv/environment/
+  process parameters, loader semantics, CUDA/adaptive execution, emulator
+  semantic changes, benchmark TSV schema changes, or capture artifacts.
+
+**Acceptance:** met for the conservative PROD-01 reporting/configuration seam.
+Normal CLI boot still dispatches ISO, SELF/EBOOT, and ELF through the existing
+content-based `boot_image` path with unchanged process exit codes. Source and
+failure/termination text is byte-for-byte preserved through a testable helper,
+default/debug/frame step budgets keep their current precedence, and no config
+file, guest argv/env/process parameter, loader semantic, CUDA, or execution
+change is introduced. Tier counts are now 506 unit, 1,268 component, 99
+integration, and 13 differential, with 1,886 tests total.
 
 ### CUDA-27 - Consider dynamic kernel generation/JIT only after fixed kernels, IR translation, and specialization have measured justification.
 
@@ -1812,8 +1836,12 @@ matches the CPU reference within the documented tolerance, and a
 
 ### 11. End-to-end production and success gates
 
-- [ ] PROD-01 — Normal CLI boot for ISO, SELF/EBOOT, and ELF with clear result
-  and configuration handling.
+- [x] PROD-01 — Normal CLI boot for ISO, SELF/EBOOT, and ELF with clear result
+  and configuration handling. Implemented as a conservative reporting/configuration
+  seam that preserves the existing content-based boot paths and process exit codes,
+  adds header-only helpers for source/failure/termination text and step-budget
+  precedence, and wires the CLI to those helpers; tier counts are 506 unit,
+  1,268 component, 99 integration, and 13 differential, with 1,886 tests total.
 - [ ] PROD-02 — Run a small homebrew through interactive input and displayed
   graphics, not only to an instruction budget.
 - [ ] PROD-03 — Run multiple homebrew samples across PPU, SPU, RSX, audio,
@@ -1932,4 +1960,5 @@ The checklist above carries the full roadmap into actionable slices:
 | 2026-11-21 | CUDA-25 experimental workload fallback | Added a header-only bounded CPU-only fallback policy for experimental and unknown workloads. Added bounded familiarity, profile, workload, adapter, program/comparison/result identity, hardware identity, and cost-unit evidence; explicit CPU forcing for experimental, unknown, and unprofiled workloads; CPU fallback after result, eligibility, plan identity, and non-beneficial plan mismatches; and stable timing-free JSON. Kept the model isolated from runtime coupling, adapter registration, scheduler execution, toolkit dependencies, GPU execution paths, wall-clock timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic changes, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `ExperimentalWorkloadFallback` tests passed; tier counts are 506 unit, 1,253 component, 99 integration, and 13 differential; full 1,871-test suite passed. |
 | 2026-11-21 | CUDA-26 profiled kernel specialization | Added a header-only bounded CPU-only profiled kernel specialization gate with workload/kernel/program/profile/hardware identity, minimum sample count, baseline and specialized end-to-end cost units, required benefit, and baseline/specialized differential result digests. Added explicit invalid, insufficient, differential-mismatch, no-benefit, and below-threshold rejections, strict end-to-end benefit checks, and stable timing-free JSON. Kept the model isolated from runtime coupling, adapter registration, scheduler execution, toolkit dependencies, GPU execution paths, wall-clock timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic changes, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `ProfiledKernelSpecialization` tests passed; tier counts are 506 unit, 1,258 component, 99 integration, and 13 differential; full 1,876-test suite passed. |
 | 2026-11-21 | CUDA-27 dynamic kernel generation gate | Added a header-only bounded CPU-only dynamic kernel generation gate with workload/kernel/program/profile/hardware identity, minimum sample count, fixed-kernel/IR-translation/specialization prerequisites, established and dynamic cost units, required benefit, and baseline/generated differential result digests. Added explicit invalid, insufficient, missing-prerequisite, differential-mismatch, no-benefit, and below-threshold rejections, strict end-to-end benefit checks, and stable timing-free JSON. Kept the model isolated from code generation, runtime coupling, adapter registration, scheduler execution, toolkit dependencies, GPU execution paths, wall-clock timing, host utilization, FPS/Hz, latency or speedup claims, emulator semantic changes, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `DynamicKernelGenerationGate` tests passed; tier counts are 506 unit, 1,263 component, 99 integration, and 13 differential; full 1,881-test suite passed. |
+| 2026-11-21 | PROD-01 normal boot policy seam | Added a header-only bounded normal boot reporting and configuration seam for existing ISO/SELF/EBOOT/ELF boot results. Added exact source classification and metadata formatting, failure/termination/exit formatting, and step-budget precedence helpers, then wired the CLI to those helpers without changing boot dispatch, replay, runtime mode/backend parsing, or process exit codes. Kept the slice isolated from config-file parsing, guest argv/environment/process parameters, loader semantics, CUDA/adaptive execution, emulator semantic changes, benchmark TSV schema changes, and capture artifacts. | Debug build; 5 focused `NormalBootPolicy` tests passed; tier counts are 506 unit, 1,268 component, 99 integration, and 13 differential; full 1,886-test suite passed. |
 

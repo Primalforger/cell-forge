@@ -39,6 +39,7 @@ add_executable(cellforge_tests
     emulator/experimental_workload_fallback_tests.cpp
     emulator/profiled_kernel_specialization_tests.cpp
     emulator/dynamic_kernel_generation_gate_tests.cpp
+    emulator/normal_boot_policy_tests.cpp
     emulator/ppu_dump_tests.cpp
     emulator/spu_dump_tests.cpp
     emulator/memory_dump_tests.cpp
