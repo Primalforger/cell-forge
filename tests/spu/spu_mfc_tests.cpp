@@ -1519,6 +1519,48 @@ TEST(SpuMfc, MfcRdAtomicStatReturnsValueWhenValid)
 	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_ATOMIC_STAT), 0u);
 }
 
+TEST(SpuMfc, AtomicStatRdchBlocksUntilAtomicCommandPublishes)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	run_inst(st, enc3(SpuOpcode::RCHCNT, 12, spuch::MFC_RD_ATOMIC_STAT, 0));
+	EXPECT_EQ(st.r[12].u32(3), 0u);
+	EXPECT_FALSE(st.channel_waiting());
+
+	run_inst(st, enc3(SpuOpcode::RDCH, 11, spuch::MFC_RD_ATOMIC_STAT, 0));
+	EXPECT_TRUE(st.channel_waiting(SpuChannelWaitKind::AtomicStat));
+	EXPECT_EQ(st.pc, 0u);
+	EXPECT_EQ(st.r[11].u32(3), 0u);
+
+	spu_write_channel(st, spuch::MFC_LSA, 0x200);
+	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::GETLLAR);
+	EXPECT_FALSE(st.channel_waiting());
+	EXPECT_TRUE(st.mfc_atomic_stat_valid);
+	EXPECT_EQ(st.mfc_atomic_stat, mfcatomic::GETLLAR_SUCCESS);
+
+	run_inst(st, enc3(SpuOpcode::RCHCNT, 12, spuch::MFC_RD_ATOMIC_STAT, 0));
+	EXPECT_EQ(st.r[12].u32(3), 1u);
+	run_inst(st, enc3(SpuOpcode::RDCH, 11, spuch::MFC_RD_ATOMIC_STAT, 0));
+	EXPECT_EQ(st.r[11].u32(3), mfcatomic::GETLLAR_SUCCESS);
+	EXPECT_FALSE(st.channel_waiting());
+	EXPECT_FALSE(st.mfc_atomic_stat_valid);
+}
+
+TEST(SpuMfc, AtomicStatRdchReadsValidZeroWithoutWaiting)
+{
+	SpuState st;
+	st.mfc_atomic_stat = mfcatomic::PUTLLC_SUCCESS;
+	st.mfc_atomic_stat_valid = true;
+
+	run_inst(st, enc3(SpuOpcode::RDCH, 11, spuch::MFC_RD_ATOMIC_STAT, 0));
+	EXPECT_FALSE(st.channel_waiting());
+	EXPECT_EQ(st.r[11].u32(3), 0u);
+	EXPECT_FALSE(st.mfc_atomic_stat_valid);
+}
+
 TEST(SpuMfc, EventStatMaskedCorrectly)
 {
 	SpuState st;

@@ -920,6 +920,48 @@ TEST(SpuJit, ListStallRdchBlockParity)
 	EXPECT_FALSE(b.mfc_stall_stat_valid);
 }
 
+TEST(SpuJit, AtomicStatRdchBlockParity)
+{
+	SpuState a;
+	SpuState b;
+	MemorySpace ma;
+	MemorySpace mb;
+	for (SpuState* s : {&a, &b})
+	{
+		MemorySpace& mem = s == &a ? ma : mb;
+		s->attach_memory(&mem);
+		write_prog(*s, {enc3(SpuOpcode::RDCH, 3, spuch::MFC_RD_ATOMIC_STAT, 0), 6u});
+		s->pc = kProg;
+	}
+
+	SpuRunResult ri = spu_run(a, 4);
+	SpuRunResult rj = spu_run_jit(b, 4);
+	expect_same("atomic-stat-block", ri, rj, a, b);
+	EXPECT_TRUE(ri.channel_wait);
+	EXPECT_TRUE(rj.channel_wait);
+	EXPECT_TRUE(a.channel_waiting(SpuChannelWaitKind::AtomicStat));
+	EXPECT_TRUE(b.channel_waiting(SpuChannelWaitKind::AtomicStat));
+
+	for (SpuState* s : {&a, &b})
+	{
+		spu_write_channel(*s, spuch::MFC_LSA, 0x200);
+		spu_write_channel(*s, spuch::MFC_EAL, 0x5000);
+		spu_write_channel(*s, spuch::MFC_CMD, mfccmd::GETLLAR);
+	}
+	EXPECT_FALSE(a.channel_waiting());
+	EXPECT_FALSE(b.channel_waiting());
+	EXPECT_TRUE(a.mfc_atomic_stat_valid);
+	EXPECT_TRUE(b.mfc_atomic_stat_valid);
+
+	ri = spu_run(a, 4);
+	rj = spu_run_jit(b, 4);
+	expect_same("atomic-stat-wake", ri, rj, a, b);
+	EXPECT_EQ(a.r[3].u32(3), mfcatomic::GETLLAR_SUCCESS);
+	EXPECT_EQ(b.r[3].u32(3), mfcatomic::GETLLAR_SUCCESS);
+	EXPECT_FALSE(a.mfc_atomic_stat_valid);
+	EXPECT_FALSE(b.mfc_atomic_stat_valid);
+}
+
 TEST(SpuJit, ListStallAckRedispatchParity)
 {
 	const u32 vector = kProg + 0x80;

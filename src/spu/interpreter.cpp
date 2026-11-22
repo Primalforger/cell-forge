@@ -1256,6 +1256,15 @@ bool op_chan_rdch(SpuState& s, const SpuInstruction& op)
 		}
 		s.clear_channel_wait(SpuChannelWaitKind::ListStall);
 	}
+	else if (op.ra == spuch::MFC_RD_ATOMIC_STAT)
+	{
+		if (!s.mfc_atomic_stat_valid)
+		{
+			s.set_channel_wait(SpuChannelWaitKind::AtomicStat);
+			return false;
+		}
+		s.clear_channel_wait(SpuChannelWaitKind::AtomicStat);
+	}
 	reg(s, op.rt) = VReg::from32r(spu_read_channel(s, op.ra));
 	return true;
 }

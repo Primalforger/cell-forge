@@ -95,6 +95,13 @@ void publish_list_stall(SpuState& s, u32 ea)
 	set_event(s, spevent::DMA_CMD_STALL_NOTIFY);
 }
 
+void publish_atomic_stat(SpuState& s, u32 value)
+{
+	s.mfc_atomic_stat = value;
+	s.mfc_atomic_stat_valid = true;
+	s.clear_channel_wait(SpuChannelWaitKind::AtomicStat);
+}
+
 // The derived events: a lost lock-line reservation and a decrementer underflow.
 // Neither is only latched on the command that causes it -- the reference derives
 // both from live state on every event collection (`get_events`,
@@ -356,8 +363,7 @@ void spu_execute_mfc(SpuState& s, const MfcCommand& cmd)
 			return;
 		}
 		s.memory->reserve(cmd.eal);
-		s.mfc_atomic_stat = mfcatomic::GETLLAR_SUCCESS;
-		s.mfc_atomic_stat_valid = true;
+		publish_atomic_stat(s, mfcatomic::GETLLAR_SUCCESS);
 		break;
 	}
 	case MfcKind::AtomicPutLlc:
@@ -372,7 +378,7 @@ void spu_execute_mfc(SpuState& s, const MfcCommand& cmd)
 				return;
 			}
 			s.memory->reservation_clear();
-			s.mfc_atomic_stat = mfcatomic::PUTLLC_SUCCESS;
+			publish_atomic_stat(s, mfcatomic::PUTLLC_SUCCESS);
 		}
 		else
 		{
@@ -380,10 +386,9 @@ void spu_execute_mfc(SpuState& s, const MfcCommand& cmd)
 			{
 				s.memory->reservation_clear();
 			}
-			s.mfc_atomic_stat = mfcatomic::PUTLLC_FAILURE;
+			publish_atomic_stat(s, mfcatomic::PUTLLC_FAILURE);
 			set_event(s, spevent::LLR_LOST);
 		}
-		s.mfc_atomic_stat_valid = true;
 		break;
 	}
 	case MfcKind::AtomicPutLluc:
@@ -394,8 +399,7 @@ void spu_execute_mfc(SpuState& s, const MfcCommand& cmd)
 			return;
 		}
 		s.memory->reservation_clear();
-		s.mfc_atomic_stat = mfcatomic::PUTLLUC_SUCCESS;
-		s.mfc_atomic_stat_valid = true;
+		publish_atomic_stat(s, mfcatomic::PUTLLUC_SUCCESS);
 		break;
 	}
 	case MfcKind::Barrier:
