@@ -7,6 +7,9 @@ roadmap, milestones, and development rules.
 
 See `docs/COMPATIBILITY.md` for the local-evidence compatibility matrix.
 
+See `docs/architecture/README.md` for current subsystem ownership, interface
+boundaries, and guest address spaces.
+
 ## Current state
 
 Foundation is in place and the CPU/memory/kernel slices are implemented:

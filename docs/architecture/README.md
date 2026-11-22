@@ -6,3 +6,60 @@ Work-in-progress documentation. See the roadmap for the target architecture.
 
 - Reference-first: correctness before performance.
 - CPU-only execution remains a valid configuration; CUDA is an optional accelerator.
+- This file records current in-repo boundaries. It is not an external ABI or compatibility guarantee.
+
+## Subsystem ownership
+
+| Subsystem | Owner | Notes |
+| --- | --- | --- |
+| Memory | `MemorySpace` | Owns backing arrays and attachment slots. Attached MMIO devices and RawSPU local-store views are borrowed. |
+| Device registry | `DeviceRegistry` | Owns module registration; each module owns its exports. Registry modules are distinct from `MmioDevice` hardware devices. |
+| PPU/kernel | `PpuKernel` | Owns syscall registry, scheduler state, and RawSPU state/device objects. |
+| SPU/RawSPU | `SpuState`, `SpuControlRegisters` | `SpuState` owns SPU state; `SpuControlRegisters` borrows it. RawSPU local-store and register windows are attached to `MemorySpace`. |
+| RSX | RSX command processor and DMA state | Owns command buffers and RSX-local-memory view logic. Address resolution stays in the RSX boundary. |
+| Loader/storage | Loader and `VirtualStorage` | Loader produces process image metadata; `VirtualStorage::resolve` handles host-side path resolution. |
+| Input | `InputSystem`, `Controller`, `DeviceSource` | `InputSystem` owns SDL gamepad lifetime and port assignments; `Controller` owns a `DeviceSource`; only `DeviceSource` talks to SDL. |
+| Audio | `HostAudioOutput`, `AudioDeviceSink`, `GuestAudioBridge` | `HostAudioOutput` owns host device lifetime around a sink; SDL implementation details stay in the SDL sink. |
+| Diagnostics | Memory dump and evidence reporters | Label guest address spaces and decisions without changing runtime behavior. |
+| Accelerator | `ExecutionAdapterRegistry`, `BackendKind` | Registry owns adapter descriptors. CPU-only validation reports decisions without requiring a GPU path. |
+
+## Stable interface boundaries
+
+These are stable in-repo seams for current callers. Callers should not reach around them.
+
+| Boundary | Interface | Purpose |
+| --- | --- | --- |
+| Guest memory access | `MemorySpace` access API, `attach_mmio`, `attach_local_store`, `window_ptr`, `window_cptr` | Single owner for guest memory, MMIO attachment, and borrowed local-store views. |
+| MMIO | `MmioDevice::read_reg`, `MmioDevice::write_reg`, `AccessResult` | Keeps device side effects and access results at the device boundary. |
+| Host-library exports | `DeviceRegistry`, `ExportHandler`, `CallArgs`, `CallContext`, far-jump table | Keeps module export ownership and guest call dispatch explicit. |
+| Guest memory bridge | `guest_read_*`, `guest_write_*`, `AddressContext::read_bytes`, `guest_memory_bridge` | Routes guest-effective accesses through one boundary. |
+| Storage | `VirtualStorage::resolve` | Resolves guest-visible paths without spreading host filesystem knowledge. |
+| Host loop | `SystemLoop::Hooks`, `HostController` | Keeps host integration callbacks explicit and owned by the loop. |
+| Input and audio | `DeviceSource`, `AudioDeviceSink`, `HostAudioOutput`, `GuestAudioBridge` | Separates guest-facing devices from host library details. |
+| Accelerator selection | `ExecutionAdapter`, `ExecutionAdapterRegistry`, `BackendKind`, CPU-only validation reports | Records backend availability and decisions without coupling execution to CUDA or graphics SDKs. |
+
+## Guest address spaces
+
+| Guest range or space | Label | Owner or boundary |
+| --- | --- | --- |
+| `[0x00000000, 0x10000000)` | main RAM, main-memory RAM window | `MemorySpace` backing array. |
+| `[0xC0000000, 0xD0000000)` | RSX local memory (VRAM) | RSX local-memory view logic with base `0xC0000000`. |
+| `[slot_base, slot_base + 0x40000)`, where `slot_base = 0xE0000000 + index * 0x100000` | RawSPU local store | Borrowed local-store view attached to `MemorySpace`; 256 KiB per slot. |
+| `slot_base + 0x40000` offset space | RawSPU register window | RawSPU MMIO device; offsets are not raw guest addresses. |
+| Register-file and GCM IO offsets | MMIO offset space, GCM IO offset space | Device boundary; side-effect-free annotations remain local to the device. |
+| Unbacked regions | `unmapped`, `unmapped_local_store`, `spu_unsupported_slot` | Diagnostics labels only; no backing bytes are served. |
+
+Only currently backed RawSPU slots are served. The broader decoded slot space remains diagnostic label space.
+
+## Evidence anchors
+
+- `src/memory/memory_space.h`
+- `src/memory/memory_dump.h`
+- `src/device/device_registry.h`
+- `src/kernel/kernel.h`, `src/kernel/kernel.cpp`
+- `src/spu/mmio.h`
+- `src/rsx/rsx_address.h`
+- `src/input/sdl_controller.h`
+- `src/audio/output.h`, `src/audio/sdl_audio.h`, `src/audio/guest_audio.h`
+- `src/accelerator/adapter/execution_adapter.h`
+- `src/emulator/backend_selection.h`, `src/emulator/cpu_only_build_validation.h`

@@ -94,15 +94,33 @@ exposing host sockets. This snapshot follows the repository state on
 
 ## Active slice
 
-FND-05 - Architecture documentation covering subsystem ownership, interfaces, and guest address spaces.
+FND-06 - Keep CPU-only builds independent of CUDA and graphics SDKs that are not enabled.
 
-Conservative acceptance recorded before implementation: update existing architecture
-documentation with explicit subsystem ownership, stable interface boundaries, and a
-guest address-space map without changing build, CLI, or runtime behavior. The slice
-must not add compatibility claims, performance claims, CUDA dependency, GPU execution
-path, capture artifacts, benchmark TSV schema changes, or code behavior changes.
+Conservative acceptance recorded before implementation: verify and document that the
+existing CPU-only build path does not require CUDA or disabled graphics SDKs, using
+explicit validation evidence rather than adding a GPU path or new dependency. The
+slice must not add compatibility claims, performance claims, runtime coupling, capture
+artifacts, benchmark TSV schema changes, or code behavior changes unless a focused
+failure requires a minimal correction.
 
 ## Last completed slice
+
+### FND-05 - Architecture documentation covering subsystem ownership, interfaces, and guest address spaces.
+
+- [x] Recorded conservative acceptance before implementation.
+- [x] Expanded `docs/architecture/README.md` with current in-repo subsystem
+  ownership, including the distinction between registry modules and MMIO devices.
+- [x] Documented stable interface boundaries as current in-repo seams without
+  claiming an external ABI or compatibility guarantee.
+- [x] Added a guest address-space map for main RAM, RSX local memory, RawSPU local
+  store and register windows, MMIO/GCM offset spaces, and unbacked diagnostic labels.
+- [x] Added evidence anchors to existing source files without changing build, CLI,
+  runtime, tests, or generated artifacts.
+
+**Acceptance:** met for a documentation-only slice. The architecture document now
+covers subsystem ownership, interface boundaries, and guest address spaces. No source,
+CMake, CLI, runtime, CUDA, GPU, capture, or benchmark schema behavior changed. Full
+local suite remains 1,926 tests.
 
 ### FND-04 - Add a CI build and verification workflow for supported configurations.
 
@@ -1621,8 +1639,10 @@ matches the CPU reference within the documented tolerance, and a
   Added a Windows Server 2022 GitHub Actions matrix for the Debug and Release
   Visual Studio presets with fresh vcpkg bootstrap, configure, build, and full
   CTest verification.
-- [ ] FND-05 — Architecture documentation covering subsystem ownership,
+- [x] FND-05 — Architecture documentation covering subsystem ownership,
   interfaces, and guest address spaces.
+  Expanded `docs/architecture/README.md` with ownership, stable in-repo interface
+  seams, a guest address-space map, and evidence anchors.
 - [ ] FND-06 — Keep CPU-only builds independent of CUDA and graphics SDKs that
   are not enabled.
 - [ ] FND-07 — Document and validate optional LLVM, Vulkan, CUDA, SDL, Python,
