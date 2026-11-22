@@ -452,7 +452,7 @@ u32 spu_read_channel(SpuState& s, u32 ch)
 	case spuch::DEC_R:
 		return static_cast<u32>(s.read_dec());
 	case spuch::MACH_STAT:
-		return s.interrupt_enabled ? 1u : 0u;
+		return (s.interrupt_enabled ? 1u : 0u) | ((s.status & kSpuStatusIsIsolated) ? 2u : 0u);
 	case spuch::SRR0_R:
 		return s.srr0;
 	case spuch::MFC_RD_TAG_MASK:

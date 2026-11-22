@@ -260,6 +260,25 @@ TEST(SpuMfc, BenchmarkAndPmChannelCounts)
 	EXPECT_EQ(spu_channel_count(st, spuch::SPU_PM_STOP_EV), 1u);
 }
 
+TEST(SpuMfc, MachStatReportsInterruptAndIsolatedBits)
+{
+	SpuState st;
+	EXPECT_EQ(spu_channel_count(st, spuch::MACH_STAT), 1u);
+	EXPECT_EQ(spu_read_channel(st, spuch::MACH_STAT), 0u);
+
+	st.interrupt_enabled = true;
+	EXPECT_EQ(spu_read_channel(st, spuch::MACH_STAT), 1u);
+
+	st.status |= kSpuStatusIsIsolated;
+	EXPECT_EQ(spu_read_channel(st, spuch::MACH_STAT), 3u);
+	EXPECT_EQ(spu_read_channel(st, spuch::MACH_STAT), 3u);
+
+	st.interrupt_enabled = false;
+	EXPECT_EQ(spu_read_channel(st, spuch::MACH_STAT), 2u);
+	EXPECT_EQ(spu_channel_count(st, spuch::MACH_STAT), 1u);
+	EXPECT_FALSE(st.halted);
+}
+
 TEST(SpuMfc, MfcCommandCountReflectsStalledList)
 {
 	SpuState st;

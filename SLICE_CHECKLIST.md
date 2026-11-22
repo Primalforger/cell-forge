@@ -135,8 +135,10 @@ wakes when an atomic command publishes completion, and `RCHCNT` reports validity
 `MFC_CMD` reports one occupied slot while a list is stalled and sixteen otherwise; other commands
 remain synchronous. `RDCH` from `MFC_RD_TAG_MASK` returns the current mask without consuming it and
 `RCHCNT` reports constant availability. `RCHCNT` reports constant availability for `SPU_SET_BKMK_TAG`,
-`SPU_PM_START_EV`, and `SPU_PM_STOP_EV`; their writes remain no-ops. Full asynchronous MFC completion,
-deeper decrementer event fidelity, remaining channel waits, and PPU class-2 routing remain deferred.
+`SPU_PM_START_EV`, and `SPU_PM_STOP_EV`; their writes remain no-ops. `RDCH` from `MACH_STAT` returns the
+interrupt-enabled bit and reports the isolated-status bit when present; `RCHCNT` remains constant. Full
+asynchronous MFC completion, deeper decrementer event fidelity, remaining channel waits, and PPU class-2
+routing remain deferred.
 PPU-05 remains open only for deferred broad VMX parity.
 
 ## Last completed slice
@@ -1966,8 +1968,8 @@ matches the CPU reference within the documented tolerance, and a
   reads have direct and JIT-parity coverage; `MFC_CMD` count reflects stalled-list occupancy with
   direct and JIT-parity coverage; `MFC_RD_TAG_MASK` non-consuming reads have direct and JIT-parity
   coverage; benchmark-tag and PM start/stop channel counts have direct and JIT-parity coverage;
-  full asynchronous MFC completion, deeper decrementer event fidelity, remaining channel waits, and
-  PPU class-2 routing remain.
+  `MACH_STAT` read bits have direct and JIT-parity coverage; full asynchronous MFC completion, deeper
+  decrementer event fidelity, remaining channel waits, and PPU class-2 routing remain.
 - [ ] SPU-07 — Add a shared SPU IR used by interpreter, CPU JIT, and future CUDA
   translation rather than maintaining separate semantic paths.
 - [ ] SPU-08 — Add full-state differential comparisons covering registers,

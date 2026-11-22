@@ -1029,6 +1029,31 @@ TEST(SpuJit, BenchmarkAndPmChannelCountParity)
 	EXPECT_EQ(b.r[5].u32(3), 1u);
 }
 
+TEST(SpuJit, MachStatChannelParity)
+{
+	SpuState a;
+	SpuState b;
+	for (SpuState* s : {&a, &b})
+	{
+		write_prog(*s, {enc3(SpuOpcode::RCHCNT, 3, spuch::MACH_STAT, 0),
+		                enc3(SpuOpcode::RDCH, 4, spuch::MACH_STAT, 0),
+		                enc3(SpuOpcode::RCHCNT, 5, spuch::MACH_STAT, 0), 6u});
+		s->status |= kSpuStatusIsIsolated;
+		s->interrupt_enabled = true;
+		s->pc = kProg;
+	}
+
+	SpuRunResult ri = spu_run(a, 3);
+	SpuRunResult rj = spu_run_jit(b, 3);
+	expect_same("mach-stat-channel", ri, rj, a, b);
+	EXPECT_EQ(a.r[3].u32(3), 1u);
+	EXPECT_EQ(b.r[3].u32(3), 1u);
+	EXPECT_EQ(a.r[4].u32(3), 3u);
+	EXPECT_EQ(b.r[4].u32(3), 3u);
+	EXPECT_EQ(a.r[5].u32(3), 1u);
+	EXPECT_EQ(b.r[5].u32(3), 1u);
+}
+
 TEST(SpuJit, MfcCommandCountStalledListParity)
 {
 	SpuState a;
