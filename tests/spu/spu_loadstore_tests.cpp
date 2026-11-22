@@ -257,7 +257,13 @@ TEST(SpuLoadStore, ChannelsFollowRealSemantics)
 	EXPECT_EQ(spu_channel_count(st, spuch::OUT_MAILBOX), 0u);
 	st.r[10] = VRegBuilder().w3(0x1111FFFF);
 	run_inst(st, enc3(SpuOpcode::WRCH, 10, spuch::OUT_MAILBOX, 0));
-	EXPECT_EQ(st.out_mbox[0], 0xCAFEBABEu); // write dropped while full
+	EXPECT_TRUE(st.channel_waiting());
+	EXPECT_EQ(st.out_mbox[0], 0xCAFEBABEu);
+	u32 popped = 0;
+	ASSERT_TRUE(st.pop_out_mailbox(popped));
+	EXPECT_EQ(popped, 0xCAFEBABEu);
+	run_inst(st, enc3(SpuOpcode::WRCH, 10, spuch::OUT_MAILBOX, 0));
+	EXPECT_EQ(st.out_mbox[0], 0x1111FFFFu);
 
 	st.r[10] = VRegBuilder().w3(0x00000200 | spevent::SPU_MAILBOX_WRITTEN);
 	run_inst(st, enc3(SpuOpcode::WRCH, 10, spuch::EVENT_ACK, 0));
@@ -317,6 +323,38 @@ TEST(SpuLoadStore, RdchInMboxBlocksUntilMailboxWrite)
 	EXPECT_TRUE(resumed.halted);
 	EXPECT_EQ(resumed.steps, 3u);
 	EXPECT_EQ(st.r[3].u32(3), 0x12345678u);
+	EXPECT_EQ(st.pc, 8u);
+}
+
+TEST(SpuLoadStore, WrchOutMboxBlocksUntilMailboxRead)
+{
+	SpuState st;
+	ASSERT_TRUE(st.push_out_mailbox(0xCAFEBABEu));
+	st.r[3] = VRegBuilder().w3(0x11111111u);
+	st.ls.write_word(0, enc3(SpuOpcode::WRCH, 3, spuch::OUT_MAILBOX, 0));
+	st.ls.write_word(4, opcode_field(SpuOpcode::NOP) << 21);
+	st.ls.write_word(8, 0x00000001u);
+	st.pc = 0;
+
+	const SpuRunResult blocked = spu_run(st, 16);
+	EXPECT_TRUE(blocked.channel_wait);
+	EXPECT_FALSE(blocked.stopped());
+	EXPECT_EQ(blocked.steps, 0u);
+	EXPECT_EQ(st.pc, 0u);
+	EXPECT_EQ(st.r[3].u32(3), 0x11111111u);
+	EXPECT_EQ(st.out_mbox[0], 0xCAFEBABEu);
+	EXPECT_TRUE(st.channel_waiting(SpuChannelWaitKind::OutMailbox));
+
+	u32 popped = 0;
+	ASSERT_TRUE(st.pop_out_mailbox(popped));
+	EXPECT_EQ(popped, 0xCAFEBABEu);
+	EXPECT_FALSE(st.channel_waiting());
+
+	const SpuRunResult resumed = spu_run(st, 16);
+	EXPECT_FALSE(resumed.channel_wait);
+	EXPECT_TRUE(resumed.halted);
+	EXPECT_EQ(resumed.steps, 3u);
+	EXPECT_EQ(st.out_mbox[0], 0x11111111u);
 	EXPECT_EQ(st.pc, 8u);
 }
 

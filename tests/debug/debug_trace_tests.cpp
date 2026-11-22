@@ -248,7 +248,8 @@ TEST(DebugTrace, InboundMailboxWakeIsRecorded)
 	state.trace_slot = 3;
 	SpuControlRegisters device(state, 0);
 
-	state.status = kSpuStatusRunning | kSpuStatusWaitingForChannel;
+	state.status = kSpuStatusRunning;
+	state.set_channel_wait(SpuChannelWaitKind::InMailbox);
 	const std::uint32_t ea = cellforge::memory::kRawSpuBase + cellforge::memory::kSpuLsSize +
 	                         reg::kSpuInMbox;
 	ASSERT_TRUE(device.write_reg(ea, 0x1234u));
@@ -258,6 +259,37 @@ TEST(DebugTrace, InboundMailboxWakeIsRecorded)
 	ASSERT_GE(entries.size(), 1u);
 	EXPECT_EQ(entries.back().a, 0u);
 	EXPECT_EQ(entries.back().b, 0x1234u);
+	EXPECT_EQ(entries.back().c, 3u);
+	EXPECT_EQ(entries.back().d, 1u);
+	EXPECT_EQ(entries.back().detail, "wake");
+}
+
+TEST(DebugTrace, OutboundMailboxWakeIsRecorded)
+{
+	using namespace cellforge::spu;
+	SpuState state;
+
+	TraceConfig config;
+	config.mailbox = true;
+	TraceRecorder trace(config);
+	state.trace = &trace;
+	state.trace_slot = 3;
+	SpuControlRegisters device(state, 0);
+
+	state.status = kSpuStatusRunning;
+	state.set_channel_wait(SpuChannelWaitKind::OutMailbox);
+	ASSERT_TRUE(state.push_out_mailbox(0x2222u));
+	const std::uint32_t ea = cellforge::memory::kRawSpuBase + cellforge::memory::kSpuLsSize +
+	                         reg::kSpuOutMbox;
+	std::uint32_t value = 0;
+	ASSERT_TRUE(device.read_reg(ea, value));
+	EXPECT_EQ(value, 0x2222u);
+	EXPECT_FALSE(state.channel_waiting());
+
+	const auto& entries = trace.buffer(Stream::Mailbox).entries();
+	ASSERT_GE(entries.size(), 2u);
+	EXPECT_EQ(entries.back().a, 1u);
+	EXPECT_EQ(entries.back().b, 0x2222u);
 	EXPECT_EQ(entries.back().c, 3u);
 	EXPECT_EQ(entries.back().d, 1u);
 	EXPECT_EQ(entries.back().detail, "wake");

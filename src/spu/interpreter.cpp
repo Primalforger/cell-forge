@@ -1192,10 +1192,10 @@ bool op_chan_rdch(SpuState& s, const SpuInstruction& op)
 	{
 		if (s.in_mbox_count == 0)
 		{
-			s.set_channel_wait();
+			s.set_channel_wait(SpuChannelWaitKind::InMailbox);
 			return false;
 		}
-		s.clear_channel_wait();
+		s.clear_channel_wait(SpuChannelWaitKind::InMailbox);
 	}
 	reg(s, op.rt) = VReg::from32r(spu_read_channel(s, op.ra));
 	return true;
@@ -1203,6 +1203,15 @@ bool op_chan_rdch(SpuState& s, const SpuInstruction& op)
 
 bool op_chan_wrch(SpuState& s, const SpuInstruction& op)
 {
+	if (op.ra == spuch::OUT_MAILBOX)
+	{
+		if (s.out_mbox_count != 0)
+		{
+			s.set_channel_wait(SpuChannelWaitKind::OutMailbox);
+			return false;
+		}
+		s.clear_channel_wait(SpuChannelWaitKind::OutMailbox);
+	}
 	spu_write_channel(s, op.ra, reg(s, op.rt).u32(3));
 	return true;
 }
@@ -2436,6 +2445,7 @@ bool spu_try_start(SpuState& state)
 	// leave `STOPPED_BY_STOP`/`STOPPED_BY_HALT` set alongside RUNNING, so a guest
 	// would read a status claiming both "running" and "stopped by halt".
 	state.status = kSpuStatusRunning | (state.status & kSpuStatusIsIsolated);
+	state.clear_channel_wait();
 	// `state -= cpu_flag::stop` (`RawSPUThread.cpp:28`): a successful start clears
 	// the stop flag a RunCntl stop left behind. This is what makes a stopped SPU
 	// restartable at all -- the stop arm does not clear it.

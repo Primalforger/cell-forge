@@ -26,6 +26,13 @@ inline constexpr u32 kSpuStatusWaitingForChannel = 0x8;
 inline constexpr u32 kSpuStatusSingleStep = 0x10;
 inline constexpr u32 kSpuStatusIsIsolated = 0x80;
 
+enum class SpuChannelWaitKind
+{
+	None,
+	InMailbox,
+	OutMailbox,
+};
+
 // `SPU_RunCntl_offs` request values (`SPUThread.h:121-122`).
 inline constexpr u32 kRunCntlStopRequest = 0;
 inline constexpr u32 kRunCntlRunRequest = 1;
@@ -238,6 +245,7 @@ struct SpuState
 	// side of `SPU_NPC_offs` masks on it, so it has to be a real stored bit and not
 	// a derived one.
 	u32 status = 0;
+	SpuChannelWaitKind channel_wait_kind = SpuChannelWaitKind::None;
 
 	// `SPU_NPC_offs`. Reads back as 0 while `status` says RUNNING, so a guest that
 	// polls NPC to wait for the SPU to stop sees zero rather than a stale address.
@@ -301,19 +309,34 @@ struct SpuState
 		memory = mem;
 	}
 
-	void set_channel_wait()
+	void set_channel_wait(SpuChannelWaitKind kind)
 	{
 		status |= kSpuStatusWaitingForChannel;
+		channel_wait_kind = kind;
+	}
+
+	void clear_channel_wait(SpuChannelWaitKind kind)
+	{
+		if (channel_wait_kind == kind)
+		{
+			clear_channel_wait();
+		}
 	}
 
 	void clear_channel_wait()
 	{
 		status &= ~kSpuStatusWaitingForChannel;
+		channel_wait_kind = SpuChannelWaitKind::None;
 	}
 
 	bool channel_waiting() const
 	{
 		return (status & kSpuStatusWaitingForChannel) != 0;
+	}
+
+	bool channel_waiting(SpuChannelWaitKind kind) const
+	{
+		return channel_waiting() && channel_wait_kind == kind;
 	}
 
 	// Host (PPU-side) mailbox access. The SPU reads the inbound mailbox and
@@ -329,7 +352,7 @@ struct SpuState
 			return false;
 		}
 		in_mbox[in_mbox_count++] = value;
-		clear_channel_wait();
+		clear_channel_wait(SpuChannelWaitKind::InMailbox);
 		if (trace != nullptr)
 		{
 			trace->record(debug::Stream::Mailbox, 0, value, trace_slot, 1, "push");
@@ -399,6 +422,14 @@ struct SpuState
 		if (trace != nullptr)
 		{
 			trace->record(debug::Stream::Mailbox, 3, value, trace_slot, 1, "pop");
+		}
+		if (channel_waiting(SpuChannelWaitKind::OutMailbox))
+		{
+			clear_channel_wait();
+			if (trace != nullptr)
+			{
+				trace->record(debug::Stream::Mailbox, 1, value, trace_slot, 1, "wake");
+			}
 		}
 		return true;
 	}

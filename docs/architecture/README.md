@@ -39,9 +39,9 @@ a stored real-program trace.
 
 | Priority | Area | Evidence | Conservative status |
 | --- | --- | --- | --- |
-| 1 | SPU channel/event core | `src/spu/mfc.cpp` channel reads/writes and counts; `src/spu/state.h` event bits, channel constants, mailbox helpers, and signal/event setters; synthetic `tests/spu/spu_mfc_tests.cpp` | `RDCH`/`WRCH`/`RCHCNT`, event mask/ack/status, signal notification, and mailbox counts are modeled synchronously. `RDCH` on `IN_MAILBOX` now blocks and wakes on a successful inbound push; other blocking and interrupt delivery remain absent, with no real-program trace evidence. |
+| 1 | SPU channel/event core | `src/spu/mfc.cpp` channel reads/writes and counts; `src/spu/state.h` event bits, channel constants, mailbox helpers, and signal/event setters; synthetic `tests/spu/spu_mfc_tests.cpp` | `RDCH`/`WRCH`/`RCHCNT`, event mask/ack/status, signal notification, and mailbox counts are modeled synchronously. `RDCH` on `IN_MAILBOX` and `WRCH` on `OUT_MAILBOX` now block and wake on successful host-side mailbox access; other blocking and interrupt delivery remain absent, with no real-program trace evidence. |
 | 2 | MFC commands, lists, tags, atomics | `src/spu/mfc.cpp` command classification, list processing, completion, and execution; `src/spu/mmio.cpp` proxy command commit; synthetic `tests/spu/spu_mfc_tests.cpp` | Command classification, synchronous DMA, list stalls, tag updates, and LLAR/LLC/LLUC/QLLUC are implemented. The command queue is always vacant and barrier/fence/start bits have no ordering effect. |
-| 3 | System and synchronization instructions | `src/spu/interpreter.cpp` `STOP`, `RDCH`, `WRCH`, `BISLED`, `IRET`, `SYNC`, `DSYNC`, and `HBR*` handlers; local `resources/rpcs3/rpcs3/Emu/Cell/SPUInterpreter.cpp` comparison | Decoded and dispatched; `RDCH` wait/wake on the inbound mailbox is modeled, but other wait, interrupt, and fence semantics are simplified. Defer deeper work until a concrete failing workload or stored trace requires it. |
+| 3 | System and synchronization instructions | `src/spu/interpreter.cpp` `STOP`, `RDCH`, `WRCH`, `BISLED`, `IRET`, `SYNC`, `DSYNC`, and `HBR*` handlers; local `resources/rpcs3/rpcs3/Emu/Cell/SPUInterpreter.cpp` comparison | Decoded and dispatched; `RDCH` wait/wake on the inbound mailbox and `WRCH` wait/wake on the outbound mailbox are modeled, but other wait, interrupt, and fence semantics are simplified. Defer deeper work until a concrete failing workload or stored trace requires it. |
 | 4 | FP status and double-compare gaps | `src/spu/interpreter.cpp` documented simplifications and `DFCEQ`/`DFCMEQ`/`DFCGT`/`DFCMGT`/`DFTSV` dispatch; local RPCS3 `SPUInterpreter.cpp` comparison | FPSCR latch/enable and double-precision flag behavior are not modeled; these double compares are invalid in CellForge and fatal in the RPCS3 interpreter. Name-level parity exists; semantic parity is narrower. |
 
 Direct SPU trace evidence is narrow: `tools/gen-homebrew-elf.py` emits only PPU `LI`,
@@ -110,7 +110,7 @@ Only currently backed RawSPU slots are served. The broader decoded slot space re
 
 Default features remain `host-interface` and `vulkan`; the CPU-only preset sets
 `VCPKG_MANIFEST_NO_DEFAULT_FEATURES=ON`. Both configurations run the full
-1,958-test suite. No timing or throughput claims are made here.
+1,962-test suite. No timing or throughput claims are made here.
 
 ## Evidence anchors
 

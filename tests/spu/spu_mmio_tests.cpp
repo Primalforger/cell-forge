@@ -967,7 +967,8 @@ TEST(SpuMmio, InMboxWriteClearsChannelWaitOnlyWhenPushSucceeds)
 {
 	Fixture f;
 
-	f.state.status = kSpuStatusRunning | kSpuStatusWaitingForChannel;
+	f.state.status = kSpuStatusRunning;
+	f.state.set_channel_wait(SpuChannelWaitKind::InMailbox);
 	ASSERT_EQ(f.write(reg::kSpuInMbox, 0xA5A5A5A5u), AccessResult::ok);
 	EXPECT_EQ(f.state.in_mbox_count, 1u);
 	EXPECT_FALSE(f.state.channel_waiting());
@@ -977,10 +978,28 @@ TEST(SpuMmio, InMboxWriteClearsChannelWaitOnlyWhenPushSucceeds)
 	{
 		ASSERT_EQ(f.write(reg::kSpuInMbox, 0xA5A5A5A5u + i), AccessResult::ok);
 	}
-	f.state.status |= kSpuStatusWaitingForChannel;
+	f.state.set_channel_wait(SpuChannelWaitKind::InMailbox);
 	ASSERT_EQ(f.write(reg::kSpuInMbox, 0xFFFFFFFFu), AccessResult::ok);
 	EXPECT_EQ(f.state.in_mbox_count, 4u);
 	EXPECT_TRUE(f.state.channel_waiting());
+}
+
+TEST(SpuMmio, OutMboxReadClearsChannelWaitOnlyWhenPopSucceeds)
+{
+	Fixture f;
+	std::uint32_t v = 0xFFFFFFFFu;
+
+	f.state.status = kSpuStatusRunning;
+	f.state.set_channel_wait(SpuChannelWaitKind::OutMailbox);
+	ASSERT_EQ(f.read(reg::kSpuOutMbox, v), AccessResult::ok);
+	EXPECT_EQ(v, 0u);
+	EXPECT_TRUE(f.state.channel_waiting());
+
+	ASSERT_TRUE(f.state.push_out_mailbox(0x12345678u));
+	ASSERT_EQ(f.read(reg::kSpuOutMbox, v), AccessResult::ok);
+	EXPECT_EQ(v, 0x12345678u);
+	EXPECT_FALSE(f.state.channel_waiting());
+	EXPECT_NE(f.state.status & kSpuStatusRunning, 0u);
 }
 
 // ---------------------------------------------------------------------------
