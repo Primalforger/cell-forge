@@ -103,11 +103,28 @@ must not add broad compatibility claims, performance claims, new dependencies, r
 coupling, capture artifacts, benchmark TSV schema changes, or speculative opcodes.
 
 Current partial progress: `LMW`, `STMW`, `VADDUBM`, `VSUBUBM`, `VSUBUBS`, `VSUBSBS`,
-`VSUM4SHS`, `VSLB`, `VSLO`, `VMRGHB`, and `VMULEUB` are decoded, dispatched,
-disassembled, and covered by focused tests. PPU-05 remains active until the remaining
-prioritized groups are implemented independently.
+`VSUM4SHS`, `VSLB`, `VSLO`, `VMRGHB`, `VMULEUB`, and `VPKSHSS` are decoded, dispatched,
+disassembled, and covered by focused tests. All prioritized VMX operations from PPU-04
+are now implemented; PPU-05 remains active because broad VMX parity is still pending.
 
 ## Last completed slice
+
+### PPU-05 (partial) - Implement signed halfword saturating pack with independent architectural references.
+
+- [x] Decoded `VPKSHSS` from primary `0x04` XO `0x18e`.
+- [x] Packed signed halfwords from VB and VA into bytes of VD with signed saturation.
+- [x] Added focused decoder, interpreter, and disassembler tests.
+- [x] Updated the architecture opcode inventory and current test counts.
+
+**Verification:** focused PPU decoder, load/store, disassembler, and JIT
+differential-harness parity tests passed; default full CTest passed 1,952 tests with four
+Vulkan tests skipped; CPU-only full CTest passed 1,952 tests with four Vulkan tests
+skipped.
+
+**Status:** partial. PPU-05 remains active because broad VMX parity is still pending. No
+broad compatibility claim, performance claim, new dependency, runtime coupling, capture
+artifact, benchmark schema change, or speculative opcode was added. VSCR/SAT state is
+outside the modeled subset.
 
 ### PPU-05 (partial) - Implement even unsigned byte low multiply with independent architectural references.
 
@@ -1855,7 +1872,7 @@ matches the CPU reference within the documented tolerance, and a
 - [ ] PPU-05 — Implement remaining integer, vector, and floating-point
   instruction groups with independent architectural references.
   Partial: added and tested `LMW`/`STMW`, `VADDUBM`, `VSUBUBM`, `VSUBUBS`,
-  `VSUBSBS`, `VSUM4SHS`, `VSLB`, `VSLO`, `VMRGHB`, and `VMULEUB`; remaining groups are still active.
+  `VSUBSBS`, `VSUM4SHS`, `VSLB`, `VSLO`, `VMRGHB`, `VMULEUB`, and `VPKSHSS`; remaining groups are still active.
 - [ ] PPU-06 — Model program exceptions, alignment faults, privilege behavior,
   and interrupt delivery beyond current fault handling.
 - [ ] PPU-07 — Expand differential execution so PPU interpreter and JIT compare

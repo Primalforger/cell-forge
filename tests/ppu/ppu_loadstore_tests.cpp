@@ -712,6 +712,19 @@ TEST(PpuLoadStore, VectorByteArithmetic)
 	EXPECT_EQ(s.vr[3][1], 0x060708097e0bfc0dull);
 }
 
+TEST(PpuLoadStore, VectorSignedHalfwordSaturatingPack)
+{
+	MemorySpace mem;
+	PpuState s{mem};
+
+	s.vr[4] = {0x007f0080ff80ff7full, 0x00001234ff0000ffull};
+	s.vr[5] = {0x0001fffe0002fffdull, 0x0003fffc0004fffbull};
+	auto r = run_inst(s, vx_form(0x18e, 3, 4, 5));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.vr[3][0], 0x01fe02fd03fc04fbull);
+	EXPECT_EQ(s.vr[3][1], 0x7f7f8080007f807full);
+}
+
 TEST(PpuLoadStore, VectorHighByteMerge)
 {
 	MemorySpace mem;

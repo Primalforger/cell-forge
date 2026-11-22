@@ -120,6 +120,7 @@ PpuInstruction ppu_decode(u32 w)
 		case 0x08c: i.op = PpuOpcode::VMRGHW; break;
 		case 0x18c: i.op = PpuOpcode::VMRGLW; break;
 		case 0x10a: i.op = PpuOpcode::VREFP; break;
+		case 0x18e: i.op = PpuOpcode::VPKSHSS; break;
 		case 0x00c: i.op = PpuOpcode::VMRGHB; break;
 		case 0x208: i.op = PpuOpcode::VMULEUB; break;
 		case 0x04a: i.op = PpuOpcode::VSUBFP; break;

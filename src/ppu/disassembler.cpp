@@ -280,6 +280,7 @@ bool is_vector_form(PpuOpcode op)
     case PpuOpcode::VSEL:
     case PpuOpcode::VCMPEQFP:
     case PpuOpcode::VCMPGTFP:
+    case PpuOpcode::VPKSHSS:
     case PpuOpcode::VMRGHB:
     case PpuOpcode::VMULEUB:
     case PpuOpcode::VMRGHW:
@@ -561,6 +562,7 @@ std::string ppu_opcode_name(PpuOpcode op)
         CELLFORGE_PPU_OPCODE_CASE(VSEL);
         CELLFORGE_PPU_OPCODE_CASE(VCMPEQFP);
         CELLFORGE_PPU_OPCODE_CASE(VCMPGTFP);
+        CELLFORGE_PPU_OPCODE_CASE(VPKSHSS);
         CELLFORGE_PPU_OPCODE_CASE(VMRGHB);
         CELLFORGE_PPU_OPCODE_CASE(VMULEUB);
         CELLFORGE_PPU_OPCODE_CASE(VMRGHW);
