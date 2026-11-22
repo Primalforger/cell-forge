@@ -1,4 +1,5 @@
 #include <cstdint>
+#include <cstring>
 #include <random>
 #include <vector>
 
@@ -31,6 +32,14 @@ void write_prog(SpuState& s, const std::vector<u32>& words)
 	{
 		s.ls.write_word(kProg + 4 * i, words[i]);
 	}
+}
+
+void stage_list_element(MemorySpace& mem, u32 ea, u8 stall, u32 size, u32 ea_value)
+{
+	u8 element[8] = {stall, 0xFF, static_cast<u8>(size >> 8), static_cast<u8>(size),
+	                 static_cast<u8>(ea_value >> 24), static_cast<u8>(ea_value >> 16),
+	                 static_cast<u8>(ea_value >> 8), static_cast<u8>(ea_value)};
+	std::memcpy(mem.ptr(ea), element, sizeof(element));
 }
 
 void expect_same(const char* tag, const SpuRunResult& i, const SpuRunResult& j, const SpuState& si,
@@ -714,6 +723,58 @@ TEST(SpuJit, MfcCommandRedispatchParity)
 	expect_same("mfc-redispatch", ri, rj, a, b);
 	EXPECT_EQ(8u, ri.signal);
 	EXPECT_EQ(kProg + 0x18, a.srr0);
+	EXPECT_EQ(vector, a.pc);
+	EXPECT_FALSE(a.interrupt_enabled);
+	EXPECT_NE(a.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+}
+
+TEST(SpuJit, ListStallAckRedispatchParity)
+{
+	const u32 vector = kProg + 0x80;
+	SpuState a;
+	SpuState b;
+	MemorySpace ma;
+	MemorySpace mb;
+	u8 data[16];
+	for (u32 i = 0; i < 16; i++)
+	{
+		data[i] = static_cast<u8>(0x50 + i);
+	}
+
+	for (SpuState* s : {&a, &b})
+	{
+		MemorySpace& mem = s == &a ? ma : mb;
+		s->attach_memory(&mem);
+		std::memcpy(mem.ptr(0x00300000), data, sizeof(data));
+		std::memcpy(mem.ptr(0x00300010), data, sizeof(data));
+		stage_list_element(mem, 0x00200000, 0x80, 16, 0x00300000);
+		stage_list_element(mem, 0x00200008, 0, 16, 0x00300010);
+		s->ls.write_word(0x00, enc_ri16(SpuOpcode::BRA, 0, vector >> 2));
+		write_prog(*s, {enc3(SpuOpcode::WRCH, 3, spuch::MFC_WR_TAG_UPDATE, 0),
+		                enc3(SpuOpcode::WRCH, 4, spuch::MFC_LSA, 0),
+		                enc3(SpuOpcode::WRCH, 5, spuch::MFC_EAL, 0),
+		                enc3(SpuOpcode::WRCH, 6, spuch::MFC_SIZE, 0),
+		                enc3(SpuOpcode::WRCH, 7, spuch::MFC_TAGID, 0),
+		                enc3(SpuOpcode::WRCH, 8, spuch::MFC_CMD, 0),
+		                enc3(SpuOpcode::WRCH, 9, spuch::MFC_WR_LIST_STALL_ACK, 0), 6u});
+		s->ls.write_word(vector, 8u);
+		s->r[3] = VRegBuilder().w3(mfctag::UPDATE_ANY);
+		s->r[4] = VRegBuilder().w3(0x1000);
+		s->r[5] = VRegBuilder().w3(0x00200000);
+		s->r[6] = VRegBuilder().w3(16);
+		s->r[7] = VRegBuilder().w3(4);
+		s->r[8] = VRegBuilder().w3(mfccmd::GETL);
+		s->r[9] = VRegBuilder().w3(4);
+		s->event_mask = spevent::DMA_TAG_STATUS_UPDATE;
+		s->interrupt_enabled = true;
+		s->pc = kProg;
+	}
+
+	const SpuRunResult ri = spu_run(a, 16);
+	const SpuRunResult rj = spu_run_jit(b, 16);
+	expect_same("stall-ack-redispatch", ri, rj, a, b);
+	EXPECT_EQ(8u, ri.signal);
+	EXPECT_EQ(kProg + 0x1c, a.srr0);
 	EXPECT_EQ(vector, a.pc);
 	EXPECT_FALSE(a.interrupt_enabled);
 	EXPECT_NE(a.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);

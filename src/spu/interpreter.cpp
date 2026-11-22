@@ -1236,7 +1236,7 @@ bool op_chan_wrch(SpuState& s, const SpuInstruction& op)
 		s.clear_channel_wait(SpuChannelWaitKind::OutIntrMailbox);
 	}
 	const bool event_redispatch = op.ra == spuch::EVENT_MASK_W || op.ra == spuch::EVENT_ACK ||
-	                              op.ra == spuch::MFC_CMD;
+	                              op.ra == spuch::MFC_CMD || op.ra == spuch::MFC_WR_LIST_STALL_ACK;
 	spu_write_channel(s, op.ra, reg(s, op.rt).u32(3));
 	if (event_redispatch && !s.halted && try_deliver_interrupt(s, s.pc + 4))
 	{

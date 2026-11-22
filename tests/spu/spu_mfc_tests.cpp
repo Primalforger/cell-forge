@@ -77,6 +77,26 @@ void stage_tag_put_program(SpuState& st)
 	st.pc = 0x100;
 }
 
+void stage_list_ack_program(SpuState& st, u32 size, u32 tag)
+{
+	st.r[3] = VRegBuilder().w3(mfctag::UPDATE_ANY);
+	st.r[4] = VRegBuilder().w3(0x1000);
+	st.r[5] = VRegBuilder().w3(0x00200000);
+	st.r[6] = VRegBuilder().w3(size);
+	st.r[7] = VRegBuilder().w3(tag);
+	st.r[8] = VRegBuilder().w3(mfccmd::GETL);
+	st.r[9] = VRegBuilder().w3(tag);
+	st.ls.write_word(0x100, enc3(SpuOpcode::WRCH, 3, spuch::MFC_WR_TAG_UPDATE, 0));
+	st.ls.write_word(0x104, enc3(SpuOpcode::WRCH, 4, spuch::MFC_LSA, 0));
+	st.ls.write_word(0x108, enc3(SpuOpcode::WRCH, 5, spuch::MFC_EAL, 0));
+	st.ls.write_word(0x10c, enc3(SpuOpcode::WRCH, 6, spuch::MFC_SIZE, 0));
+	st.ls.write_word(0x110, enc3(SpuOpcode::WRCH, 7, spuch::MFC_TAGID, 0));
+	st.ls.write_word(0x114, enc3(SpuOpcode::WRCH, 8, spuch::MFC_CMD, 0));
+	st.ls.write_word(0x118, enc3(SpuOpcode::WRCH, 9, spuch::MFC_WR_LIST_STALL_ACK, 0));
+	st.ls.write_word(0x11c, 6u);
+	st.pc = 0x100;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -1659,6 +1679,77 @@ TEST(SpuMfc, FaultedMfcCommandDoesNotRedispatch)
 	EXPECT_EQ(st.srr0, 0u);
 	EXPECT_TRUE(st.interrupt_enabled);
 	EXPECT_TRUE(st.event_count);
+}
+
+TEST(SpuMfc, ListStallAckRedispatchesWhenCompletionRaisesTagEvent)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	u8 data[16];
+	for (u32 i = 0; i < 16; i++)
+	{
+		data[i] = static_cast<u8>(0x50 + i);
+	}
+	write_ram(mem, 0x00300000, data, 16);
+	write_ram(mem, 0x00300010, data, 16);
+	stage_list_element(mem, 0x00200000, 0x80, 16, 0x00300000);
+	stage_list_element(mem, 0x00200008, 0, 16, 0x00300010);
+	stage_interrupt_vector(st, 0x180, 9u);
+	stage_list_ack_program(st, 16, 4);
+	st.event_mask = spevent::DMA_TAG_STATUS_UPDATE;
+	st.interrupt_enabled = true;
+
+	const SpuRunResult r = spu_run(st, 16);
+	EXPECT_TRUE(r.halted);
+	EXPECT_EQ(r.signal, 9u);
+	EXPECT_EQ(r.steps, 8u);
+	EXPECT_EQ(st.pc, 0x180u);
+	EXPECT_EQ(st.srr0, 0x11cu);
+	EXPECT_FALSE(st.interrupt_enabled);
+	EXPECT_NE(st.event_status & spevent::DMA_CMD_STALL_NOTIFY, 0u);
+	EXPECT_NE(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+	EXPECT_TRUE(st.event_count);
+	EXPECT_FALSE(st.mfc_list_stalled);
+	EXPECT_EQ(st.mfc_tag_stat, 1u << 4);
+	EXPECT_TRUE(st.mfc_tag_stat_valid);
+}
+
+TEST(SpuMfc, ListStallAckDoesNotRedispatchWhenListStallsAgain)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	u8 data[16];
+	for (u32 i = 0; i < 16; i++)
+	{
+		data[i] = static_cast<u8>(0x60 + i);
+	}
+	write_ram(mem, 0x00300000, data, 16);
+	write_ram(mem, 0x00300010, data, 16);
+	stage_list_element(mem, 0x00200000, 0x80, 16, 0x00300000);
+	stage_list_element(mem, 0x00200008, 0x80, 16, 0x00300010);
+	stage_list_element(mem, 0x00200010, 0, 16, 0x00300020);
+	stage_interrupt_vector(st, 0x180, 9u);
+	stage_list_ack_program(st, 24, 4);
+	st.event_mask = spevent::DMA_TAG_STATUS_UPDATE;
+	st.interrupt_enabled = true;
+
+	const SpuRunResult r = spu_run(st, 16);
+	EXPECT_TRUE(r.halted);
+	EXPECT_EQ(r.signal, 6u);
+	EXPECT_EQ(r.steps, 8u);
+	EXPECT_EQ(st.pc, 0x11cu);
+	EXPECT_EQ(st.srr0, 0u);
+	EXPECT_TRUE(st.interrupt_enabled);
+	EXPECT_NE(st.event_status & spevent::DMA_CMD_STALL_NOTIFY, 0u);
+	EXPECT_EQ(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+	EXPECT_FALSE(st.event_count);
+	EXPECT_TRUE(st.mfc_list_stalled);
+	EXPECT_EQ(st.mfc_stall_ea, 0x00200010u);
+	EXPECT_EQ(st.mfc_tag_completed & (1u << 4), 0u);
 }
 
 TEST(SpuMfc, PutListStallResumeMultipleElements)
