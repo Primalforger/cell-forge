@@ -756,6 +756,20 @@ TEST(SpuMfc, TheDecrementerCountsDownAgainstTheInjectedClock)
 	EXPECT_EQ(spu_read_channel(st, spuch::DEC_R), 3000u);
 }
 
+TEST(SpuMfc, DecRRdchDoesNotBlock)
+{
+	SpuState st;
+	spu_write_channel(st, spuch::DEC_W, 5000);
+
+	run_inst(st, enc3(SpuOpcode::RCHCNT, 12, spuch::DEC_R, 0));
+	EXPECT_EQ(st.r[12].u32(3), 1u);
+
+	run_inst(st, enc3(SpuOpcode::RDCH, 11, spuch::DEC_R, 0));
+	EXPECT_FALSE(st.channel_waiting());
+	EXPECT_EQ(st.pc, 4u);
+	EXPECT_EQ(st.r[11].u32(3), 5000u);
+}
+
 TEST(SpuMfc, TheDecrementerReportsTmWhenItRunsPastZero)
 {
 	SpuState st;

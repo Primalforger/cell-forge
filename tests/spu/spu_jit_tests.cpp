@@ -962,6 +962,26 @@ TEST(SpuJit, AtomicStatRdchBlockParity)
 	EXPECT_FALSE(b.mfc_atomic_stat_valid);
 }
 
+TEST(SpuJit, DecRRdchNoWaitParity)
+{
+	SpuState a;
+	SpuState b;
+	for (SpuState* s : {&a, &b})
+	{
+		spu_write_channel(*s, spuch::DEC_W, 5000);
+		write_prog(*s, {enc3(SpuOpcode::RDCH, 3, spuch::DEC_R, 0), 6u});
+		s->pc = kProg;
+	}
+
+	SpuRunResult ri = spu_run(a, 4);
+	SpuRunResult rj = spu_run_jit(b, 4);
+	expect_same("dec-r-no-wait", ri, rj, a, b);
+	EXPECT_FALSE(ri.channel_wait);
+	EXPECT_FALSE(rj.channel_wait);
+	EXPECT_EQ(a.r[3].u32(3), 5000u);
+	EXPECT_EQ(b.r[3].u32(3), 5000u);
+}
+
 TEST(SpuJit, ListStallAckRedispatchParity)
 {
 	const u32 vector = kProg + 0x80;
