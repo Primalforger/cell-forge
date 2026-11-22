@@ -1211,6 +1211,24 @@ bool op_chan_rdch(SpuState& s, const SpuInstruction& op)
 		}
 		s.clear_channel_wait(SpuChannelWaitKind::InMailbox);
 	}
+	else if (op.ra == spuch::SIG_NOTIFY_1)
+	{
+		if (!s.sig_notify_1_ready)
+		{
+			s.set_channel_wait(SpuChannelWaitKind::SigNotify1);
+			return false;
+		}
+		s.clear_channel_wait(SpuChannelWaitKind::SigNotify1);
+	}
+	else if (op.ra == spuch::SIG_NOTIFY_2)
+	{
+		if (!s.sig_notify_2_ready)
+		{
+			s.set_channel_wait(SpuChannelWaitKind::SigNotify2);
+			return false;
+		}
+		s.clear_channel_wait(SpuChannelWaitKind::SigNotify2);
+	}
 	reg(s, op.rt) = VReg::from32r(spu_read_channel(s, op.ra));
 	return true;
 }

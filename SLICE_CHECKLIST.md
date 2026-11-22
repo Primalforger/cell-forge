@@ -119,9 +119,10 @@ through the LS:0 vector and does not treat WRCH operand e/d bits as interrupt-st
 `WRCH` to `MFC_CMD` also redispatches events raised by the synchronous command model,
 including tag completion and list stalls, while guarding faulted commands from vectoring.
 `WRCH` to `MFC_WR_LIST_STALL_ACK` redispatches tag events when an acknowledged list completes
-and does not vector when the list stalls again. Asynchronous MFC completion,
-decrementer/event-stat wait, other channel waits, and PPU class-2 routing remain deferred.
-PPU-05 remains open only for deferred broad VMX parity.
+and does not vector when the list stalls again. `RDCH` from signal-notification channels blocks
+until a PPU write or `SNDSIG` delivers a word, and the matching wake clears only that channel
+wait. Asynchronous MFC completion, decrementer/event-stat wait, remaining channel waits, and
+PPU class-2 routing remain deferred. PPU-05 remains open only for deferred broad VMX parity.
 
 ## Last completed slice
 
@@ -1940,8 +1941,9 @@ matches the CPU reference within the documented tolerance, and a
   status, and interrupt interactions. Partial: all three mailbox wait/wake paths,
   pending-event `BISLED`/branch-status/event-channel vectoring, and `IRET` resume have
   interpreter/JIT parity and trace coverage; synchronous `MFC_CMD` and stall-ack event
-  redispatch have interpreter/JIT parity; asynchronous MFC completion, decrementer/event-stat
-  wait, other channel waits, and PPU class-2 routing remain.
+  redispatch have interpreter/JIT parity; signal-notification `RDCH` block/wake has
+  interpreter/JIT parity; asynchronous MFC completion, decrementer/event-stat wait, remaining
+  channel waits, and PPU class-2 routing remain.
 - [ ] SPU-07 — Add a shared SPU IR used by interpreter, CPU JIT, and future CUDA
   translation rather than maintaining separate semantic paths.
 - [ ] SPU-08 — Add full-state differential comparisons covering registers,

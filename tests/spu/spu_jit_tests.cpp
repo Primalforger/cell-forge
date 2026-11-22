@@ -618,6 +618,39 @@ TEST(SpuJit, ChannelWaitParity)
 	EXPECT_EQ(0x12345678u, a.r[3].u32(3));
 }
 
+TEST(SpuJit, SignalNotifyChannelWaitParity)
+{
+	const std::vector<u32> prog = {enc3(SpuOpcode::RDCH, 3, spuch::SIG_NOTIFY_1, 0),
+	                               opcode_field(SpuOpcode::NOP) << 21, stop_word()};
+	SpuState a;
+	SpuState b;
+	write_prog(a, prog);
+	write_prog(b, prog);
+	a.pc = kProg;
+	b.pc = kProg;
+	a.r[3].set_u32(3, 0xDEADBEEFu);
+	b.r[3].set_u32(3, 0xDEADBEEFu);
+
+	const SpuRunResult ri = spu_run(a, 16);
+	const SpuRunResult rj = spu_run_jit(b, 16);
+	expect_same("snr-wait", ri, rj, a, b);
+	EXPECT_TRUE(ri.channel_wait);
+	EXPECT_EQ(0u, ri.steps);
+	EXPECT_EQ(SpuChannelWaitKind::SigNotify1, a.channel_wait_kind);
+
+	a.set_signal_notify(false, 0x12345678u);
+	b.set_signal_notify(false, 0x12345678u);
+	const SpuRunResult ri2 = spu_run(a, 16);
+	const SpuRunResult rj2 = spu_run_jit(b, 16);
+	expect_same("snr-wake", ri2, rj2, a, b);
+	EXPECT_FALSE(ri2.channel_wait);
+	EXPECT_TRUE(ri2.halted);
+	EXPECT_EQ(3u, ri2.steps);
+	EXPECT_EQ(0x12345678u, a.r[3].u32(3));
+	EXPECT_FALSE(a.sig_notify_1_ready);
+	EXPECT_NE(a.event_status & spevent::SIGNAL_1, 0u);
+}
+
 TEST(SpuJit, OutboundChannelWaitParity)
 {
 	const std::vector<u32> prog = {enc3(SpuOpcode::WRCH, 3, spuch::OUT_MAILBOX, 0),

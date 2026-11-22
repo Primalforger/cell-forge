@@ -32,6 +32,8 @@ enum class SpuChannelWaitKind
 	InMailbox,
 	OutMailbox,
 	OutIntrMailbox,
+	SigNotify1,
+	SigNotify2,
 };
 
 // `SPU_RunCntl_offs` request values (`SPUThread.h:121-122`).
@@ -477,21 +479,39 @@ struct SpuState
 	{
 		if (second)
 		{
+			const bool wake = channel_waiting(SpuChannelWaitKind::SigNotify2);
 			if (!sig_notify_2_ready)
 			{
 				set_event(spevent::SIGNAL_2);
 			}
 			sig_notify_2 = value;
 			sig_notify_2_ready = true;
+			if (wake)
+			{
+				clear_channel_wait(SpuChannelWaitKind::SigNotify2);
+				if (trace != nullptr)
+				{
+					trace->record(debug::Stream::Mailbox, 7, value, trace_slot, 1, "wake");
+				}
+			}
 		}
 		else
 		{
+			const bool wake = channel_waiting(SpuChannelWaitKind::SigNotify1);
 			if (!sig_notify_1_ready)
 			{
 				set_event(spevent::SIGNAL_1);
 			}
 			sig_notify_1 = value;
 			sig_notify_1_ready = true;
+			if (wake)
+			{
+				clear_channel_wait(SpuChannelWaitKind::SigNotify1);
+				if (trace != nullptr)
+				{
+					trace->record(debug::Stream::Mailbox, 6, value, trace_slot, 1, "wake");
+				}
+			}
 		}
 	}
 

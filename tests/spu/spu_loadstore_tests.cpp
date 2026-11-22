@@ -326,6 +326,38 @@ TEST(SpuLoadStore, RdchInMboxBlocksUntilMailboxWrite)
 	EXPECT_EQ(st.pc, 8u);
 }
 
+TEST(SpuLoadStore, RdchSigNotify1BlocksUntilValueArrives)
+{
+	SpuState st;
+	st.r[3] = VRegBuilder().w3(0xDEADBEEFu);
+	st.ls.write_word(0, enc3(SpuOpcode::RDCH, 3, spuch::SIG_NOTIFY_1, 0));
+	st.ls.write_word(4, opcode_field(SpuOpcode::NOP) << 21);
+	st.ls.write_word(8, 0x00000001u);
+	st.pc = 0;
+
+	const SpuRunResult blocked = spu_run(st, 16);
+	EXPECT_TRUE(blocked.channel_wait);
+	EXPECT_FALSE(blocked.stopped());
+	EXPECT_EQ(blocked.steps, 0u);
+	EXPECT_EQ(st.pc, 0u);
+	EXPECT_EQ(st.r[3].u32(3), 0xDEADBEEFu);
+	EXPECT_TRUE(st.channel_waiting(SpuChannelWaitKind::SigNotify1));
+	EXPECT_NE(st.status & kSpuStatusRunning, 0u);
+
+	st.set_signal_notify(false, 0x12345678u);
+	EXPECT_FALSE(st.channel_waiting());
+	EXPECT_TRUE(st.sig_notify_1_ready);
+	EXPECT_NE(st.event_status & spevent::SIGNAL_1, 0u);
+
+	const SpuRunResult resumed = spu_run(st, 16);
+	EXPECT_FALSE(resumed.channel_wait);
+	EXPECT_TRUE(resumed.halted);
+	EXPECT_EQ(resumed.steps, 3u);
+	EXPECT_EQ(st.r[3].u32(3), 0x12345678u);
+	EXPECT_EQ(st.pc, 8u);
+	EXPECT_FALSE(st.sig_notify_1_ready);
+}
+
 TEST(SpuLoadStore, WrchOutMboxBlocksUntilMailboxRead)
 {
 	SpuState st;

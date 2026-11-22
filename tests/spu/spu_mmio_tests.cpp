@@ -1283,6 +1283,22 @@ TEST(SpuMmio, ASignalNotifyRewriteWhilePendingRaisesNoSecondEvent)
 	EXPECT_EQ(f.state.event_status & spevent::SIGNAL_1, spevent::SIGNAL_1);
 }
 
+TEST(SpuMmio, SignalNotifyWriteClearsMatchingChannelWaitOnly)
+{
+	Fixture f;
+
+	f.state.status = kSpuStatusRunning;
+	f.state.set_channel_wait(SpuChannelWaitKind::SigNotify1);
+	ASSERT_EQ(f.write(reg::kSpuRdSigNotify2, 0x11111111u), AccessResult::ok);
+	EXPECT_TRUE(f.state.channel_waiting(SpuChannelWaitKind::SigNotify1));
+	EXPECT_TRUE(f.state.sig_notify_2_ready);
+
+	ASSERT_EQ(f.write(reg::kSpuRdSigNotify1, 0x22222222u), AccessResult::ok);
+	EXPECT_FALSE(f.state.channel_waiting());
+	EXPECT_EQ(f.state.sig_notify_1, 0x22222222u);
+	EXPECT_NE(f.state.event_status & spevent::SIGNAL_1, 0u);
+}
+
 TEST(SpuMmio, SignalNotificationRegistersAreInsideTheirOwnSlot)
 {
 	// 0x1400C and 0x1C00C both exceed the 0xC0000 of register space in a slot, which
