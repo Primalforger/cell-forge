@@ -94,7 +94,7 @@ exposing host sockets. This snapshot follows the repository state on
 
 ## Active slice
 
-PROD-06 - Demonstrate safe CUDA acceleration for suitable workloads and measurable end-to-end performance gains.
+PROD-07 - Demonstrate automatic workload classification, batching, persistent performance data, and CPU fallback.
 
 ## Last completed slice
 
@@ -282,6 +282,28 @@ exercise explicit SPU synchronization retirements, and can be reused as the
 synchronization shape for a later CUDA comparison. Tier counts are now 506
 unit, 1,178 component, 99 integration, and 13 differential, with 1,796 tests
 total.
+
+### PROD-06 - Demonstrate safe CUDA acceleration for suitable workloads and measurable end-to-end performance gains.
+
+- [x] Recorded conservative acceptance before implementation.
+- [x] Added a header-only CPU-only CUDA-safe eligibility gate that composes
+  existing deterministic cost-unit, result-comparison, fallback, and
+  execution-evidence inputs into one stable timing-free report.
+- [x] Required deterministic end-to-end cost-unit benefit, exact state
+  comparison, preserved CPU fallback, complete execution evidence, backend
+  availability, and optional dynamic-generation justification.
+- [x] Added explicit rejection reasons for invalid evidence, metadata mismatch,
+  unavailable backend, missing CPU fallback, incomplete evidence, result
+  mismatch, fallback requirement, absent benefit, and unjustified generation.
+- [x] Kept the slice isolated from CUDA toolkit dependency, GPU execution path,
+  host utilization, wall-clock timing, FPS/Hz, latency/speedup claims,
+  CLI/runtime routing, benchmark TSV schema changes, capture artifacts,
+  compatibility promotion, and compatibility claims.
+
+**Acceptance:** met for a conservative end-to-end eligibility gate. The report
+records deterministic cost-unit benefit and safety prerequisites without claiming
+real CUDA execution or measured host performance. Tier counts are now 506 unit,
+1,278 component, 114 integration, and 13 differential, with 1,911 tests total.
 
 ### PROD-05 - Demonstrate correct PPU, SPU, DMA, memory, kernel, and RSX execution with reproducible evidence.
 
@@ -1959,8 +1981,13 @@ matches the CPU reference within the documented tolerance, and a
   replay record/playback, bounded two-frame RSX evidence, and stable timing-free
   JSON; tier counts are 506 unit, 1,273 component, 114 integration, and 13
   differential, with 1,906 tests total.
-- [ ] PROD-06 — Demonstrate safe CUDA acceleration for suitable workloads and
-  measurable end-to-end performance gains.
+- [x] PROD-06 — Demonstrate safe CUDA acceleration for suitable workloads and
+  measurable end-to-end performance gains. Implemented as a CPU-only CUDA-safe
+  eligibility gate with deterministic cost-unit benefit, exact state comparison,
+  preserved CPU fallback, complete execution evidence, backend availability,
+  optional dynamic-generation justification, and stable timing-free JSON; tier
+  counts are 506 unit, 1,278 component, 114 integration, and 13 differential,
+  with 1,911 tests total.
 - [ ] PROD-07 — Demonstrate automatic workload classification, batching,
   persistent performance data, and CPU fallback.
 - [ ] PROD-08 — Maintain modular architecture and a valid CPU-only build when

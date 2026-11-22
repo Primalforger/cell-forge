@@ -14,7 +14,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1906 tests across four labeled tiers)
+- Testing (GoogleTest, 1911 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1797,6 +1797,14 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   commercial-title playability, performance claim, CUDA/adaptive execution,
   CLI/runtime routing, benchmark TSV schema change, or capture artifact was
   added.
+- PROD-06 adds a CPU-only CUDA-safe eligibility gate. It composes deterministic
+  cost-unit benefit, exact state comparison, preserved CPU fallback, complete
+  execution evidence, backend availability, and optional dynamic-generation
+  justification into stable timing-free JSON. Five focused component tests and
+  the full 1,911-test suite pass; no CUDA toolkit dependency, GPU execution path,
+  host utilization, wall-clock timing, FPS/Hz, latency/speedup claim, CLI/runtime
+  routing, benchmark TSV schema change, capture artifact, compatibility
+  promotion, or compatibility claim was added.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
 
