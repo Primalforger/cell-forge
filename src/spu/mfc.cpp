@@ -553,6 +553,22 @@ void spu_write_channel(SpuState& s, u32 ch, u32 value)
 	}
 	case spuch::MFC_WR_TAG_MASK:
 		s.mfc_tag_mask = value;
+		if (s.mfc_tag_update == mfctag::UPDATE_ANY && s.mfc_tag_completed != 0)
+		{
+			s.mfc_tag_stat = s.mfc_tag_completed;
+			s.mfc_tag_completed = 0;
+			s.mfc_tag_stat_valid = true;
+			s.mfc_tag_update = mfctag::UPDATE_IMMEDIATE;
+			set_event(s, spevent::DMA_TAG_STATUS_UPDATE);
+		}
+		else if (s.mfc_tag_update == mfctag::UPDATE_ALL && s.mfc_tag_completed == value)
+		{
+			s.mfc_tag_stat = s.mfc_tag_completed;
+			s.mfc_tag_completed = 0;
+			s.mfc_tag_stat_valid = true;
+			s.mfc_tag_update = mfctag::UPDATE_IMMEDIATE;
+			set_event(s, spevent::DMA_TAG_STATUS_UPDATE);
+		}
 		break;
 	case spuch::MFC_WR_TAG_UPDATE:
 	{

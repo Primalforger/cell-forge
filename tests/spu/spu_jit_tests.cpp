@@ -761,6 +761,35 @@ TEST(SpuJit, MfcCommandRedispatchParity)
 	EXPECT_NE(a.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
 }
 
+TEST(SpuJit, TagMaskWriteParity)
+{
+	SpuState a;
+	SpuState b;
+	for (SpuState* s : {&a, &b})
+	{
+		write_prog(*s, {enc3(SpuOpcode::WRCH, 3, spuch::MFC_WR_TAG_MASK, 0), 6u});
+		s->r[3] = VRegBuilder().w3(0x3u);
+		s->mfc_tag_update = mfctag::UPDATE_ALL;
+		s->mfc_tag_completed = 0x3u;
+		s->event_mask = 0xFFFFFFFFu;
+		s->pc = kProg;
+	}
+
+	const SpuRunResult ri = spu_run(a, 16);
+	const SpuRunResult rj = spu_run_jit(b, 16);
+	expect_same("tag-mask-write", ri, rj, a, b);
+	EXPECT_TRUE(a.mfc_tag_stat_valid);
+	EXPECT_TRUE(b.mfc_tag_stat_valid);
+	EXPECT_EQ(a.mfc_tag_stat, 0x3u);
+	EXPECT_EQ(b.mfc_tag_stat, 0x3u);
+	EXPECT_EQ(a.mfc_tag_completed, 0u);
+	EXPECT_EQ(b.mfc_tag_completed, 0u);
+	EXPECT_EQ(a.mfc_tag_update, mfctag::UPDATE_IMMEDIATE);
+	EXPECT_EQ(b.mfc_tag_update, mfctag::UPDATE_IMMEDIATE);
+	EXPECT_NE(a.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+	EXPECT_NE(b.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+}
+
 TEST(SpuJit, ListStallAckRedispatchParity)
 {
 	const u32 vector = kProg + 0x80;

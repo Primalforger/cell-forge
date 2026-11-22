@@ -1899,10 +1899,40 @@ TEST(SpuMfc, TagUpdateWithNothingCompletedArmsMode)
 	SpuState st;
 	st.event_mask = 0xFFFFFFFFu;
 	st.mfc_tag_completed = 0;
-	spu_write_channel(st, spuch::MFC_WR_TAG_UPDATE, cellforge::spu::mfctag::UPDATE_ANY);
+	spu_write_channel(st, spuch::MFC_WR_TAG_UPDATE, mfctag::UPDATE_ANY);
 	EXPECT_EQ(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
-	EXPECT_EQ(st.mfc_tag_update, cellforge::spu::mfctag::UPDATE_ANY);
+	EXPECT_EQ(st.mfc_tag_update, mfctag::UPDATE_ANY);
 }
+
+TEST(SpuMfc, TagMaskWriteFiresArmedUpdateAny)
+{
+	SpuState st;
+	st.event_mask = 0xFFFFFFFFu;
+	st.mfc_tag_update = mfctag::UPDATE_ANY;
+	st.mfc_tag_completed = 0x8u;
+	spu_write_channel(st, spuch::MFC_WR_TAG_MASK, 0x10u);
+	EXPECT_EQ(st.mfc_tag_mask, 0x10u);
+	EXPECT_TRUE(st.mfc_tag_stat_valid);
+	EXPECT_EQ(st.mfc_tag_stat, 0x8u);
+	EXPECT_EQ(st.mfc_tag_completed, 0u);
+	EXPECT_EQ(st.mfc_tag_update, mfctag::UPDATE_IMMEDIATE);
+	EXPECT_NE(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+}
+
+TEST(SpuMfc, TagMaskWriteKeepsArmedAllOnMaskMismatch)
+{
+	SpuState st;
+	st.event_mask = 0xFFFFFFFFu;
+	st.mfc_tag_update = mfctag::UPDATE_ALL;
+	st.mfc_tag_completed = 0x3u;
+	spu_write_channel(st, spuch::MFC_WR_TAG_MASK, 0x1u);
+	EXPECT_EQ(st.mfc_tag_mask, 0x1u);
+	EXPECT_FALSE(st.mfc_tag_stat_valid);
+	EXPECT_EQ(st.mfc_tag_completed, 0x3u);
+	EXPECT_EQ(st.mfc_tag_update, mfctag::UPDATE_ALL);
+	EXPECT_EQ(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+}
+
 
 // A failing PUTLLC still reports a command completion for tag purposes.
 TEST(SpuMfc, FailedPutLlcCompletesTag)
