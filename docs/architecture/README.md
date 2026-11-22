@@ -28,6 +28,30 @@ not a runtime trace, and are labeled as such. Known semantic approximations are
 recorded in `src/ppu/interpreter.cpp`; the JIT remains intentionally narrower than the
 interpreter at `src/ppu/jit/jit.cpp:41-77`.
 
+### SPU behavior inventory
+
+Current SPU source-name counts are 200 decoder names including `UNK` (199 real opcodes),
+199 interpreter dispatch names, and 199 instruction names in the RPCS3 SPU header used as
+a reference inventory. Excluding `UNK`, the decoder names, interpreter dispatch names,
+and RPCS3 instruction names match. These counts are not a compatibility measure; SPU
+channel/mailbox/event behavior is supported by static inventory and synthetic tests, not
+a stored real-program trace.
+
+| Priority | Area | Evidence | Conservative status |
+| --- | --- | --- | --- |
+| 1 | SPU channel/event core | `src/spu/mfc.cpp` channel reads/writes and counts; `src/spu/state.h` event bits, channel constants, mailbox helpers, and signal/event setters; synthetic `tests/spu/spu_mfc_tests.cpp` | `RDCH`/`WRCH`/`RCHCNT`, event mask/ack/status, signal notification, and mailbox counts are modeled synchronously. Blocking/wakeup and interrupt delivery remain absent; no real-program trace evidence. |
+| 2 | MFC commands, lists, tags, atomics | `src/spu/mfc.cpp` command classification, list processing, completion, and execution; `src/spu/mmio.cpp` proxy command commit; synthetic `tests/spu/spu_mfc_tests.cpp` | Command classification, synchronous DMA, list stalls, tag updates, and LLAR/LLC/LLUC/QLLUC are implemented. The command queue is always vacant and barrier/fence/start bits have no ordering effect. |
+| 3 | System and synchronization instructions | `src/spu/interpreter.cpp` `STOP`, `RDCH`, `WRCH`, `BISLED`, `IRET`, `SYNC`, `DSYNC`, and `HBR*` handlers; local `resources/rpcs3/rpcs3/Emu/Cell/SPUInterpreter.cpp` comparison | Decoded and dispatched, but interrupt, wait, and fence semantics are simplified. Defer deeper work until a concrete failing workload or stored trace requires it. |
+| 4 | FP status and double-compare gaps | `src/spu/interpreter.cpp` documented simplifications and `DFCEQ`/`DFCMEQ`/`DFCGT`/`DFCMGT`/`DFTSV` dispatch; local RPCS3 `SPUInterpreter.cpp` comparison | FPSCR latch/enable and double-precision flag behavior are not modeled; these double compares are invalid in CellForge and fatal in the RPCS3 interpreter. Name-level parity exists; semantic parity is narrower. |
+
+Direct SPU trace evidence is narrow: `tools/gen-homebrew-elf.py` emits only PPU `LI`,
+`MULLW`, and `SC`; `tests/spu/spu_loader_tests.cpp` exercises `prog1.elf` and `prog2.elf`
+without channel instructions; `tests/debug/debug_trace_tests.cpp` records synthetic SPU,
+DMA, and mailbox events; and CLI trace flags in `src/emulator/main.cpp` expose those
+streams. Untracked `captures/rsx/` JSON files contain RSX register traces, not SPU
+runtime traces. The reference inventory comes from
+`resources/rpcs3/rpcs3/Emu/Cell/SPUOpcodes.h`; no broad compatibility claim is made.
+
 ## Subsystem ownership
 
 | Subsystem | Owner | Notes |

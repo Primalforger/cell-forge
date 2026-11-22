@@ -94,21 +94,31 @@ exposing host sockets. This snapshot follows the repository state on
 
 ## Active slice
 
-PPU-05 - Implement remaining integer, vector, and floating-point instruction groups with independent architectural references.
+SPU-05 - Inventory unimplemented channel, mailbox, event, and instruction behavior from real program traces.
 
-Conservative acceptance recorded before implementation: implement one coherent,
-independently referenced PPU instruction group at a time, starting from PPU-04
-priority, with focused decoder/interpreter/JIT-parity tests where applicable. The slice
-must not add broad compatibility claims, performance claims, new dependencies, runtime
-coupling, capture artifacts, benchmark TSV schema changes, or speculative opcodes.
+Conservative acceptance recorded before implementation: inventory current SPU
+decoder/interpreter/reference opcode names, channel/mailbox/event state, synthetic trace
+coverage, and direct trace evidence; separate direct trace evidence from the static
+reference inventory. This is a documentation-only slice; it must not add broad
+compatibility claims, performance claims, new dependencies, runtime coupling, capture
+artifacts, benchmark TSV schema changes, or speculative behavior.
 
-Current partial progress: `LMW`, `STMW`, `VADDUBM`, `VSUBUBM`, `VSUBUBS`, `VSUBSBS`,
-`VSUM4SHS`, `VSLB`, `VSLO`, `VMRGHB`, `VMULEUB`, and `VPKSHSS` are decoded, dispatched,
-disassembled, and covered by focused tests. All prioritized VMX operations and the PPU-04
-alias/naming cleanup are now implemented; PPU-05 remains active because broad VMX parity
-is still pending.
+Current status: decoder, interpreter, and RPCS3 SPU opcode names match at 199 real
+opcodes; channel/mailbox/event behavior has synchronous models and synthetic tests but no
+stored real-program trace. PPU-05 remains open only for deferred broad VMX parity.
 
 ## Last completed slice
+
+### SPU-05 - Inventory unimplemented channel, mailbox, event, and instruction behavior.
+
+- [x] Recorded SPU decoder, interpreter, and RPCS3 reference opcode name counts.
+- [x] Inventoried implemented channel, mailbox, event, MFC, and synchronization behavior.
+- [x] Separated direct trace evidence from the static reference inventory and synthetic tests.
+- [x] Added a conservative priority table to `docs/architecture/README.md`.
+
+**Acceptance:** met for a documentation-only slice. No runtime behavior, dependencies,
+capture artifacts, benchmark schema changes, broad compatibility claims, performance
+claims, or speculative behavior were added.
 
 ### PPU-04 - Preserve exact opcode identities for aliased and renamed PPU instructions.
 
@@ -1906,8 +1916,10 @@ matches the CPU reference within the documented tolerance, and a
   for implemented instructions.
 - [x] SPU-04 — CPU JIT for the implemented subset, with parity coverage against
   the interpreter.
-- [ ] SPU-05 — Inventory unimplemented channel, mailbox, event, and instruction
-  behavior from real program traces.
+- [x] SPU-05 — Inventory unimplemented channel, mailbox, event, and instruction
+  behavior from real program traces. Recorded SPU opcode name parity, synchronous
+  channel/mailbox/event models, synthetic trace coverage, and the absence of stored real
+  SPU runtime traces.
 - [ ] SPU-06 — Complete channel/mailbox semantics, including blocking, wakeup,
   status, and interrupt interactions.
 - [ ] SPU-07 — Add a shared SPU IR used by interpreter, CPU JIT, and future CUDA
