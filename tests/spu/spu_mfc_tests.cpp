@@ -235,13 +235,36 @@ TEST(SpuMfc, OutOfRangeEaFaults)
 // Command-queue / parameter channels
 // ---------------------------------------------------------------------------
 
-TEST(SpuMfc, CommandQueueIsAlwaysVacant)
+TEST(SpuMfc, MfcCommandParameterCounts)
 {
 	SpuState st;
 	EXPECT_EQ(spu_channel_count(st, spuch::MFC_CMD), 16u);
 	EXPECT_EQ(spu_channel_count(st, spuch::MFC_LSA), 1u);
 	EXPECT_EQ(spu_channel_count(st, spuch::MFC_SIZE), 1u);
 	EXPECT_EQ(spu_channel_count(st, spuch::MFC_TAGID), 1u);
+}
+
+TEST(SpuMfc, MfcCommandCountReflectsStalledList)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+	stage_list_element(mem, 0x5000, 0x80, 16, 0x00100000);
+	stage_list_element(mem, 0x5008, 0, 16, 0x00100010);
+
+	EXPECT_EQ(spu_channel_count(st, spuch::MFC_CMD), 16u);
+
+	spu_write_channel(st, spuch::MFC_LSA, 0x100);
+	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
+	spu_write_channel(st, spuch::MFC_SIZE, 16);
+	spu_write_channel(st, spuch::MFC_TAGID, 3);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTL);
+	ASSERT_TRUE(st.mfc_list_stalled);
+	EXPECT_EQ(spu_channel_count(st, spuch::MFC_CMD), 15u);
+
+	spu_write_channel(st, spuch::MFC_WR_LIST_STALL_ACK, 3);
+	EXPECT_FALSE(st.mfc_list_stalled);
+	EXPECT_EQ(spu_channel_count(st, spuch::MFC_CMD), 16u);
 }
 
 TEST(SpuMfc, SizeRegisterClamped)

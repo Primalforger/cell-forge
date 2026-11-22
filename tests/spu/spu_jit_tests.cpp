@@ -982,6 +982,59 @@ TEST(SpuJit, DecRRdchNoWaitParity)
 	EXPECT_EQ(b.r[3].u32(3), 5000u);
 }
 
+TEST(SpuJit, MfcCommandCountStalledListParity)
+{
+	SpuState a;
+	SpuState b;
+	MemorySpace ma;
+	MemorySpace mb;
+	for (SpuState* s : {&a, &b})
+	{
+		MemorySpace& mem = s == &a ? ma : mb;
+		s->attach_memory(&mem);
+		stage_list_element(mem, 0x5000, 0x80, 16, 0x00100000);
+		stage_list_element(mem, 0x5008, 0, 16, 0x00100010);
+		write_prog(*s, {enc3(SpuOpcode::RCHCNT, 3, spuch::MFC_CMD, 0), 6u});
+		s->pc = kProg;
+	}
+
+	SpuRunResult ri = spu_run(a, 1);
+	SpuRunResult rj = spu_run_jit(b, 1);
+	expect_same("mfc-count-idle", ri, rj, a, b);
+	EXPECT_EQ(a.r[3].u32(3), 16u);
+	EXPECT_EQ(b.r[3].u32(3), 16u);
+
+	for (SpuState* s : {&a, &b})
+	{
+		spu_write_channel(*s, spuch::MFC_LSA, 0x100);
+		spu_write_channel(*s, spuch::MFC_EAL, 0x5000);
+		spu_write_channel(*s, spuch::MFC_SIZE, 16);
+		spu_write_channel(*s, spuch::MFC_TAGID, 3);
+		spu_write_channel(*s, spuch::MFC_CMD, mfccmd::PUTL);
+		ASSERT_TRUE(s->mfc_list_stalled);
+		s->pc = kProg;
+	}
+
+	ri = spu_run(a, 1);
+	rj = spu_run_jit(b, 1);
+	expect_same("mfc-count-stalled", ri, rj, a, b);
+	EXPECT_EQ(a.r[3].u32(3), 15u);
+	EXPECT_EQ(b.r[3].u32(3), 15u);
+
+	for (SpuState* s : {&a, &b})
+	{
+		spu_write_channel(*s, spuch::MFC_WR_LIST_STALL_ACK, 3);
+		ASSERT_FALSE(s->mfc_list_stalled);
+		s->pc = kProg;
+	}
+
+	ri = spu_run(a, 1);
+	rj = spu_run_jit(b, 1);
+	expect_same("mfc-count-resumed", ri, rj, a, b);
+	EXPECT_EQ(a.r[3].u32(3), 16u);
+	EXPECT_EQ(b.r[3].u32(3), 16u);
+}
+
 TEST(SpuJit, ListStallAckRedispatchParity)
 {
 	const u32 vector = kProg + 0x80;

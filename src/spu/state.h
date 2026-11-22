@@ -136,10 +136,6 @@ inline constexpr u32 OUT_INTR_MAILBOX = 30; // W  outbound interrupt mailbox
 //    double (per slice 0/1) exceptions; the "latch" side of the FPSCR and the
 //    exception-enable (RR) bits are not modeled yet (documented simplification,
 //    roadmap rule: mark unimplemented hardware behaviour).
-//  - Channels are now modeled with real semantics (mailboxes, events, tags,
-//    signal notification, decrementer, MFC command parameters); DMA executes
-//    synchronously and the MFC command queue is modeled as always-vacant
-//    (commands complete before the issuing WRCH retires).
 //  - `memory` must be attached (via `attach_memory`) before any MFC command is
 //    issued; unattached commands fault the SPU.
 struct SpuDmaCounters

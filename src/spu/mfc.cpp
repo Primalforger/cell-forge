@@ -680,7 +680,7 @@ u32 spu_channel_count(SpuState& s, u32 ch)
 	case spuch::MFC_RD_ATOMIC_STAT:
 		return s.mfc_atomic_stat_valid ? 1u : 0u;
 	case spuch::MFC_CMD:
-		return 16; // always-vacant synchronous command queue
+		return s.mfc_list_stalled ? 15u : 16u;
 	case spuch::OUT_MAILBOX:
 		return (s.out_mbox_count == 0) ? 1u : 0u;
 	case spuch::OUT_INTR_MAILBOX:

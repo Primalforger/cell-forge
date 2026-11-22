@@ -131,9 +131,10 @@ acknowledge that leaves a masked event re-arms it. `RDCH` from `MFC_RD_LIST_STAL
 stall status is valid, wakes when a list stall publishes its resume address, and is not woken by a
 later stall acknowledge. `RDCH` from `MFC_RD_ATOMIC_STAT` blocks while no atomic status is valid,
 wakes when an atomic command publishes completion, and `RCHCNT` reports validity without blocking.
-`RDCH` from `DEC_R` is non-blocking and `RCHCNT` reports a constant availability of one. Asynchronous
-MFC completion, deeper decrementer event fidelity, remaining channel waits, and PPU class-2 routing
-remain deferred.
+`RDCH` from `DEC_R` is non-blocking and `RCHCNT` reports a constant availability of one. `RCHCNT` from
+`MFC_CMD` reports one occupied slot while a list is stalled and sixteen otherwise; other commands
+remain synchronous. Full asynchronous MFC completion, deeper decrementer event fidelity, remaining
+channel waits, and PPU class-2 routing remain deferred.
 PPU-05 remains open only for deferred broad VMX parity.
 
 ## Last completed slice
@@ -1960,8 +1961,9 @@ matches the CPU reference within the documented tolerance, and a
   blocking/wake has direct, JIT-parity, and MMIO coverage; `MFC_RD_LIST_STALL` blocking/wake and
   no-wake-on-acknowledge have direct and JIT-parity coverage; `MFC_RD_ATOMIC_STAT` blocking/wake,
   valid-zero status reads, and validity count have direct and JIT-parity coverage; `DEC_R` non-blocking
-  reads have direct and JIT-parity coverage; asynchronous MFC completion, deeper decrementer event
-  fidelity, remaining channel waits, and PPU class-2 routing remain.
+  reads have direct and JIT-parity coverage; `MFC_CMD` count reflects stalled-list occupancy with
+  direct and JIT-parity coverage; full asynchronous MFC completion, deeper decrementer event fidelity,
+  remaining channel waits, and PPU class-2 routing remain.
 - [ ] SPU-07 — Add a shared SPU IR used by interpreter, CPU JIT, and future CUDA
   translation rather than maintaining separate semantic paths.
 - [ ] SPU-08 — Add full-state differential comparisons covering registers,
