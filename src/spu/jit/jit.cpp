@@ -118,9 +118,6 @@ bool supported_op(SpuOpcode op)
 	case SpuOpcode::BRNZ:
 	case SpuOpcode::BRHZ:
 	case SpuOpcode::BRHNZ:
-	case SpuOpcode::BI:
-	case SpuOpcode::BISL:
-	case SpuOpcode::IRET:
 	case SpuOpcode::HGT:
 	case SpuOpcode::HLGT:
 	case SpuOpcode::HEQ:

@@ -47,6 +47,10 @@ void expect_same(const char* tag, const SpuRunResult& i, const SpuRunResult& j, 
 	EXPECT_EQ(si.signal_code, sj.signal_code) << tag;
 	EXPECT_EQ(si.interrupt_enabled, sj.interrupt_enabled) << tag;
 	EXPECT_EQ(si.srr0, sj.srr0) << tag;
+	EXPECT_EQ(si.event_status, sj.event_status) << tag;
+	EXPECT_EQ(si.event_mask, sj.event_mask) << tag;
+	EXPECT_EQ(si.event_count, sj.event_count) << tag;
+	EXPECT_EQ(si.channel_wait_kind, sj.channel_wait_kind) << tag;
 	for (u32 reg = 0; reg < 128; reg++)
 	{
 		for (u32 b = 0; b < 16; b++)
@@ -637,4 +641,59 @@ TEST(SpuJit, OutboundChannelWaitParity)
 	EXPECT_EQ(3u, ri2.steps);
 	EXPECT_EQ(a.out_mbox[0], b.out_mbox[0]);
 	EXPECT_EQ(0x11111111u, a.out_mbox[0]);
+}
+
+TEST(SpuJit, InterruptDeliveryParity)
+{
+	constexpr u32 kEnableInterrupts = 1u << 18;
+	const u32 handler = kProg + 0x20;
+	const u32 vector = kProg + 0x80;
+
+	{
+		SpuState a;
+		SpuState b;
+		for (SpuState* s : {&a, &b})
+		{
+			s->ls.write_word(0x00, enc_ri16(SpuOpcode::BRA, 0, vector >> 2));
+			write_prog(*s, {enc3(SpuOpcode::BISLED, 11, 10, 0) | kEnableInterrupts, 6u});
+			s->ls.write_word(handler, 7u);
+			s->ls.write_word(vector, 8u);
+			s->r[10] = VRegBuilder().w3(handler);
+			s->set_event(spevent::SIGNAL_1);
+			s->pc = kProg;
+		}
+
+		const SpuRunResult ri = spu_run(a, 16);
+		const SpuRunResult rj = spu_run_jit(b, 16);
+		expect_same("interrupt-bisled", ri, rj, a, b);
+		EXPECT_EQ(8u, ri.signal);
+		EXPECT_EQ(handler, a.srr0);
+		EXPECT_EQ(vector, a.pc);
+		EXPECT_FALSE(a.interrupt_enabled);
+		EXPECT_TRUE(a.event_count);
+	}
+
+	{
+		SpuState a;
+		SpuState b;
+		for (SpuState* s : {&a, &b})
+		{
+			s->ls.write_word(0x00, enc_ri16(SpuOpcode::BRA, 0, vector >> 2));
+			write_prog(*s, {enc3(SpuOpcode::IRET, 0, 0, 0) | kEnableInterrupts, 6u});
+			s->ls.write_word(handler, 7u);
+			s->ls.write_word(vector, 8u);
+			s->srr0 = handler;
+			s->set_event(spevent::SIGNAL_1);
+			s->pc = kProg;
+		}
+
+		const SpuRunResult ri = spu_run(a, 16);
+		const SpuRunResult rj = spu_run_jit(b, 16);
+		expect_same("interrupt-iret", ri, rj, a, b);
+		EXPECT_EQ(8u, ri.signal);
+		EXPECT_EQ(handler, a.srr0);
+		EXPECT_EQ(vector, a.pc);
+		EXPECT_FALSE(a.interrupt_enabled);
+		EXPECT_TRUE(a.event_count);
+	}
 }

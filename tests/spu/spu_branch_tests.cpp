@@ -9,7 +9,8 @@ using namespace cellforge::spu::testutil;
 
 namespace {
 
-// STOP with the given signal code in low 14 bits.
+constexpr u32 kEnableInterrupts = 1u << 18;
+
 u32 stop(u32 signal)
 {
 	return signal & 0x3fff;
@@ -251,6 +252,76 @@ TEST(SpuBranch, IndirectBranch)
 		EXPECT_EQ(r.signal, 6u);
 		EXPECT_EQ(st.r[11], VReg::from32r(4));
 		EXPECT_EQ(st.pc, 0x04u);
+	}
+}
+
+TEST(SpuBranch, InterruptDelivery)
+{
+	{
+		SpuState st;
+		st.set_event(spevent::SIGNAL_1);
+		st.r[10] = VRegBuilder().w3(0x60);
+		st.ls.write_word(0x00, enc3(SpuOpcode::BISLED, 11, 10, 0));
+		st.ls.write_word(0x04, stop(6));
+		st.ls.write_word(0x60, stop(7));
+		st.pc = 0;
+		const SpuRunResult r = spu_run(st, 8);
+		EXPECT_TRUE(r.halted);
+		EXPECT_EQ(r.signal, 7u);
+		EXPECT_EQ(st.r[11], VReg::from32r(4));
+		EXPECT_EQ(st.pc, 0x60u);
+		EXPECT_EQ(st.srr0, 0u);
+		EXPECT_FALSE(st.interrupt_enabled);
+	}
+	{
+		SpuState st;
+		st.ls.write_word(0x00, enc_ri16(SpuOpcode::BRA, 0, 0x20));
+		st.ls.write_word(0x60, stop(7));
+		st.ls.write_word(0x80, stop(8));
+		st.ls.write_word(0x100, enc3(SpuOpcode::BISLED, 11, 10, 0) | kEnableInterrupts);
+		st.r[10] = VRegBuilder().w3(0x60);
+		st.set_event(spevent::SIGNAL_1);
+		st.pc = 0x100;
+		const SpuRunResult r = spu_run(st, 8);
+		EXPECT_TRUE(r.halted);
+		EXPECT_EQ(r.signal, 8u);
+		EXPECT_EQ(st.r[11], VReg::from32r(0x104));
+		EXPECT_EQ(st.pc, 0x80u);
+		EXPECT_EQ(st.srr0, 0x60u);
+		EXPECT_FALSE(st.interrupt_enabled);
+	}
+	{
+		SpuState st;
+		st.ls.write_word(0x00, enc_ri16(SpuOpcode::BRA, 0, 0x20));
+		st.ls.write_word(0x60, stop(7));
+		st.ls.write_word(0x80, stop(8));
+		st.ls.write_word(0x100, enc3(SpuOpcode::IRET, 0, 0, 0) | kEnableInterrupts);
+		st.srr0 = 0x60;
+		st.set_event(spevent::SIGNAL_1);
+		st.pc = 0x100;
+		const SpuRunResult r = spu_run(st, 8);
+		EXPECT_TRUE(r.halted);
+		EXPECT_EQ(r.signal, 8u);
+		EXPECT_EQ(st.pc, 0x80u);
+		EXPECT_EQ(st.srr0, 0x60u);
+		EXPECT_FALSE(st.interrupt_enabled);
+	}
+	{
+		SpuState st;
+		st.event_status = spevent::SIGNAL_1;
+		st.event_count = false;
+		st.r[10] = VRegBuilder().w3(0x60);
+		st.ls.write_word(0x00, enc3(SpuOpcode::BISLED, 11, 10, 0) | kEnableInterrupts);
+		st.ls.write_word(0x04, stop(6));
+		st.ls.write_word(0x60, stop(7));
+		st.pc = 0;
+		const SpuRunResult r = spu_run(st, 8);
+		EXPECT_TRUE(r.halted);
+		EXPECT_EQ(r.signal, 6u);
+		EXPECT_EQ(st.r[11], VReg::from32r(4));
+		EXPECT_EQ(st.pc, 0x04u);
+		EXPECT_EQ(st.srr0, 0u);
+		EXPECT_FALSE(st.interrupt_enabled);
 	}
 }
 

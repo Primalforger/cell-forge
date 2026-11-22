@@ -12,7 +12,6 @@
 // RPCS3 (SPUInterpreter.cpp) into scalar big-endian lane arithmetic, using the
 // exact FPSCR/status behavior of that code. Known simplifications versus a full
 // PS3 SPU (marked along the way and in the roadmap):
-//   - SPU interrupts are not dispatched (STOP/WRCH/RDCH are non-blocking);
 //   - FPSCR is a status-bit model only, no latch/enable bits;
 //   - double-precision ops in the active interpreter do not raise FPSCR flags;
 //   - the CBX..CDX "Unexpected SP value" trap is not emulated.
@@ -172,6 +171,20 @@ bool op_system_stopd(SpuState& s, const SpuInstruction&)
 	return false;
 }
 
+bool try_deliver_interrupt(SpuState& s, u32 next_pc)
+{
+	if (!s.interrupt_enabled || !s.event_count)
+	{
+		return false;
+	}
+
+	s.interrupt_enabled = false;
+	s.srr0 = next_pc;
+	const u32 vector = s.ls.read_word(0);
+	s.pc = ((vector & 0xfd80007f) == 0x30000000) ? ((vector >> 5) & 0x3fffc) : 0u;
+	return true;
+}
+
 void set_interrupt_status(SpuState& s, const SpuInstruction& op)
 {
 	// 'e' = enable interrupts, 'd' = disable interrupts (e&d is UB on hardware).
@@ -183,6 +196,7 @@ void set_interrupt_status(SpuState& s, const SpuInstruction& op)
 	{
 		s.interrupt_enabled = true;
 	}
+	try_deliver_interrupt(s, s.pc);
 }
 
 template <typename T>
@@ -1354,10 +1368,13 @@ bool op_flow_bisled(SpuState& s, const SpuInstruction& op)
 {
 	const u32 target = spu_branch_target(word3(s, op.ra));
 	reg(s, op.rt) = VReg::from32r(spu_branch_target(s.pc + 4));
-	// With no pending events (v0.1 reference), execution always falls through.
-	(void)target;
+	if (!s.event_count)
+	{
+		return true;
+	}
+	s.pc = target;
 	set_interrupt_status(s, op);
-	return true;
+	return false;
 }
 
 bool op_flow_iret(SpuState& s, const SpuInstruction& op)

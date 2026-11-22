@@ -107,9 +107,14 @@ Current partial progress: `RDCH` on `IN_MAILBOX` and `WRCH` on `OUT_MAILBOX` now
 served. Successful host-side mailbox access clears the matching wait, emits a `Mailbox`
 wake trace, and the next `spu_run`/`spu_run_jit` resumes the same instruction.
 `SpuChannelWaitKind` prevents the two waits from waking each other, and
-`SpuRunResult::channel_wait` distinguishes waiting from halt/stop. Other channel waits,
-interrupt delivery, and interrupt-mbox blocking remain deferred. PPU-05 remains open only
-for deferred broad VMX parity.
+`SpuRunResult::channel_wait` distinguishes waiting from halt/stop. A pending
+`event_count` now drives `BISLED` branching and branch-status interrupt delivery through
+the LS:0 `BR`/`BRA` vector, saving the resume address in `srr0` and clearing
+`interrupt_enabled`; `IRET` resumes from `srr0` with e/d applied. JIT coverage falls back
+to the interpreter for `BI`, `BISL`, `IRET`, and `BISLED` so delivery stays identical.
+LLR/TM collection, MFC-completion/event-mask redispatch, decrementer wait, other channel
+waits, and interrupt-mbox blocking remain deferred. PPU-05 remains open only for deferred
+broad VMX parity.
 
 ## Last completed slice
 
@@ -1925,10 +1930,10 @@ matches the CPU reference within the documented tolerance, and a
   channel/mailbox/event models, synthetic trace coverage, and the absence of stored real
   SPU runtime traces.
 - [ ] SPU-06 — Complete channel/mailbox semantics, including blocking, wakeup,
-  status, and interrupt interactions. Partial: `RDCH` on `IN_MAILBOX` and `WRCH` on
-  `OUT_MAILBOX` block and wake on successful host-side mailbox access, with
-  interpreter/JIT parity and trace coverage; interrupt-mbox blocking, other channel waits,
-  and interrupt delivery remain.
+  status, and interrupt interactions. Partial: mailbox wait/wake and pending-event
+  `BISLED`/branch-status vectoring with `IRET` resume have interpreter/JIT parity and
+  trace coverage; interrupt-mbox blocking, LLR/TM collection, MFC-completion redispatch,
+  and other channel waits remain.
 - [ ] SPU-07 — Add a shared SPU IR used by interpreter, CPU JIT, and future CUDA
   translation rather than maintaining separate semantic paths.
 - [ ] SPU-08 — Add full-state differential comparisons covering registers,
