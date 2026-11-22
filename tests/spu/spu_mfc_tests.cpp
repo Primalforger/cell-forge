@@ -696,6 +696,41 @@ TEST(SpuMfc, SndSigWithNonSignalEalDoesNormalPut)
 	EXPECT_EQ(st.event_status, 0u);
 }
 
+TEST(SpuMfc, SndSigRejectsSizesOtherThanFour)
+{
+	const u8 ram_before[16] = {0xD0, 0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7,
+	                           0xD8, 0xD9, 0xDA, 0xDB, 0xDC, 0xDD, 0xDE, 0xDF};
+	for (const u32 size : {0u, 2u, 3u, 5u, 8u})
+	{
+		for (const u32 eal : {0xE005400Cu, 0x00100000u})
+		{
+			SpuState st;
+			MemorySpace mem;
+			st.attach_memory(&mem);
+			write_ram(mem, 0x00100000, ram_before, sizeof(ram_before));
+			st.ls.copy_in(0x40, ram_before, sizeof(ram_before));
+
+			spu_write_channel(st, spuch::MFC_LSA, 0x40);
+			spu_write_channel(st, spuch::MFC_EAL, eal);
+			spu_write_channel(st, spuch::MFC_SIZE, size);
+			spu_write_channel(st, spuch::MFC_CMD, mfccmd::SNDSIG);
+
+			EXPECT_TRUE(st.illegal);
+			EXPECT_FALSE(st.memory_fault);
+			EXPECT_FALSE(st.mfc_param_valid);
+			EXPECT_EQ(st.mfc_tag_completed, 0u);
+			EXPECT_FALSE(st.sig_notify_1_ready);
+			EXPECT_FALSE(st.sig_notify_2_ready);
+			EXPECT_EQ(st.event_status, 0u);
+
+			u8 ram_after[16]{};
+			read_ram(mem, 0x00100000, ram_after, sizeof(ram_after));
+			EXPECT_EQ(std::memcmp(ram_after, ram_before, sizeof(ram_before)), 0);
+			EXPECT_TRUE(ls_bytes_equal(st.ls, 0x40, ram_before, sizeof(ram_before)));
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Atomics (LLR)
 // ---------------------------------------------------------------------------

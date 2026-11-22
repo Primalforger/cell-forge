@@ -1090,6 +1090,43 @@ TEST(SpuJit, SndSigChannelParity)
 	EXPECT_FALSE(b.sig_notify_2_ready);
 }
 
+TEST(SpuJit, SndSigSizeValidationParity)
+{
+	SpuState a;
+	SpuState b;
+	MemorySpace ma;
+	MemorySpace mb;
+	for (SpuState* s : {&a, &b})
+	{
+		MemorySpace& mem = s == &a ? ma : mb;
+		s->attach_memory(&mem);
+		s->ls.write_word(0x40, 0x12345678u);
+		write_prog(*s, {enc3(SpuOpcode::WRCH, 3, spuch::MFC_LSA, 0),
+		                enc3(SpuOpcode::WRCH, 4, spuch::MFC_EAL, 0),
+		                enc3(SpuOpcode::WRCH, 5, spuch::MFC_SIZE, 0),
+		                enc3(SpuOpcode::WRCH, 6, spuch::MFC_CMD, 0), 6u});
+		s->r[3] = VRegBuilder().w3(0x40);
+		s->r[4] = VRegBuilder().w3(0xE005400Cu);
+		s->r[5] = VRegBuilder().w3(3);
+		s->r[6] = VRegBuilder().w3(mfccmd::SNDSIG);
+		s->pc = kProg;
+	}
+
+	SpuRunResult ri = spu_run(a, 4);
+	SpuRunResult rj = spu_run_jit(b, 4);
+	expect_same("sndsig-size", ri, rj, a, b);
+	EXPECT_TRUE(a.illegal);
+	EXPECT_TRUE(b.illegal);
+	EXPECT_FALSE(a.memory_fault);
+	EXPECT_FALSE(b.memory_fault);
+	EXPECT_FALSE(a.sig_notify_1_ready);
+	EXPECT_FALSE(b.sig_notify_1_ready);
+	EXPECT_FALSE(a.sig_notify_2_ready);
+	EXPECT_FALSE(b.sig_notify_2_ready);
+	EXPECT_EQ(a.event_status, 0u);
+	EXPECT_EQ(b.event_status, 0u);
+}
+
 TEST(SpuJit, SdcrCommandParity)
 {
 	const u8 ram_before[16] = {0xC0, 0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7,

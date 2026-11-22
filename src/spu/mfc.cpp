@@ -367,6 +367,11 @@ void spu_execute_mfc(SpuState& s, const MfcCommand& cmd)
 	}
 	case MfcKind::SndSig:
 	{
+		if (cmd.size != 4)
+		{
+			fault(s, false);
+			return;
+		}
 		bool second = false;
 		if (signal_notify_target(cmd.eal, second))
 		{
