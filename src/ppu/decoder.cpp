@@ -106,6 +106,7 @@ PpuInstruction ppu_decode(u32 w)
 		case 0x484: i.op = PpuOpcode::VOR; break;
 		case 0x000: i.op = PpuOpcode::VADDUBM; break;
 		case 0x600: i.op = PpuOpcode::VSUBUBS; break;
+		case 0x648: i.op = PpuOpcode::VSUM4SHS; break;
 		case 0x38c: i.op = PpuOpcode::VSPLTISW; break;
 		case 0x34a: i.op = PpuOpcode::VCFSX; break;
 		case 0x184: i.op = PpuOpcode::VSLW; break;
