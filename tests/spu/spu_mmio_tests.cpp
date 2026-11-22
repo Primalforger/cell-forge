@@ -106,6 +106,20 @@ TEST(SpuMmio, TheFirstSlotOffsetIsProbOffsetPlusRegister)
 	EXPECT_EQ(offset, reg::kMfcLsa);
 }
 
+TEST(SpuMmio, EaOfIsTheInverseOfOffsetOf)
+{
+	Fixture f;
+
+	const std::uint32_t offsets[] = {reg::kMfcLsa, reg::kSpuRdSigNotify1,
+	                                 reg::kSpuRdSigNotify2};
+	for (std::uint32_t offset : offsets)
+	{
+		std::uint32_t decoded = 0;
+		ASSERT_TRUE(f.device.offset_of(f.device.ea_of(offset), decoded));
+		EXPECT_EQ(decoded, offset);
+	}
+}
+
 TEST(SpuMmio, ALocalStoreAddressIsNotARegister)
 {
 	Fixture f;
@@ -1297,6 +1311,69 @@ TEST(SpuMmio, SignalNotifyWriteClearsMatchingChannelWaitOnly)
 	EXPECT_FALSE(f.state.channel_waiting());
 	EXPECT_EQ(f.state.sig_notify_1, 0x22222222u);
 	EXPECT_NE(f.state.event_status & spevent::SIGNAL_1, 0u);
+}
+
+TEST(SpuMmio, ProxySndsigDeliversLsaWordToSignalNotify1)
+{
+	Fixture f;
+
+	f.state.ls.write_word(0x40, 0x12345678u);
+	f.arm_command(mfc::SNDSIG, 4, 1, 0x40, f.ea(reg::kSpuRdSigNotify1));
+	std::uint32_t status = 0;
+	ASSERT_EQ(f.read(reg::kMfcCmdStatus, status), AccessResult::ok);
+	EXPECT_EQ(status, mfcstatus::ENQUEUE_SUCCESSFUL);
+	EXPECT_EQ(f.state.sig_notify_1, 0x12345678u);
+	EXPECT_TRUE(f.state.sig_notify_1_ready);
+	EXPECT_NE(f.state.event_status & spevent::SIGNAL_1, 0u);
+	EXPECT_EQ(f.state.event_status & spevent::SIGNAL_2, 0u);
+}
+
+TEST(SpuMmio, ProxySndsigfDeliversLsaWordToSignalNotify2)
+{
+	Fixture f;
+
+	f.state.ls.write_word(0x80, 0xABCDEF01u);
+	f.arm_command(mfc::SNDSIGF, 4, 1, 0x80, f.ea(reg::kSpuRdSigNotify2));
+	std::uint32_t status = 0;
+	ASSERT_EQ(f.read(reg::kMfcCmdStatus, status), AccessResult::ok);
+	EXPECT_EQ(status, mfcstatus::ENQUEUE_SUCCESSFUL);
+	EXPECT_EQ(f.state.sig_notify_2, 0xABCDEF01u);
+	EXPECT_TRUE(f.state.sig_notify_2_ready);
+	EXPECT_NE(f.state.event_status & spevent::SIGNAL_2, 0u);
+	EXPECT_EQ(f.state.event_status & spevent::SIGNAL_1, 0u);
+}
+
+TEST(SpuMmio, ProxySndsigWakesARdchSignalNotifyWait)
+{
+	Fixture f;
+
+	f.state.status = kSpuStatusRunning;
+	f.state.set_channel_wait(SpuChannelWaitKind::SigNotify1);
+	f.state.ls.write_word(0x40, 0x13572468u);
+	f.arm_command(mfc::SNDSIGB, 4, 1, 0x40, f.ea(reg::kSpuRdSigNotify1));
+	std::uint32_t status = 0;
+	ASSERT_EQ(f.read(reg::kMfcCmdStatus, status), AccessResult::ok);
+	EXPECT_EQ(status, mfcstatus::ENQUEUE_SUCCESSFUL);
+	EXPECT_FALSE(f.state.channel_waiting());
+	EXPECT_EQ(f.state.sig_notify_1, 0x13572468u);
+	EXPECT_NE(f.state.event_status & spevent::SIGNAL_1, 0u);
+}
+
+TEST(SpuMmio, ProxySndsigToMainMemoryStillTransfersWord)
+{
+	Fixture f;
+
+	f.state.ls.write_word(0x40, 0xDEADBEEFu);
+	f.arm_command(mfc::SNDSIG, 4, 1, 0x40, 0x1000);
+	std::uint32_t status = 0;
+	ASSERT_EQ(f.read(reg::kMfcCmdStatus, status), AccessResult::ok);
+	EXPECT_EQ(status, mfcstatus::ENQUEUE_SUCCESSFUL);
+	std::uint32_t value = 0;
+	EXPECT_EQ(f.mem.read_u32(0x1000, value), AccessResult::ok);
+	EXPECT_EQ(value, 0xDEADBEEFu);
+	EXPECT_FALSE(f.state.sig_notify_1_ready);
+	EXPECT_FALSE(f.state.sig_notify_2_ready);
+	EXPECT_EQ(f.state.event_status, 0u);
 }
 
 TEST(SpuMmio, SignalNotificationRegistersAreInsideTheirOwnSlot)

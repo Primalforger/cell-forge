@@ -53,7 +53,7 @@ std::uint32_t SpuControlRegisters::ea_of(std::uint32_t offset) const noexcept
 	// see `offset_of`, which is where that gets dealt with.
 	return static_cast<std::uint32_t>(static_cast<std::uint64_t>(kRawSpuBase) +
 	                                  static_cast<std::uint64_t>(kRawSpuOffset) * index_ +
-	                                  offset);
+	                                  kProbOffset + offset);
 }
 
 bool SpuControlRegisters::offset_of(std::uint32_t ea, std::uint32_t& offset) const noexcept
@@ -307,15 +307,25 @@ bool SpuControlRegisters::commit_mfc_command(std::uint32_t& out)
 	case mfc::SNDSIG:
 	case mfc::SNDSIGB:
 	case mfc::SNDSIGF:
-		// A signal-notification command must move exactly one word
-		// (`RawSPUThread.cpp:131`). A wrong size falls out of the switch and the
-		// reference reports the *offset* as illegal, which is odd but observable:
-		// the PPU sees an exception, not a status code.
 		if (cmd.size != 4)
 		{
 			return false;
 		}
-		[[fallthrough]];
+		if (cmd.eal == ea_of(reg::kSpuRdSigNotify1) || cmd.eal == ea_of(reg::kSpuRdSigNotify2))
+		{
+			const bool second = cmd.eal == ea_of(reg::kSpuRdSigNotify2);
+			state_->set_signal_notify(second, state_->ls.read_word(cmd.lsa));
+		}
+		else
+		{
+			spu_dma_transfer(*state_, false, cmd.lsa, cmd.eal, cmd.size);
+		}
+		if (cmd.cmd & mfccmd::START_MASK)
+		{
+			spu_try_start(*state_);
+		}
+		out = mfcstatus::ENQUEUE_SUCCESSFUL;
+		return true;
 
 	case mfc::PUT:
 	case mfc::PUTB:
