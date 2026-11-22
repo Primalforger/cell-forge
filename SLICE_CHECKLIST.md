@@ -94,16 +94,17 @@ exposing host sockets. This snapshot follows the repository state on
 
 ## Active slice
 
-PROD-08 - Maintain modular architecture and a valid CPU-only build when CUDA is absent or disabled.
+PROD-09 - Complete the documented CLI paths for debug, trace, benchmark, validation, backend selection, and GPU validation.
 
-Conservative acceptance recorded before implementation: verify modular architecture
-and CPU-only build health with CUDA absent or disabled through a header-only
-validation seam over existing adapter availability, backend selection, and optional
-CUDA seams. Acceptance requires a CPU-only configure/build/test path, preserved CPU
-fallback, and explicit gaps when CUDA is unavailable. The slice must not add CUDA
-toolkit dependency, GPU execution path, host utilization, wall-clock timing, FPS/Hz,
-latency/speedup claims, CLI/runtime routing, capture artifacts, benchmark TSV schema
-changes, compatibility promotion, or compatibility claims.
+Conservative acceptance recorded before implementation: add a header-only CPU-only
+CLI documentation parity report that composes the existing documented debug, trace,
+benchmark, validation, backend selection, and GPU validation option vocabulary into
+one stable timing-free report. Acceptance requires explicit documented paths,
+deterministic validation of those names, and an explicit unavailable gap for GPU
+validation. The slice must not add CUDA toolkit dependency, GPU execution path,
+host utilization, wall-clock timing, FPS/Hz, latency/speedup claims, CLI/runtime
+routing changes, capture artifacts, benchmark TSV schema changes, compatibility
+promotion, or compatibility claims.
 
 ## Last completed slice
 
@@ -291,6 +292,28 @@ exercise explicit SPU synchronization retirements, and can be reused as the
 synchronization shape for a later CUDA comparison. Tier counts are now 506
 unit, 1,178 component, 99 integration, and 13 differential, with 1,796 tests
 total.
+
+### PROD-08 - Maintain modular architecture and a valid CPU-only build when CUDA is absent or disabled.
+
+- [x] Recorded conservative acceptance before implementation.
+- [x] Added a header-only CPU-only build validation seam over the existing adapter
+  registry, backend selection vocabulary, workload execution interface, and CUDA
+  adapter stub.
+- [x] Required an available CPU adapter, an explicit unavailable CUDA gap, distinct
+  workload execution seams, CPU/JIT selection, and preserved fallback for CUDA and
+  batched CUDA requests.
+- [x] Added explicit rejection reasons for invalid evidence, missing or unavailable
+  CPU adapters, missing or available CUDA gaps, CPU selection gaps, and missing
+  fallback.
+- [x] Kept the slice isolated from CUDA toolkit dependency, GPU execution path,
+  host utilization, wall-clock timing, FPS/Hz, latency/speedup claims,
+  CLI/runtime routing, capture artifacts, benchmark TSV schema changes,
+  compatibility promotion, and compatibility claims.
+
+**Acceptance:** met for a bounded CPU-only build validation report. The report
+records modular seams and explicit CUDA unavailability without claiming real CUDA
+execution or measured host performance. Tier counts are now 506 unit, 1,288
+component, 114 integration, and 13 differential, with 1,921 tests total.
 
 ### PROD-07 - Demonstrate automatic workload classification, batching, persistent performance data, and CPU fallback.
 
@@ -2027,8 +2050,12 @@ matches the CPU reference within the documented tolerance, and a
   batching, in-memory persistent cost-unit records, preserved CPU fallback, and
   stable timing-free JSON; tier counts are 506 unit, 1,283 component, 114
   integration, and 13 differential, with 1,916 tests total.
-- [ ] PROD-08 — Maintain modular architecture and a valid CPU-only build when
-  CUDA is absent or disabled.
+- [x] PROD-08 — Maintain modular architecture and a valid CPU-only build when
+  CUDA is absent or disabled. Implemented as a header-only CPU-only validation seam
+  with adapter availability, explicit CUDA gaps, modular workload-interface checks,
+  deterministic CPU/JIT selection, preserved fallback, and stable timing-free JSON;
+  tier counts are 506 unit, 1,288 component, 114 integration, and 13 differential,
+  with 1,921 tests total.
 - [ ] PROD-09 — Complete the documented CLI paths for debug, trace, benchmark,
   validation, backend selection, and GPU validation.
 
