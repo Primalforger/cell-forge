@@ -692,6 +692,26 @@ TEST(PpuLoadStore, VectorMergePermuteAndArithmetic)
 	EXPECT_EQ(s.vr[15][1], ~0ull);
 }
 
+TEST(PpuLoadStore, VectorByteArithmetic)
+{
+	MemorySpace mem;
+	PpuState s{mem};
+
+	s.vr[4] = {0x0001020304050607ull, 0x08090a0b0c0d0e0full};
+	s.vr[5] = {0xffffffffffffffffull, 0xffffffffffffffffull};
+	auto r = run_inst(s, vx_form(0x000, 3, 4, 5));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.vr[3][0], 0xff00010203040506ull);
+	EXPECT_EQ(s.vr[3][1], 0x0708090a0b0c0d0eull);
+
+	s.vr[4] = {0x0001800304050607ull, 0x08090a0b800dfe0full};
+	s.vr[5] = {0x0202020202020202ull, 0x0202020202020202ull};
+	r = run_inst(s, vx_form(0x600, 3, 4, 5));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.vr[3][0], 0x00007e0102030405ull);
+	EXPECT_EQ(s.vr[3][1], 0x060708097e0bfc0dull);
+}
+
 TEST(PpuLoadStore, VectorSplatConvertAndShift)
 {
 	MemorySpace mem;

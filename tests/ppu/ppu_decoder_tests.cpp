@@ -241,6 +241,28 @@ TEST(PpuDecoder, SprFieldOffByOne)
 	EXPECT_EQ(tb2.op, PpuOpcode::MFTB);
 }
 
+TEST(PpuDecoder, VXByteArithmetic)
+{
+	const u32 add = vx_form(0x000, 3, 4, 5);
+	const u32 sub = vx_form(0x600, 3, 4, 5);
+	EXPECT_EQ(add, 0x10642800u);
+	EXPECT_EQ(sub, 0x10642e00u);
+
+	const auto a = ppu_decode(add);
+	EXPECT_EQ(a.op, PpuOpcode::VADDUBM);
+	EXPECT_EQ(a.xo, 0x000u);
+	EXPECT_EQ(a.rd, 3u);
+	EXPECT_EQ(a.ra, 4u);
+	EXPECT_EQ(a.rb, 5u);
+
+	const auto b = ppu_decode(sub);
+	EXPECT_EQ(b.op, PpuOpcode::VSUBUBS);
+	EXPECT_EQ(b.xo, 0x600u);
+	EXPECT_EQ(b.rd, 3u);
+	EXPECT_EQ(b.ra, 4u);
+	EXPECT_EQ(b.rb, 5u);
+}
+
 TEST(PpuDecoder, MutatedOpcodeFieldsFallBackToUnk)
 {
 	const u32 unused_primaries[] = {0x00u, 0x01u, 0x05u, 0x06u, 0x09u, 0x13u, 0x16u};

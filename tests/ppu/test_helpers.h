@@ -38,7 +38,12 @@ inline u32 x_form(u32 xo, u32 rt, u32 ra, u32 rb, bool oe = false, bool rc = fal
 	       ((xo & 0x3ff) << 1) | (oe ? (1u << 10) : 0) | (rc ? 1u : 0);
 }
 
-// X-form compare with a CR field destination: crfd at bits 23..25, L at bit 21.
+inline u32 vx_form(u32 xo, u32 vd, u32 va, u32 vb)
+{
+	return (4u << 26) | ((vd & 0x1f) << 21) | ((va & 0x1f) << 16) | ((vb & 0x1f) << 11) |
+	       (xo & 0x7ff);
+}
+
 inline u32 x_form_cmp(u32 xo, u32 crfd, bool l, u32 ra, u32 rb)
 {
 	return (31u << 26) | ((crfd & 7) << 23) | (l ? (1u << 21) : 0) | ((ra & 0x1f) << 16) |

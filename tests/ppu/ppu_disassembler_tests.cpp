@@ -62,3 +62,12 @@ TEST(PpuDisassembler, FormatsLoadStoreAndSpecialRegisters)
     const std::string stmw = ppu_disassemble(d_form(47, 30, 0, 0x200));
     EXPECT_TRUE(contains(stmw, "STMW r30,0x200(r0)"));
 }
+
+TEST(PpuDisassembler, FormatsVectorByteArithmetic)
+{
+    const std::string add = ppu_disassemble(vx_form(0x000, 3, 4, 5));
+    EXPECT_TRUE(contains(add, "VADDUBM v3,v4,v5"));
+
+    const std::string sub = ppu_disassemble(vx_form(0x600, 3, 4, 5));
+    EXPECT_TRUE(contains(sub, "VSUBUBS v3,v4,v5"));
+}
