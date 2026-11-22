@@ -436,7 +436,6 @@ void spu_execute_mfc(SpuState& s, const MfcCommand& cmd)
 		break;
 	}
 	case MfcKind::AtomicPutLluc:
-	case MfcKind::AtomicPutQlluc:
 	{
 		if (!spu_dma_transfer(s, false, cmd.lsa, cmd.eal, 16))
 		{
@@ -444,6 +443,15 @@ void spu_execute_mfc(SpuState& s, const MfcCommand& cmd)
 		}
 		s.memory->reservation_clear();
 		publish_atomic_stat(s, mfcatomic::PUTLLUC_SUCCESS);
+		break;
+	}
+	case MfcKind::AtomicPutQlluc:
+	{
+		if (!spu_dma_transfer(s, false, cmd.lsa, cmd.eal, 16))
+		{
+			return;
+		}
+		s.memory->reservation_clear();
 		break;
 	}
 	case MfcKind::Barrier:

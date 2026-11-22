@@ -1307,6 +1307,7 @@ TEST(SpuMfc, AtomicPutQllucWritesUnconditionally)
 	spu_write_channel(st, spuch::MFC_LSA, 0x200);
 	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
 	spu_write_channel(st, spuch::MFC_CMD, mfccmd::GETLLAR);
+	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_ATOMIC_STAT), mfcatomic::GETLLAR_SUCCESS);
 
 	write_be32(mem, 0x5008, 0xdeadbeef); // break reservation mid-line
 
@@ -1316,7 +1317,8 @@ TEST(SpuMfc, AtomicPutQllucWritesUnconditionally)
 	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
 	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTQLLUC);
 
-	EXPECT_EQ(st.mfc_atomic_stat, mfcatomic::PUTLLUC_SUCCESS);
+	EXPECT_FALSE(st.mfc_atomic_stat_valid);
+	EXPECT_EQ(spu_channel_count(st, spuch::MFC_RD_ATOMIC_STAT), 0u);
 	u8 got[16]{};
 	read_ram(mem, 0x5000, got, 16);
 	EXPECT_EQ(memcmp(got,newd,16),0);
@@ -1622,6 +1624,7 @@ TEST(SpuMfc, AtomicPutQllucTagUpdate)
 	spu_write_channel(st, spuch::MFC_LSA, 0x300);
 	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
 	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTQLLUC);
+	EXPECT_FALSE(st.mfc_atomic_stat_valid);
 	EXPECT_NE(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
 }
 
@@ -1734,13 +1737,15 @@ TEST(SpuMfc, AtomicPutQllucUnconditionalAfterLost)
 	spu_write_channel(st, spuch::MFC_LSA, 0x200);
 	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
 	spu_write_channel(st, spuch::MFC_CMD, mfccmd::GETLLAR);
+	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_ATOMIC_STAT), mfcatomic::GETLLAR_SUCCESS);
 	write_be32(mem, 0x500c, 0xdeadbeef);
 	u8 newd[16]; for(int i=0;i<16;i++) newd[i]=0x66+i;
 	st.ls.copy_in(0x300, reinterpret_cast<const u8*>(newd), 16);
 	spu_write_channel(st, spuch::MFC_LSA, 0x300);
 	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
 	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTQLLUC);
-	EXPECT_EQ(st.mfc_atomic_stat, mfcatomic::PUTLLUC_SUCCESS);
+	EXPECT_FALSE(st.mfc_atomic_stat_valid);
+	EXPECT_EQ(spu_channel_count(st, spuch::MFC_RD_ATOMIC_STAT), 0u);
 	u8 got[16]{}; read_ram(mem, 0x5000, got, 16);
 	EXPECT_EQ(memcmp(got,newd,16),0);
 }

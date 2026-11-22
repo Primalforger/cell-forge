@@ -962,6 +962,45 @@ TEST(SpuJit, AtomicStatRdchBlockParity)
 	EXPECT_FALSE(b.mfc_atomic_stat_valid);
 }
 
+TEST(SpuJit, PutQllucAtomicStatusParity)
+{
+	const u8 payload[16] = {0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+	                        0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F};
+	SpuState a;
+	SpuState b;
+	MemorySpace ma;
+	MemorySpace mb;
+	for (SpuState* s : {&a, &b})
+	{
+		MemorySpace& mem = s == &a ? ma : mb;
+		s->attach_memory(&mem);
+		std::memcpy(mem.ptr(0x00100000), payload, sizeof(payload));
+		s->ls.copy_in(0x1000, payload, sizeof(payload));
+		write_prog(*s, {enc3(SpuOpcode::WRCH, 3, spuch::MFC_LSA, 0),
+		                enc3(SpuOpcode::WRCH, 4, spuch::MFC_EAL, 0),
+		                enc3(SpuOpcode::WRCH, 5, spuch::MFC_CMD, 0),
+		                enc3(SpuOpcode::RCHCNT, 3, spuch::MFC_RD_ATOMIC_STAT, 0), 6u});
+		s->r[3] = VRegBuilder().w3(0x1000);
+		s->r[4] = VRegBuilder().w3(0x00100000);
+		s->r[5] = VRegBuilder().w3(mfccmd::PUTQLLUC);
+		s->pc = kProg;
+	}
+
+	SpuRunResult ri = spu_run(a, 4);
+	SpuRunResult rj = spu_run_jit(b, 4);
+	expect_same("putqlluc-atomic-status", ri, rj, a, b);
+	EXPECT_FALSE(a.illegal);
+	EXPECT_FALSE(b.illegal);
+	EXPECT_FALSE(a.memory_fault);
+	EXPECT_FALSE(b.memory_fault);
+	EXPECT_FALSE(a.mfc_atomic_stat_valid);
+	EXPECT_FALSE(b.mfc_atomic_stat_valid);
+	EXPECT_EQ(a.r[3].u32(3), 0u);
+	EXPECT_EQ(b.r[3].u32(3), 0u);
+	EXPECT_EQ(std::memcmp(ma.ptr(0x00100000), payload, sizeof(payload)), 0);
+	EXPECT_EQ(std::memcmp(mb.ptr(0x00100000), payload, sizeof(payload)), 0);
+}
+
 TEST(SpuJit, DecRRdchNoWaitParity)
 {
 	SpuState a;
