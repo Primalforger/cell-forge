@@ -128,6 +128,9 @@ inline constexpr u32 MFC_RD_ATOMIC_STAT = 27; // R
 inline constexpr u32 OUT_MAILBOX = 28; // W  outbound mailbox
 inline constexpr u32 IN_MAILBOX = 29;  // R  inbound mailbox
 inline constexpr u32 OUT_INTR_MAILBOX = 30; // W  outbound interrupt mailbox
+inline constexpr u32 SPU_SET_BKMK_TAG = 69;
+inline constexpr u32 SPU_PM_START_EV = 70;
+inline constexpr u32 SPU_PM_STOP_EV = 71;
 } // namespace spuch
 
 // Holds the complete execution state of one SPU.

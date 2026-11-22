@@ -1006,6 +1006,29 @@ TEST(SpuJit, TagMaskReadParity)
 	EXPECT_EQ(b.r[5].u32(3), 1u);
 }
 
+TEST(SpuJit, BenchmarkAndPmChannelCountParity)
+{
+	SpuState a;
+	SpuState b;
+	for (SpuState* s : {&a, &b})
+	{
+		write_prog(*s, {enc3(SpuOpcode::RCHCNT, 3, spuch::SPU_SET_BKMK_TAG, 0),
+		                enc3(SpuOpcode::RCHCNT, 4, spuch::SPU_PM_START_EV, 0),
+		                enc3(SpuOpcode::RCHCNT, 5, spuch::SPU_PM_STOP_EV, 0), 6u});
+		s->pc = kProg;
+	}
+
+	SpuRunResult ri = spu_run(a, 3);
+	SpuRunResult rj = spu_run_jit(b, 3);
+	expect_same("benchmark-pm-channel-count", ri, rj, a, b);
+	EXPECT_EQ(a.r[3].u32(3), 1u);
+	EXPECT_EQ(b.r[3].u32(3), 1u);
+	EXPECT_EQ(a.r[4].u32(3), 1u);
+	EXPECT_EQ(b.r[4].u32(3), 1u);
+	EXPECT_EQ(a.r[5].u32(3), 1u);
+	EXPECT_EQ(b.r[5].u32(3), 1u);
+}
+
 TEST(SpuJit, MfcCommandCountStalledListParity)
 {
 	SpuState a;

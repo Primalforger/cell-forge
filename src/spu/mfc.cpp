@@ -656,6 +656,9 @@ u32 spu_channel_count(SpuState& s, u32 ch)
 	}
 	case spuch::EVENT_MASK_W:
 	case spuch::EVENT_ACK:
+	case spuch::SPU_SET_BKMK_TAG:
+	case spuch::SPU_PM_START_EV:
+	case spuch::SPU_PM_STOP_EV:
 	case spuch::DEC_W:
 	case spuch::DEC_R:
 	case spuch::EVENT_MASK_R:

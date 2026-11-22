@@ -244,6 +244,22 @@ TEST(SpuMfc, MfcCommandParameterCounts)
 	EXPECT_EQ(spu_channel_count(st, spuch::MFC_TAGID), 1u);
 }
 
+TEST(SpuMfc, BenchmarkAndPmChannelCounts)
+{
+	SpuState st;
+	EXPECT_EQ(spu_channel_count(st, spuch::SPU_SET_BKMK_TAG), 1u);
+	EXPECT_EQ(spu_channel_count(st, spuch::SPU_PM_START_EV), 1u);
+	EXPECT_EQ(spu_channel_count(st, spuch::SPU_PM_STOP_EV), 1u);
+
+	spu_write_channel(st, spuch::SPU_SET_BKMK_TAG, 0u);
+	spu_write_channel(st, spuch::SPU_PM_START_EV, 1u);
+	spu_write_channel(st, spuch::SPU_PM_STOP_EV, 1u);
+	EXPECT_FALSE(st.halted);
+	EXPECT_EQ(spu_channel_count(st, spuch::SPU_SET_BKMK_TAG), 1u);
+	EXPECT_EQ(spu_channel_count(st, spuch::SPU_PM_START_EV), 1u);
+	EXPECT_EQ(spu_channel_count(st, spuch::SPU_PM_STOP_EV), 1u);
+}
+
 TEST(SpuMfc, MfcCommandCountReflectsStalledList)
 {
 	SpuState st;
