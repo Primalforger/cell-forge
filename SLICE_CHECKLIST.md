@@ -103,11 +103,27 @@ must not add broad compatibility claims, performance claims, new dependencies, r
 coupling, capture artifacts, benchmark TSV schema changes, or speculative opcodes.
 
 Current partial progress: `LMW`, `STMW`, `VADDUBM`, `VSUBUBM`, `VSUBUBS`, `VSUBSBS`,
-`VSUM4SHS`, `VSLB`, and `VSLO` are decoded, dispatched, disassembled, and covered by
-focused tests. PPU-05 remains active until the remaining prioritized groups are
-implemented independently.
+`VSUM4SHS`, `VSLB`, `VSLO`, and `VMRGHB` are decoded, dispatched, disassembled, and
+covered by focused tests. PPU-05 remains active until the remaining prioritized groups
+are implemented independently.
 
 ## Last completed slice
+
+### PPU-05 (partial) - Implement high-byte vector merge with independent architectural references.
+
+- [x] Decoded `VMRGHB` from primary `0x04` XO `0x00c`.
+- [x] Interleaved the high byte halves of VB and VA into VD.
+- [x] Added focused decoder, interpreter, and disassembler tests.
+- [x] Updated the architecture opcode inventory and current test counts.
+
+**Verification:** focused PPU decoder, load/store, disassembler, and JIT
+differential-harness parity tests passed; default full CTest passed 1,946 tests with four
+Vulkan tests skipped; CPU-only full CTest passed 1,946 tests with four Vulkan tests
+skipped.
+
+**Status:** partial. PPU-05 remains active for the remaining prioritized groups. No
+broad compatibility claim, performance claim, new dependency, runtime coupling, capture
+artifact, benchmark schema change, or speculative opcode was added.
 
 ### PPU-05 (partial) - Implement signed byte saturating subtraction with independent architectural references.
 
@@ -1823,7 +1839,7 @@ matches the CPU reference within the documented tolerance, and a
 - [ ] PPU-05 — Implement remaining integer, vector, and floating-point
   instruction groups with independent architectural references.
   Partial: added and tested `LMW`/`STMW`, `VADDUBM`, `VSUBUBM`, `VSUBUBS`,
-  `VSUBSBS`, `VSUM4SHS`, `VSLB`, and `VSLO`; remaining groups are still active.
+  `VSUBSBS`, `VSUM4SHS`, `VSLB`, `VSLO`, and `VMRGHB`; remaining groups are still active.
 - [ ] PPU-06 — Model program exceptions, alignment faults, privilege behavior,
   and interrupt delivery beyond current fault handling.
 - [ ] PPU-07 — Expand differential execution so PPU interpreter and JIT compare
