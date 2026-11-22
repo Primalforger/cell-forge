@@ -232,7 +232,7 @@ bool is_fpr_form(PpuOpcode op)
     case PpuOpcode::FNMADDS:
     case PpuOpcode::FSEL:
     case PpuOpcode::FRES:
-    case PpuOpcode::FRSE:
+    case PpuOpcode::FRSQRTE:
     case PpuOpcode::FRSP:
     case PpuOpcode::FMR:
     case PpuOpcode::FNEG:
@@ -306,7 +306,6 @@ bool is_no_operand(PpuOpcode op)
     case PpuOpcode::SYNC:
     case PpuOpcode::SYNC_L:
     case PpuOpcode::ISYNC:
-    case PpuOpcode::ISYNC_XL:
         return true;
     default:
         return false;
@@ -393,6 +392,8 @@ std::string ppu_opcode_name(PpuOpcode op)
         CELLFORGE_PPU_OPCODE_CASE(DIVDU);
         CELLFORGE_PPU_OPCODE_CASE(TW);
         CELLFORGE_PPU_OPCODE_CASE(TD);
+        CELLFORGE_PPU_OPCODE_CASE(TWI);
+        CELLFORGE_PPU_OPCODE_CASE(TDI);
         CELLFORGE_PPU_OPCODE_CASE(MFSPR);
         CELLFORGE_PPU_OPCODE_CASE(MTSPR);
         CELLFORGE_PPU_OPCODE_CASE(MFTB);
@@ -468,7 +469,6 @@ std::string ppu_opcode_name(PpuOpcode op)
         CELLFORGE_PPU_OPCODE_CASE(CROR);
         CELLFORGE_PPU_OPCODE_CASE(CRORC);
         CELLFORGE_PPU_OPCODE_CASE(CRXOR);
-        CELLFORGE_PPU_OPCODE_CASE(ISYNC_XL);
         CELLFORGE_PPU_OPCODE_CASE(LWZ);
         CELLFORGE_PPU_OPCODE_CASE(LWZU);
         CELLFORGE_PPU_OPCODE_CASE(LBZ);
@@ -518,7 +518,7 @@ std::string ppu_opcode_name(PpuOpcode op)
         CELLFORGE_PPU_OPCODE_CASE(FNMADDS);
         CELLFORGE_PPU_OPCODE_CASE(FSEL);
         CELLFORGE_PPU_OPCODE_CASE(FRES);
-        CELLFORGE_PPU_OPCODE_CASE(FRSE);
+        CELLFORGE_PPU_OPCODE_CASE(FRSQRTE);
         CELLFORGE_PPU_OPCODE_CASE(FRSP);
         CELLFORGE_PPU_OPCODE_CASE(FMR);
         CELLFORGE_PPU_OPCODE_CASE(FNEG);
@@ -639,6 +639,10 @@ std::string ppu_disassemble(std::uint32_t word, std::uint64_t pc)
     {
         append_parts(out, ' ', 'r', inst.rd, ",crm=0x", std::hex, std::setw(2), std::setfill('0'),
                      inst.crm);
+    }
+    else if (inst.op == PpuOpcode::TWI || inst.op == PpuOpcode::TDI)
+    {
+        append_parts(out, " to=", inst.bo, ",r", inst.ra, ',', signed_hex(inst.simm16));
     }
     else if (inst.op == PpuOpcode::CMP || inst.op == PpuOpcode::CMPL ||
              inst.op == PpuOpcode::TW || inst.op == PpuOpcode::TD)

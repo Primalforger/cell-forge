@@ -205,7 +205,7 @@ TEST(PpuFp, FselFabsFnabsFnegFmrFrsp)
 	EXPECT_FLOAT_EQ(static_cast<float>(fpr_value(s, 3)), 0.1f);
 }
 
-TEST(PpuFp, FresFrse)
+TEST(PpuFp, FresFrsqrte)
 {
 	MemorySpace mem;
 	PpuState s{mem};
@@ -218,7 +218,6 @@ TEST(PpuFp, FresFrse)
 	set_fpr(s, 1, 4.0);
 	r = run_inst(s, fp_a_form(63, 0x1a, 3, 0, 1, 0)); // frsqrte f3, f1
 	EXPECT_TRUE(executed_ok(r));
-	// FRSE is an estimate (RPCS3 LUT); allow the table's error margin (~0.015).
 	EXPECT_NEAR(fpr_value(s, 3), 0.5, 0.02);
 
 	// negative input -> NaN-ish (QNaN payload from the LUT)

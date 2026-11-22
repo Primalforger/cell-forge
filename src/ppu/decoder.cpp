@@ -54,8 +54,8 @@ PpuInstruction ppu_decode(u32 w)
 	case 0x0e: // ADDI
 	case 0x0f: // ADDIS
 		i.simm16 = sext64(s64(w & 0xffff), 16);
-		i.op = primary == 0x02 ? PpuOpcode::TD :
-		       primary == 0x03 ? PpuOpcode::TW :
+		i.op = primary == 0x02 ? PpuOpcode::TDI :
+		       primary == 0x03 ? PpuOpcode::TWI :
 		       primary == 0x07 ? PpuOpcode::MULLI :
 		       primary == 0x08 ? PpuOpcode::SUBFIC :
 		       primary == 0x0c ? PpuOpcode::ADDIC :
@@ -258,7 +258,7 @@ PpuInstruction ppu_decode(u32 w)
 		case 0x07c: i.op = PpuOpcode::NOR; break;
 		case 0x088: i.op = PpuOpcode::SUBFE;  break;
 		case 0x08a: i.op = PpuOpcode::ADDE;  break;
-		case 0x090: i.op = PpuOpcode::MTOCRF; i.crm = (w >> 12) & 0xff; i.l11 = (w >> 20) & 1; break;
+		case 0x090: i.op = ((w >> 20) & 1) ? PpuOpcode::MTOCRF : PpuOpcode::MTCRF; i.crm = (w >> 12) & 0xff; i.l11 = (w >> 20) & 1; break;
 		case 0x095: i.op = PpuOpcode::STDX; break;
 		case 0x096: i.op = PpuOpcode::STWCX; break;
 		case 0x097: i.op = PpuOpcode::STWX; break;
@@ -375,7 +375,7 @@ PpuInstruction ppu_decode(u32 w)
 		case 0x010: i.op = PpuOpcode::BCLR; break;
 		case 0x021: i.op = PpuOpcode::CRNOR; break;
 		case 0x081: i.op = PpuOpcode::CRANDC; break;
-		case 0x096: i.op = PpuOpcode::ISYNC_XL; break;
+		case 0x096: i.op = PpuOpcode::ISYNC; break;
 		case 0x0c1: i.op = PpuOpcode::CRXOR; break;
 		case 0x0e1: i.op = PpuOpcode::CRNAND; break;
 		case 0x101: i.op = PpuOpcode::CRAND; break;
@@ -470,7 +470,7 @@ PpuInstruction ppu_decode(u32 w)
 			case 0x16: i.op = PpuOpcode::FSQRT; break;
 			case 0x17: i.op = PpuOpcode::FSEL; break;
 			case 0x19: i.op = PpuOpcode::FMUL; break;
-			case 0x1a: i.op = PpuOpcode::FRSE; break;
+			case 0x1a: i.op = PpuOpcode::FRSQRTE; break;
 			case 0x1c: i.op = PpuOpcode::FMSUB; break;
 			case 0x1d: i.op = PpuOpcode::FMADD; break;
 			case 0x1e: i.op = PpuOpcode::FNMSUB; break;

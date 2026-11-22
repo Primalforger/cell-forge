@@ -10,7 +10,7 @@ Work-in-progress documentation. See the roadmap for the target architecture.
 
 ### PPU opcode inventory
 
-Current source-name counts are 249 decoder names, 255 interpreter dispatch names,
+Current source-name counts are 252 decoder names, 257 interpreter dispatch names,
 and 409 names in the RPCS3 opcode header used as a reference inventory. These counts
 are not a compatibility measure.
 
@@ -18,7 +18,7 @@ are not a compatibility measure.
 | --- | --- | --- | --- |
 | 1 | `LMW` and `STMW` | Primary decodes at `0x2e` and `0x2f`; `op_LMW` and `op_STMW` dispatch in `src/ppu/interpreter.cpp`; static GCM sample scan found 31 `LMW` and 59 `STMW` words | Decoded and implemented with sequential 32-bit word transfers from the start register through `r31`, RA==0 handling, and existing load/store fault behavior. |
 | 2 | Recurring VMX integer operations | Static GCM sample scan found `VSUBUBS` 154, `VSUM4SHS` 18, `VADDUBM` 8, plus singleton `VSUBSBS`, `VPKSHSS`, `VSLB`, `VSUBUBM`, `VMRGHB`, `VSLO`, and `VMULEUB`; VMX state exists at `src/ppu/state.h:101` | All listed operations are decoded and implemented. `VPKSHSS` packs signed halfwords to bytes with signed saturation; `VMULEUB` multiplies even unsigned bytes into low halfword lanes. VSCR/SAT state is outside the modeled subset. |
-| 3 | Alias and naming cleanup | `TDI`/`TWI` collapse to `TD`/`TW` at `src/ppu/decoder.cpp:48-58`; `FRSQRTE` appears as `FRSE`; `ISYNC` also appears as `ISYNC_XL`; `MTCRF` is unused while `MTOCRF` is dispatched | Low runtime risk, but exact opcode identity may matter for future trace comparisons. |
+| 3 | Alias and naming cleanup | `TDI`/`TWI` collapse to `TD`/`TW` at `src/ppu/decoder.cpp:48-58`; `FRSQRTE` appears as `FRSE`; `ISYNC` also appears as `ISYNC_XL`; `MTCRF` is unused while `MTOCRF` is dispatched | Exact identities preserved: `TDI`/`TWI` decode separately from `TD`/`TW`; `FRSQRTE`, `ISYNC`, and `MTCRF`/`MTOCRF` match the reference names. |
 | 4 | Broad RPCS3 parity | Remaining differences include record/overflow variants, broader VMX coverage, and cache/system operation aliases | Defer until a concrete failing title or stored runtime trace requires the exact form. |
 
 Direct PPU trace evidence is narrow: `tools/gen-homebrew-elf.py:18-23` emits `LI`,
@@ -86,7 +86,7 @@ Only currently backed RawSPU slots are served. The broader decoded slot space re
 
 Default features remain `host-interface` and `vulkan`; the CPU-only preset sets
 `VCPKG_MANIFEST_NO_DEFAULT_FEATURES=ON`. Both configurations run the full
-1,952-test suite. No timing or throughput claims are made here.
+1,954-test suite. No timing or throughput claims are made here.
 
 ## Evidence anchors
 

@@ -72,6 +72,27 @@ TEST(PpuDisassembler, FormatsVectorByteArithmetic)
     EXPECT_TRUE(contains(sub, "VSUBUBS v3,v4,v5"));
 }
 
+TEST(PpuDisassembler, FormatsAliasOpcodeNames)
+{
+    const std::string twi = ppu_disassemble(d_form_trap(0x03, 0x10, 4, static_cast<u32>(-1)));
+    EXPECT_TRUE(contains(twi, "TWI to=16,r4,-0x1"));
+
+    const std::string tdi = ppu_disassemble(d_form_trap(0x02, 0x08, 5, 123));
+    EXPECT_TRUE(contains(tdi, "TDI to=8,r5,0x7b"));
+
+    const std::string isync = ppu_disassemble(xl_form(0x096, 0, 0));
+    EXPECT_TRUE(contains(isync, "ISYNC"));
+
+    const std::string mtcrf = ppu_disassemble(x_mtcrf(5, 0x08, false));
+    EXPECT_TRUE(contains(mtcrf, "MTCRF r5,crm=0x08"));
+
+    const std::string mtocrf = ppu_disassemble(x_mtcrf(5, 0x08, true));
+    EXPECT_TRUE(contains(mtocrf, "MTOCRF r5,crm=0x08"));
+
+    const std::string frsqrte = ppu_disassemble(fp_a_form(63, 0x1a, 3, 0, 1, 0));
+    EXPECT_TRUE(contains(frsqrte, "FRSQRTE f3,f0,f1,f0"));
+}
+
 TEST(PpuDisassembler, FormatsVectorSignedHalfwordSaturatingPack)
 {
     const std::string pack = ppu_disassemble(vx_form(0x18e, 3, 4, 5));

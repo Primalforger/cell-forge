@@ -87,13 +87,13 @@ TEST(PpuDecoder, Traps)
 {
 	// TWI r4, -1_D: primary 3, TO in bo position.
 	const auto t = ppu_decode(d_form_trap(0x03, 0x10, 4, static_cast<u32>(-1)));
-	EXPECT_EQ(t.op, PpuOpcode::TW);
+	EXPECT_EQ(t.op, PpuOpcode::TWI);
 	EXPECT_EQ(t.bo, 0x10);
 	EXPECT_EQ(t.simm16, -1);
 
 	// TDI r5, 123
 	const auto u = ppu_decode(d_form_trap(0x02, 0x08, 5, 123));
-	EXPECT_EQ(u.op, PpuOpcode::TD);
+	EXPECT_EQ(u.op, PpuOpcode::TDI);
 	EXPECT_EQ(u.bo, 0x08);
 	EXPECT_EQ(u.simm16, 123);
 
@@ -107,6 +107,21 @@ TEST(PpuDecoder, Traps)
 	const auto y = ppu_decode(x_form_trap(0x044, 0x02, 2, 3));
 	EXPECT_EQ(y.op, PpuOpcode::TD);
 	EXPECT_EQ(y.bo, 0x02);
+}
+
+TEST(PpuDecoder, AliasOpcodeIdentity)
+{
+	const auto isync = ppu_decode(xl_form(0x096, 0, 0));
+	EXPECT_EQ(isync.op, PpuOpcode::ISYNC);
+
+	const auto mtcrf = ppu_decode(x_mtcrf(5, 0x08, false));
+	EXPECT_EQ(mtcrf.op, PpuOpcode::MTCRF);
+
+	const auto mtocrf = ppu_decode(x_mtcrf(5, 0x08, true));
+	EXPECT_EQ(mtocrf.op, PpuOpcode::MTOCRF);
+
+	const auto frsqrte = ppu_decode(fp_a_form(63, 0x1a, 3, 0, 1, 0));
+	EXPECT_EQ(frsqrte.op, PpuOpcode::FRSQRTE);
 }
 
 // ---------------------------------------------------------------------------

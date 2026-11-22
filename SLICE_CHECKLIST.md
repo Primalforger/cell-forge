@@ -104,10 +104,27 @@ coupling, capture artifacts, benchmark TSV schema changes, or speculative opcode
 
 Current partial progress: `LMW`, `STMW`, `VADDUBM`, `VSUBUBM`, `VSUBUBS`, `VSUBSBS`,
 `VSUM4SHS`, `VSLB`, `VSLO`, `VMRGHB`, `VMULEUB`, and `VPKSHSS` are decoded, dispatched,
-disassembled, and covered by focused tests. All prioritized VMX operations from PPU-04
-are now implemented; PPU-05 remains active because broad VMX parity is still pending.
+disassembled, and covered by focused tests. All prioritized VMX operations and the PPU-04
+alias/naming cleanup are now implemented; PPU-05 remains active because broad VMX parity
+is still pending.
 
 ## Last completed slice
+
+### PPU-04 - Preserve exact opcode identities for aliased and renamed PPU instructions.
+
+- [x] Decoded `TDI` and `TWI` separately from `TD` and `TW`.
+- [x] Renamed `FRSE` to `FRSQRTE` and removed the `ISYNC_XL` alias.
+- [x] Decoded `MTCRF` and `MTOCRF` from the `0x090` L11 form bit.
+- [x] Added decoder and disassembler identity tests and updated the architecture inventory.
+
+**Verification:** focused decoder, disassembler, trap, floating-point, branch, and JIT
+differential-harness parity tests passed; default full CTest passed 1,954 tests with four
+Vulkan tests skipped; CPU-only full CTest passed 1,954 tests with four Vulkan tests
+skipped.
+
+**Status:** complete for the alias/naming cleanup slice. No broad compatibility claim,
+performance claim, new dependency, runtime coupling, capture artifact, benchmark schema
+change, or speculative opcode was added.
 
 ### PPU-05 (partial) - Implement signed halfword saturating pack with independent architectural references.
 
