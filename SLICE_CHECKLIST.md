@@ -94,17 +94,10 @@ exposing host sockets. This snapshot follows the repository state on
 
 ## Active slice
 
-PROD-09 - Complete the documented CLI paths for debug, trace, benchmark, validation, backend selection, and GPU validation.
+No active PROD slice - PROD-01 through PROD-09 are conservatively complete.
 
-Conservative acceptance recorded before implementation: add a header-only CPU-only
-CLI documentation parity report that composes the existing documented debug, trace,
-benchmark, validation, backend selection, and GPU validation option vocabulary into
-one stable timing-free report. Acceptance requires explicit documented paths,
-deterministic validation of those names, and an explicit unavailable gap for GPU
-validation. The slice must not add CUDA toolkit dependency, GPU execution path,
-host utilization, wall-clock timing, FPS/Hz, latency/speedup claims, CLI/runtime
-routing changes, capture artifacts, benchmark TSV schema changes, compatibility
-promotion, or compatibility claims.
+Future PROD work requires a new roadmap item or a new user directive. Generated
+`captures/` artifacts remain untracked and are not part of any completed slice.
 
 ## Last completed slice
 
@@ -292,6 +285,27 @@ exercise explicit SPU synchronization retirements, and can be reused as the
 synchronization shape for a later CUDA comparison. Tier counts are now 506
 unit, 1,178 component, 99 integration, and 13 differential, with 1,796 tests
 total.
+
+### PROD-09 - Complete the documented CLI paths for debug, trace, benchmark, validation, backend selection, and GPU validation.
+
+- [x] Recorded conservative acceptance before implementation.
+- [x] Added a header-only CPU-only CLI documentation parity report over the
+  documented debug, trace, benchmark, validation, backend-selection, and
+  CUDA-validation path vocabulary.
+- [x] Required deterministic parsing and validation of documented path names,
+  complete path coverage, and an explicit unavailable gap for GPU validation.
+- [x] Added explicit rejection reasons for invalid evidence, unknown paths,
+  missing paths, missing CUDA-validation coverage, and available CUDA-validation
+  state.
+- [x] Kept the slice isolated from CLI/runtime routing changes, CUDA toolkit
+  dependency, GPU execution path, host utilization, wall-clock timing, FPS/Hz,
+  latency/speedup claims, capture artifacts, benchmark TSV schema changes,
+  compatibility promotion, and compatibility claims.
+
+**Acceptance:** met for a bounded documentation parity seam. The report records
+documented path coverage and an explicit unavailable gap without changing CLI
+behavior or claiming real CUDA execution. Tier counts are now 506 unit, 1,293
+component, 114 integration, and 13 differential, with 1,926 tests total.
 
 ### PROD-08 - Maintain modular architecture and a valid CPU-only build when CUDA is absent or disabled.
 
@@ -2056,8 +2070,12 @@ matches the CPU reference within the documented tolerance, and a
   deterministic CPU/JIT selection, preserved fallback, and stable timing-free JSON;
   tier counts are 506 unit, 1,288 component, 114 integration, and 13 differential,
   with 1,921 tests total.
-- [ ] PROD-09 — Complete the documented CLI paths for debug, trace, benchmark,
-  validation, backend selection, and GPU validation.
+- [x] PROD-09 — Complete the documented CLI paths for debug, trace, benchmark,
+  validation, backend selection, and GPU validation. Implemented as a header-only
+  CPU-only documentation parity seam with deterministic path parsing, complete
+  documented coverage, an explicit CUDA-validation gap, and stable timing-free
+  JSON; tier counts are 506 unit, 1,293 component, 114 integration, and 13
+  differential, with 1,926 tests total.
 
 ## Roadmap coverage map
 

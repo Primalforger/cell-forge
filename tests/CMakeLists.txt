@@ -46,6 +46,7 @@ add_executable(cellforge_tests
     emulator/prod06_cuda_safe_execution_tests.cpp
     emulator/prod07_automatic_workload_plan_tests.cpp
     emulator/prod08_cpu_only_build_validation_tests.cpp
+    emulator/prod09_cli_documentation_parity_tests.cpp
     emulator/normal_boot_policy_tests.cpp
     emulator/ppu_dump_tests.cpp
     emulator/spu_dump_tests.cpp
