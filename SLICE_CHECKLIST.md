@@ -123,8 +123,10 @@ and does not vector when the list stalls again. `RDCH` from signal-notification 
 until a PPU write, proxy `SNDSIG`, or SPU `SNDSIG` delivers a word, and the matching wake clears
 only that channel wait. `WRCH` to `MFC_WR_TAG_MASK` now publishes an armed `UPDATE_ANY` with
 completed tags or an armed `UPDATE_ALL` whose completed tags equal the new mask; an out-of-range
-`MFC_WR_TAG_UPDATE` value leaves the armed mode unchanged. Asynchronous MFC completion,
-decrementer/event-stat wait, remaining channel waits, and PPU class-2 routing remain deferred.
+`MFC_WR_TAG_UPDATE` value leaves the armed mode unchanged. `RDCH` from `MFC_RD_TAG_STAT` blocks
+while no status is valid, `RCHCNT` reports validity without blocking, and `UPDATE_IMMEDIATE`
+publishes zero as a valid status. Asynchronous MFC completion, decrementer/event-stat wait,
+remaining channel waits, and PPU class-2 routing remain deferred.
 PPU-05 remains open only for deferred broad VMX parity.
 
 ## Last completed slice
@@ -1946,7 +1948,8 @@ matches the CPU reference within the documented tolerance, and a
   interpreter/JIT parity and trace coverage; synchronous `MFC_CMD` and stall-ack event
   redispatch have interpreter/JIT parity; signal-notification `RDCH` block/wake has
   interpreter/JIT parity and PPU proxy `SNDSIG` wakes it; armed `MFC_WR_TAG_MASK` tag updates
-  and invalid `MFC_WR_TAG_UPDATE` writes have direct and JIT-parity coverage; asynchronous MFC
+  and invalid `MFC_WR_TAG_UPDATE` writes have direct and JIT-parity coverage; `MFC_RD_TAG_STAT`
+  blocking/wake and valid-zero publication have direct and JIT-parity coverage; asynchronous MFC
   completion, decrementer/event-stat wait, remaining channel waits, and PPU class-2 routing remain.
 - [ ] SPU-07 — Add a shared SPU IR used by interpreter, CPU JIT, and future CUDA
   translation rather than maintaining separate semantic paths.

@@ -1123,6 +1123,44 @@ TEST(SpuMfc, RdTagStatReturnsValidValue)
 	EXPECT_FALSE(st.mfc_tag_stat_valid);
 }
 
+TEST(SpuMfc, TagStatRdchBlocksUntilPublished)
+{
+	SpuState st;
+	run_inst(st, enc3(SpuOpcode::RCHCNT, 12, spuch::MFC_RD_TAG_STAT, 0));
+	EXPECT_EQ(st.r[12].u32(3), 0u);
+	EXPECT_FALSE(st.channel_waiting());
+
+	run_inst(st, enc3(SpuOpcode::RDCH, 11, spuch::MFC_RD_TAG_STAT, 0));
+	EXPECT_TRUE(st.channel_waiting(SpuChannelWaitKind::TagStat));
+	EXPECT_EQ(st.pc, 0u);
+
+	spu_write_channel(st, spuch::MFC_WR_TAG_UPDATE, mfctag::UPDATE_IMMEDIATE);
+	EXPECT_FALSE(st.channel_waiting());
+	EXPECT_TRUE(st.mfc_tag_stat_valid);
+	EXPECT_EQ(st.mfc_tag_stat, 0u);
+
+	run_inst(st, enc3(SpuOpcode::RDCH, 11, spuch::MFC_RD_TAG_STAT, 0));
+	EXPECT_EQ(st.r[11].u32(3), 0u);
+	EXPECT_FALSE(st.channel_waiting());
+	EXPECT_FALSE(st.mfc_tag_stat_valid);
+}
+
+TEST(SpuMfc, ImmediateTagUpdatePublishesZero)
+{
+	SpuState st;
+	st.event_mask = 0xFFFFFFFFu;
+	spu_write_channel(st, spuch::MFC_WR_TAG_UPDATE, mfctag::UPDATE_IMMEDIATE);
+	EXPECT_TRUE(st.mfc_tag_stat_valid);
+	EXPECT_EQ(st.mfc_tag_stat, 0u);
+	EXPECT_EQ(st.mfc_tag_update, mfctag::UPDATE_IMMEDIATE);
+
+	run_inst(st, enc3(SpuOpcode::RCHCNT, 12, spuch::MFC_RD_TAG_STAT, 0));
+	EXPECT_EQ(st.r[12].u32(3), 1u);
+	run_inst(st, enc3(SpuOpcode::RDCH, 11, spuch::MFC_RD_TAG_STAT, 0));
+	EXPECT_EQ(st.r[11].u32(3), 0u);
+	EXPECT_FALSE(st.mfc_tag_stat_valid);
+}
+
 TEST(SpuMfc, EventAckClearsEvents)
 {
 	SpuState st;

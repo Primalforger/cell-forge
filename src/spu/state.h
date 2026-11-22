@@ -34,6 +34,7 @@ enum class SpuChannelWaitKind
 	OutIntrMailbox,
 	SigNotify1,
 	SigNotify2,
+	TagStat,
 };
 
 // `SPU_RunCntl_offs` request values (`SPUThread.h:121-122`).

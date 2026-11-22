@@ -77,6 +77,16 @@ void set_event(SpuState& s, u32 bit)
 	s.set_event(bit);
 }
 
+void publish_tag_stat(SpuState& s, u32 value)
+{
+	s.mfc_tag_stat = value;
+	s.mfc_tag_completed = 0;
+	s.mfc_tag_stat_valid = true;
+	s.mfc_tag_update = mfctag::UPDATE_IMMEDIATE;
+	s.clear_channel_wait(SpuChannelWaitKind::TagStat);
+	set_event(s, spevent::DMA_TAG_STATUS_UPDATE);
+}
+
 // The derived events: a lost lock-line reservation and a decrementer underflow.
 // Neither is only latched on the command that causes it -- the reference derives
 // both from live state on every event collection (`get_events`,
@@ -272,19 +282,11 @@ void complete_command(SpuState& s, const MfcCommand& cmd)
 
 	if (s.mfc_tag_update == mfctag::UPDATE_ANY && s.mfc_tag_completed != 0)
 	{
-		s.mfc_tag_stat = s.mfc_tag_completed;
-		s.mfc_tag_completed = 0;
-		s.mfc_tag_stat_valid = true;
-		s.mfc_tag_update = mfctag::UPDATE_IMMEDIATE;
-		set_event(s, spevent::DMA_TAG_STATUS_UPDATE);
+		publish_tag_stat(s, s.mfc_tag_completed);
 	}
 	else if (s.mfc_tag_update == mfctag::UPDATE_ALL && s.mfc_tag_completed == s.mfc_tag_mask)
 	{
-		s.mfc_tag_stat = s.mfc_tag_completed;
-		s.mfc_tag_completed = 0;
-		s.mfc_tag_stat_valid = true;
-		s.mfc_tag_update = mfctag::UPDATE_IMMEDIATE;
-		set_event(s, spevent::DMA_TAG_STATUS_UPDATE);
+		publish_tag_stat(s, s.mfc_tag_completed);
 	}
 }
 
@@ -555,19 +557,11 @@ void spu_write_channel(SpuState& s, u32 ch, u32 value)
 		s.mfc_tag_mask = value;
 		if (s.mfc_tag_update == mfctag::UPDATE_ANY && s.mfc_tag_completed != 0)
 		{
-			s.mfc_tag_stat = s.mfc_tag_completed;
-			s.mfc_tag_completed = 0;
-			s.mfc_tag_stat_valid = true;
-			s.mfc_tag_update = mfctag::UPDATE_IMMEDIATE;
-			set_event(s, spevent::DMA_TAG_STATUS_UPDATE);
+			publish_tag_stat(s, s.mfc_tag_completed);
 		}
 		else if (s.mfc_tag_update == mfctag::UPDATE_ALL && s.mfc_tag_completed == value)
 		{
-			s.mfc_tag_stat = s.mfc_tag_completed;
-			s.mfc_tag_completed = 0;
-			s.mfc_tag_stat_valid = true;
-			s.mfc_tag_update = mfctag::UPDATE_IMMEDIATE;
-			set_event(s, spevent::DMA_TAG_STATUS_UPDATE);
+			publish_tag_stat(s, s.mfc_tag_completed);
 		}
 		break;
 	case spuch::MFC_WR_TAG_UPDATE:
@@ -576,26 +570,17 @@ void spu_write_channel(SpuState& s, u32 ch, u32 value)
 		{
 			break;
 		}
-		if (s.mfc_tag_completed == 0)
+		if (value == mfctag::UPDATE_IMMEDIATE)
 		{
-			s.mfc_tag_update = value;
-			break;
+			publish_tag_stat(s, s.mfc_tag_completed);
 		}
-		if (value == mfctag::UPDATE_ANY)
+		else if (value == mfctag::UPDATE_ANY && s.mfc_tag_completed != 0)
 		{
-			s.mfc_tag_stat = s.mfc_tag_completed;
-			s.mfc_tag_completed = 0;
-			s.mfc_tag_stat_valid = true;
-			s.mfc_tag_update = mfctag::UPDATE_IMMEDIATE;
-			set_event(s, spevent::DMA_TAG_STATUS_UPDATE);
+			publish_tag_stat(s, s.mfc_tag_completed);
 		}
 		else if (value == mfctag::UPDATE_ALL && s.mfc_tag_completed == s.mfc_tag_mask)
 		{
-			s.mfc_tag_stat = s.mfc_tag_completed;
-			s.mfc_tag_completed = 0;
-			s.mfc_tag_stat_valid = true;
-			s.mfc_tag_update = mfctag::UPDATE_IMMEDIATE;
-			set_event(s, spevent::DMA_TAG_STATUS_UPDATE);
+			publish_tag_stat(s, s.mfc_tag_completed);
 		}
 		else
 		{

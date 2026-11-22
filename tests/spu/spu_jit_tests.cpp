@@ -817,6 +817,35 @@ TEST(SpuJit, InvalidTagUpdateParity)
 	EXPECT_EQ(b.mfc_tag_update, mfctag::UPDATE_IMMEDIATE);
 }
 
+TEST(SpuJit, TagStatRdchBlockParity)
+{
+	SpuState a;
+	SpuState b;
+	for (SpuState* s : {&a, &b})
+	{
+		write_prog(*s, {enc3(SpuOpcode::RDCH, 3, spuch::MFC_RD_TAG_STAT, 0), 6u});
+		s->pc = kProg;
+	}
+
+	SpuRunResult ri = spu_run(a, 4);
+	SpuRunResult rj = spu_run_jit(b, 4);
+	expect_same("tag-stat-block", ri, rj, a, b);
+	EXPECT_TRUE(ri.channel_wait);
+	EXPECT_TRUE(rj.channel_wait);
+	EXPECT_TRUE(a.channel_waiting(SpuChannelWaitKind::TagStat));
+	EXPECT_TRUE(b.channel_waiting(SpuChannelWaitKind::TagStat));
+
+	spu_write_channel(a, spuch::MFC_WR_TAG_UPDATE, mfctag::UPDATE_IMMEDIATE);
+	spu_write_channel(b, spuch::MFC_WR_TAG_UPDATE, mfctag::UPDATE_IMMEDIATE);
+	ri = spu_run(a, 4);
+	rj = spu_run_jit(b, 4);
+	expect_same("tag-stat-wake", ri, rj, a, b);
+	EXPECT_EQ(a.r[3].u32(3), 0u);
+	EXPECT_EQ(b.r[3].u32(3), 0u);
+	EXPECT_FALSE(a.mfc_tag_stat_valid);
+	EXPECT_FALSE(b.mfc_tag_stat_valid);
+}
+
 TEST(SpuJit, ListStallAckRedispatchParity)
 {
 	const u32 vector = kProg + 0x80;
