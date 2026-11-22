@@ -3056,6 +3056,25 @@ bool op_VSUBUBS(PpuState& s, const PpuInstruction& op)
 	return true;
 }
 
+bool op_VSUBSBS(PpuState& s, const PpuInstruction& op)
+{
+	const std::array<u8, 16> a = vr_bytes(s.vr[op.ra]);
+	const std::array<u8, 16> b = vr_bytes(s.vr[op.rb]);
+	std::array<u8, 16> out{};
+	for (u32 i = 0; i < 16; ++i)
+	{
+		const s32 diff = static_cast<s8>(a[i]) - static_cast<s8>(b[i]);
+		const s8 sat = diff > std::numeric_limits<s8>::max()
+		                   ? std::numeric_limits<s8>::max()
+		                   : (diff < std::numeric_limits<s8>::min()
+		                          ? std::numeric_limits<s8>::min()
+		                          : static_cast<s8>(diff));
+		out[i] = static_cast<u8>(sat);
+	}
+	s.vr[op.rd] = vr_from_bytes(out);
+	return true;
+}
+
 bool op_VSUM4SHS(PpuState& s, const PpuInstruction& op)
 {
 	const std::array<u32, 4> a = vr_words(s.vr[op.ra]);
@@ -3505,7 +3524,7 @@ bool dispatch(PpuState& s, const PpuInstruction& op)
 		CASE2(STFIWX, op_STFIWX);
 		CASE2(DCBZ, op_DCBZ); CASE2(DCBI, op_DC); CASE2(DCBF, op_DC); CASE2(DCBST, op_DC);
 		CASE2(DCBT, op_DC); CASE2(DCBTST, op_DC); CASE2(ICBI, op_DC);
-		CASE(VXOR); CASE(VOR); CASE(VADDUBM); CASE(VSUBUBM); CASE(VSUBUBS); CASE(VSUM4SHS);
+		CASE(VXOR); CASE(VOR); CASE(VADDUBM); CASE(VSUBUBM); CASE(VSUBUBS); CASE(VSUBSBS); CASE(VSUM4SHS);
 		CASE(VSPLTISW); CASE(VCFSX); CASE(VSLDOI);
 		CASE(VSLB); CASE(VSLO); CASE(VSLW); CASE(VSPLTW); CASE(VADDFP); CASE(VMADDFP); CASE(VNMSUBFP);
 		CASE(VRSQRTEFP); CASE(VREFP); CASE(VSUBFP); CASE(VPERM); CASE(VANDC);

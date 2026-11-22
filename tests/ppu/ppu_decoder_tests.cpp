@@ -263,6 +263,19 @@ TEST(PpuDecoder, VXByteArithmetic)
 	EXPECT_EQ(b.rb, 5u);
 }
 
+TEST(PpuDecoder, VXSignedByteSaturatingSubtraction)
+{
+	const u32 word = vx_form(0x700, 3, 4, 5);
+	EXPECT_EQ(word, 0x10642f00u);
+
+	const auto decoded = ppu_decode(word);
+	EXPECT_EQ(decoded.op, PpuOpcode::VSUBSBS);
+	EXPECT_EQ(decoded.xo, 0x700u);
+	EXPECT_EQ(decoded.rd, 3u);
+	EXPECT_EQ(decoded.ra, 4u);
+	EXPECT_EQ(decoded.rb, 5u);
+}
+
 TEST(PpuDecoder, VXByteModuloSubtraction)
 {
 	const u32 word = vx_form(0x400, 3, 4, 5);
