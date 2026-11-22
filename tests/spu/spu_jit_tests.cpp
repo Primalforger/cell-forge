@@ -4,13 +4,16 @@
 
 #include <gtest/gtest.h>
 
+#include "../../src/memory/memory_space.h"
 #include "../../src/spu/jit/jit.h"
+#include "../../src/spu/mfc.h"
 #include "test_helpers.h"
 
 #include <cstdio>
 
 using namespace cellforge::spu;
 using namespace cellforge::spu::testutil;
+using cellforge::memory::MemorySpace;
 
 namespace {
 
@@ -669,6 +672,51 @@ TEST(SpuJit, EventRedispatchParity)
 	EXPECT_EQ(vector, a.pc);
 	EXPECT_FALSE(a.interrupt_enabled);
 	EXPECT_TRUE(a.event_count);
+}
+
+TEST(SpuJit, MfcCommandRedispatchParity)
+{
+	const u32 vector = kProg + 0x80;
+	SpuState a;
+	SpuState b;
+	MemorySpace ma;
+	MemorySpace mb;
+	u8 pat[16];
+	for (u32 i = 0; i < 16; i++)
+	{
+		pat[i] = static_cast<u8>(0xA0 + i);
+	}
+
+	for (SpuState* s : {&a, &b})
+	{
+		s->attach_memory(s == &a ? &ma : &mb);
+		s->ls.copy_in(0x1000, pat, 16);
+		s->ls.write_word(0x00, enc_ri16(SpuOpcode::BRA, 0, vector >> 2));
+		write_prog(*s, {enc3(SpuOpcode::WRCH, 3, spuch::MFC_WR_TAG_UPDATE, 0),
+		                enc3(SpuOpcode::WRCH, 4, spuch::MFC_LSA, 0),
+		                enc3(SpuOpcode::WRCH, 5, spuch::MFC_EAL, 0),
+		                enc3(SpuOpcode::WRCH, 6, spuch::MFC_SIZE, 0),
+		                enc3(SpuOpcode::WRCH, 7, spuch::MFC_TAGID, 0),
+		                enc3(SpuOpcode::WRCH, 8, spuch::MFC_CMD, 0), 6u});
+		s->ls.write_word(vector, 8u);
+		s->r[3] = VRegBuilder().w3(mfctag::UPDATE_ANY);
+		s->r[4] = VRegBuilder().w3(0x1000);
+		s->r[5] = VRegBuilder().w3(0x00100000);
+		s->r[6] = VRegBuilder().w3(16);
+		s->r[7] = VRegBuilder().w3(3);
+		s->r[8] = VRegBuilder().w3(mfccmd::PUT);
+		s->interrupt_enabled = true;
+		s->pc = kProg;
+	}
+
+	const SpuRunResult ri = spu_run(a, 16);
+	const SpuRunResult rj = spu_run_jit(b, 16);
+	expect_same("mfc-redispatch", ri, rj, a, b);
+	EXPECT_EQ(8u, ri.signal);
+	EXPECT_EQ(kProg + 0x18, a.srr0);
+	EXPECT_EQ(vector, a.pc);
+	EXPECT_FALSE(a.interrupt_enabled);
+	EXPECT_NE(a.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
 }
 
 TEST(SpuJit, OutboundInterruptChannelWaitParity)

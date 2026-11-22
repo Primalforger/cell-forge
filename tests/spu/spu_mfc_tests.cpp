@@ -53,6 +53,30 @@ bool ls_bytes_equal(const LocalStore& ls, u32 off, const u8* p, u32 n)
 	return true;
 }
 
+void stage_interrupt_vector(SpuState& st, u32 target, u32 signal)
+{
+	st.ls.write_word(0x00, enc_ri16(SpuOpcode::BRA, 0, target >> 2));
+	st.ls.write_word(target, signal);
+}
+
+void stage_tag_put_program(SpuState& st)
+{
+	st.r[3] = VRegBuilder().w3(mfctag::UPDATE_ANY);
+	st.r[4] = VRegBuilder().w3(0x1000);
+	st.r[5] = VRegBuilder().w3(0x00100000);
+	st.r[6] = VRegBuilder().w3(16);
+	st.r[7] = VRegBuilder().w3(3);
+	st.r[8] = VRegBuilder().w3(mfccmd::PUT);
+	st.ls.write_word(0x100, enc3(SpuOpcode::WRCH, 3, spuch::MFC_WR_TAG_UPDATE, 0));
+	st.ls.write_word(0x104, enc3(SpuOpcode::WRCH, 4, spuch::MFC_LSA, 0));
+	st.ls.write_word(0x108, enc3(SpuOpcode::WRCH, 5, spuch::MFC_EAL, 0));
+	st.ls.write_word(0x10c, enc3(SpuOpcode::WRCH, 6, spuch::MFC_SIZE, 0));
+	st.ls.write_word(0x110, enc3(SpuOpcode::WRCH, 7, spuch::MFC_TAGID, 0));
+	st.ls.write_word(0x114, enc3(SpuOpcode::WRCH, 8, spuch::MFC_CMD, 0));
+	st.ls.write_word(0x118, 6u);
+	st.pc = 0x100;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -1493,6 +1517,147 @@ TEST(SpuMfc, WrEventMaskDoesNotRedispatchWhenInterruptsAreDisabled)
 	EXPECT_EQ(st.pc, 0x104u);
 	EXPECT_EQ(st.srr0, 0u);
 	EXPECT_FALSE(st.interrupt_enabled);
+	EXPECT_TRUE(st.event_count);
+}
+
+TEST(SpuMfc, MfcCommandCompletionRedispatchesOnTagEvent)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	u8 pat[16];
+	for (u32 i = 0; i < 16; i++)
+	{
+		pat[i] = static_cast<u8>(0xA0 + i);
+	}
+	st.ls.copy_in(0x1000, pat, 16);
+	stage_interrupt_vector(st, 0x180, 9u);
+	stage_tag_put_program(st);
+	st.interrupt_enabled = true;
+
+	const SpuRunResult r = spu_run(st, 16);
+	EXPECT_TRUE(r.halted);
+	EXPECT_EQ(r.signal, 9u);
+	EXPECT_EQ(r.steps, 7u);
+	EXPECT_EQ(st.pc, 0x180u);
+	EXPECT_EQ(st.srr0, 0x118u);
+	EXPECT_FALSE(st.interrupt_enabled);
+	EXPECT_NE(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+	EXPECT_TRUE(st.event_count);
+	EXPECT_EQ(st.mfc_tag_completed, 0u);
+	EXPECT_EQ(st.mfc_tag_stat, 1u << 3);
+	EXPECT_TRUE(st.mfc_tag_stat_valid);
+
+	u8 got[16]{};
+	read_ram(mem, 0x00100000, got, 16);
+	EXPECT_EQ(std::memcmp(got, pat, 16), 0);
+}
+
+TEST(SpuMfc, MfcCommandListStallRedispatches)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	u8 data[16];
+	for (u32 i = 0; i < 16; i++)
+	{
+		data[i] = static_cast<u8>(0x40 + i);
+	}
+	write_ram(mem, 0x00300000, data, 16);
+	stage_list_element(mem, 0x00200000, 0x80, 16, 0x00300000);
+	stage_interrupt_vector(st, 0x180, 9u);
+
+	st.r[3] = VRegBuilder().w3(0x1000);
+	st.r[4] = VRegBuilder().w3(0x00200000);
+	st.r[5] = VRegBuilder().w3(16);
+	st.r[6] = VRegBuilder().w3(4);
+	st.r[7] = VRegBuilder().w3(mfccmd::GETL);
+	st.ls.write_word(0x100, enc3(SpuOpcode::WRCH, 3, spuch::MFC_LSA, 0));
+	st.ls.write_word(0x104, enc3(SpuOpcode::WRCH, 4, spuch::MFC_EAL, 0));
+	st.ls.write_word(0x108, enc3(SpuOpcode::WRCH, 5, spuch::MFC_SIZE, 0));
+	st.ls.write_word(0x10c, enc3(SpuOpcode::WRCH, 6, spuch::MFC_TAGID, 0));
+	st.ls.write_word(0x110, enc3(SpuOpcode::WRCH, 7, spuch::MFC_CMD, 0));
+	st.ls.write_word(0x114, 6u);
+	st.pc = 0x100;
+	st.interrupt_enabled = true;
+
+	const SpuRunResult r = spu_run(st, 16);
+	EXPECT_TRUE(r.halted);
+	EXPECT_EQ(r.signal, 9u);
+	EXPECT_EQ(r.steps, 6u);
+	EXPECT_EQ(st.pc, 0x180u);
+	EXPECT_EQ(st.srr0, 0x114u);
+	EXPECT_FALSE(st.interrupt_enabled);
+	EXPECT_NE(st.event_status & spevent::DMA_CMD_STALL_NOTIFY, 0u);
+	EXPECT_TRUE(st.event_count);
+	EXPECT_TRUE(st.mfc_list_stalled);
+	EXPECT_EQ(st.mfc_stall_ea, 0x00200008u);
+	EXPECT_EQ(st.mfc_stall_lsa, 0x1010u);
+	EXPECT_EQ(st.mfc_stall_bytes_left, 8u);
+	EXPECT_EQ(st.mfc_tag_completed & (1u << 4), 0u);
+}
+
+TEST(SpuMfc, MfcCommandDoesNotRedispatchWhenInterruptsAreDisabled)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+	stage_interrupt_vector(st, 0x180, 9u);
+	stage_tag_put_program(st);
+	st.interrupt_enabled = false;
+
+	const SpuRunResult r = spu_run(st, 16);
+	EXPECT_TRUE(r.halted);
+	EXPECT_EQ(r.signal, 6u);
+	EXPECT_EQ(r.steps, 7u);
+	EXPECT_EQ(st.pc, 0x118u);
+	EXPECT_EQ(st.srr0, 0u);
+	EXPECT_FALSE(st.interrupt_enabled);
+	EXPECT_NE(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+	EXPECT_TRUE(st.event_count);
+}
+
+TEST(SpuMfc, MfcCommandDoesNotRedispatchWhenEventIsMaskedOff)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+	stage_interrupt_vector(st, 0x180, 9u);
+	stage_tag_put_program(st);
+	st.event_mask = 0;
+	st.interrupt_enabled = true;
+
+	const SpuRunResult r = spu_run(st, 16);
+	EXPECT_TRUE(r.halted);
+	EXPECT_EQ(r.signal, 6u);
+	EXPECT_EQ(r.steps, 7u);
+	EXPECT_EQ(st.pc, 0x118u);
+	EXPECT_EQ(st.srr0, 0u);
+	EXPECT_TRUE(st.interrupt_enabled);
+	EXPECT_NE(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+	EXPECT_FALSE(st.event_count);
+}
+
+TEST(SpuMfc, FaultedMfcCommandDoesNotRedispatch)
+{
+	SpuState st;
+	stage_interrupt_vector(st, 0x180, 9u);
+	stage_tag_put_program(st);
+	st.set_event(spevent::SIGNAL_1);
+	st.interrupt_enabled = true;
+
+	const SpuRunResult r = spu_run(st, 16);
+	EXPECT_TRUE(r.halted);
+	EXPECT_TRUE(r.illegal);
+	EXPECT_TRUE(st.memory_fault);
+	EXPECT_EQ(r.signal, 0u);
+	EXPECT_EQ(r.steps, 6u);
+	EXPECT_EQ(st.pc, 0x118u);
+	EXPECT_EQ(st.illegal_pc, 0x114u);
+	EXPECT_EQ(st.srr0, 0u);
+	EXPECT_TRUE(st.interrupt_enabled);
 	EXPECT_TRUE(st.event_count);
 }
 
