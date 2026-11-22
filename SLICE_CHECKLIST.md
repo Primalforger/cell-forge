@@ -94,16 +94,36 @@ exposing host sockets. This snapshot follows the repository state on
 
 ## Active slice
 
-FND-06 - Keep CPU-only builds independent of CUDA and graphics SDKs that are not enabled.
+FND-07 - Dependency-by-configuration documentation.
 
-Conservative acceptance recorded before implementation: verify and document that the
-existing CPU-only build path does not require CUDA or disabled graphics SDKs, using
-explicit validation evidence rather than adding a GPU path or new dependency. The
-slice must not add compatibility claims, performance claims, runtime coupling, capture
-artifacts, benchmark TSV schema changes, or code behavior changes unless a focused
-failure requires a minimal correction.
+Conservative acceptance recorded before implementation: extend existing build and
+architecture documentation with a dependency matrix for the default and CPU-only
+presets, naming which optional features supply SDL3 and Vulkan packages and confirming
+the shared core dependencies. The slice must not add dependencies, compatibility
+claims, performance claims, runtime coupling, capture artifacts, benchmark TSV schema
+changes, or code behavior changes.
 
 ## Last completed slice
+
+### FND-06 - Keep CPU-only builds independent of CUDA and graphics SDKs that are not enabled.
+
+- [x] Recorded conservative acceptance before implementation.
+- [x] Added `CELLFORGE_ENABLE_SDL` with default ON and gated SDL translation units,
+  links, and host-loop usage behind `CELLFORGE_BUILD_SDL`.
+- [x] Split vcpkg graphics dependencies into default `host-interface` and `vulkan`
+  features; the CPU-only preset opts out with `VCPKG_MANIFEST_NO_DEFAULT_FEATURES`.
+- [x] Added `windows-vs-cpu-only` configure, build, and test presets, a helper
+  `-CpuOnly` switch, and a CPU-only CI job.
+- [x] Resolved the focused CPU-only link failure by guarding SDL-backed input-source
+  construction while keeping replay control paths available.
+- [x] Verified CPU-only configure installed only fmt, gtest, spdlog, and zlib;
+  CPU-only full CTest passed 1,926 tests with four Vulkan tests skipped; default full
+  CTest passed 1,926 tests with zero skips.
+
+**Acceptance:** met for a conservative build-independence slice. The CPU-only preset
+does not require a CUDA toolkit, Vulkan SDK, or SDL3 dependency, and default
+configuration behavior remains unchanged. No new dependencies, compatibility claims,
+performance claims, captures, or benchmark schema changes were added.
 
 ### FND-05 - Architecture documentation covering subsystem ownership, interfaces, and guest address spaces.
 
@@ -1643,8 +1663,11 @@ matches the CPU reference within the documented tolerance, and a
   interfaces, and guest address spaces.
   Expanded `docs/architecture/README.md` with ownership, stable in-repo interface
   seams, a guest address-space map, and evidence anchors.
-- [ ] FND-06 — Keep CPU-only builds independent of CUDA and graphics SDKs that
+- [x] FND-06 — Keep CPU-only builds independent of CUDA and graphics SDKs that
   are not enabled.
+  Added default-on SDL gating, feature-gated vcpkg graphics dependencies, a
+  CPU-only preset/helper/CI leg, and verification that both configurations pass
+  1,926 tests.
 - [ ] FND-07 — Document and validate optional LLVM, Vulkan, CUDA, SDL, Python,
   and debugger-tool dependencies by build configuration.
 

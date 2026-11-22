@@ -8,7 +8,8 @@
 
 param(
     [ValidateSet("Release", "Debug")]
-    [string]$Config = "Release"
+    [string]$Config = "Release",
+    [switch]$CpuOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -24,19 +25,24 @@ if (-not (Test-Path $Vcpkg)) { throw "vcpkg not found at $Vcpkg" }
 
 $env:VCPKG_ROOT = $Vcpkg
 $ConfigKey = $Config.ToLower()
+$Preset = if ($CpuOnly) { "windows-vs-cpu-only" } else { "windows-vs" }
+$BuildPreset = "$Preset-$ConfigKey"
 
 Push-Location $Root
 try {
-    if (-not (Test-Path "build\windows-vs\CMakeCache.txt")) {
-        & $CMake --preset windows-vs
+    if (-not (Test-Path "build\$Preset\CMakeCache.txt")) {
+        & $CMake --preset $Preset
         if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
     }
 
-    & $CMake --build --preset "windows-vs-$ConfigKey"
+    & $CMake --build --preset $BuildPreset
     if ($LASTEXITCODE -ne 0) { throw "cmake build failed" }
 
-    & $CMake --build --preset "windows-vs-$ConfigKey" --target cellforge cellforge_tests | Out-Null
-    & $CTest --preset "windows-vs-$ConfigKey" --output-on-failure
+    & $CMake --build --preset $BuildPreset --target cellforge
+    if ($LASTEXITCODE -ne 0) { throw "cellforge build failed" }
+    & $CMake --build --preset $BuildPreset --target cellforge_tests
+    if ($LASTEXITCODE -ne 0) { throw "cellforge_tests build failed" }
+    & $CTest --preset $BuildPreset --output-on-failure
     if ($LASTEXITCODE -ne 0) { throw "ctest failed" }
 }
 finally {

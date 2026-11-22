@@ -12,6 +12,19 @@
         "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
         "CMAKE_CONFIGURATION_TYPES": "Debug;Release"
       }
+    },
+    {
+      "name": "windows-vs-cpu-only",
+      "displayName": "Windows - Visual Studio 17 2022 (x64, CPU-only)",
+      "inherits": "windows-vs",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CELLFORGE_ENABLE_CUDA": "OFF",
+        "CELLFORGE_ENABLE_LLVM": "OFF",
+        "CELLFORGE_ENABLE_VULKAN": "OFF",
+        "CELLFORGE_ENABLE_SDL": "OFF",
+        "VCPKG_MANIFEST_NO_DEFAULT_FEATURES": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -23,6 +36,16 @@
     {
       "name": "windows-vs-release",
       "configurePreset": "windows-vs",
+      "configuration": "Release"
+    },
+    {
+      "name": "windows-vs-cpu-only-debug",
+      "configurePreset": "windows-vs-cpu-only",
+      "configuration": "Debug"
+    },
+    {
+      "name": "windows-vs-cpu-only-release",
+      "configurePreset": "windows-vs-cpu-only",
       "configuration": "Release"
     }
   ],
@@ -93,6 +116,18 @@
       "configurePreset": "windows-vs",
       "configuration": "Release",
       "filter": { "include": { "label": "differential" } },
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "windows-vs-cpu-only-debug",
+      "configurePreset": "windows-vs-cpu-only",
+      "configuration": "Debug",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "windows-vs-cpu-only-release",
+      "configurePreset": "windows-vs-cpu-only",
+      "configuration": "Release",
       "output": { "outputOnFailure": true }
     }
   ]

@@ -21,19 +21,22 @@ set(CELLFORGE_BUILD_VULKAN_VALUE 0)
 if(CELLFORGE_VULKAN_AVAILABLE)
     set(CELLFORGE_BUILD_VULKAN_VALUE 1)
 endif()
+set(CELLFORGE_BUILD_SDL_VALUE 0)
+if(CELLFORGE_SDL_AVAILABLE)
+    set(CELLFORGE_BUILD_SDL_VALUE 1)
+endif()
 
 target_compile_definitions(cellforge_core PUBLIC
     CELLFORGE_VERSION="${PROJECT_VERSION}"
     CELLFORGE_BUILD_TYPE="$<CONFIG>"
     CELLFORGE_BUILD_CUDA=${CELLFORGE_BUILD_CUDA_VALUE}
     CELLFORGE_BUILD_LLVM=${CELLFORGE_BUILD_LLVM_VALUE}
-    CELLFORGE_BUILD_VULKAN=${CELLFORGE_BUILD_VULKAN_VALUE})
+    CELLFORGE_BUILD_VULKAN=${CELLFORGE_BUILD_VULKAN_VALUE}
+    CELLFORGE_BUILD_SDL=${CELLFORGE_BUILD_SDL_VALUE})
 
-find_package(SDL3 CONFIG REQUIRED)
-
-add_executable(cellforge
-    main.cpp
-    sdl_frame_presenter.cpp
-)
-
-target_link_libraries(cellforge PRIVATE cellforge_core cellforge_audio cellforge_input SDL3::SDL3)
+add_executable(cellforge main.cpp)
+target_link_libraries(cellforge PRIVATE cellforge_core cellforge_audio cellforge_input)
+if(CELLFORGE_SDL_AVAILABLE)
+    target_sources(cellforge PRIVATE sdl_frame_presenter.cpp)
+    target_link_libraries(cellforge PRIVATE SDL3::SDL3)
+endif()

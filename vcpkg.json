@@ -6,9 +6,25 @@
     "fmt",
     "gtest",
     "spdlog",
-    "sdl3",
-    "vulkan-headers",
-    "vulkan-loader",
     "zlib"
+  ],
+  "features": {
+    "host-interface": {
+      "description": "SDL3 host input, audio, and window support",
+      "dependencies": [
+        "sdl3"
+      ]
+    },
+    "vulkan": {
+      "description": "Headless Vulkan graphics backend",
+      "dependencies": [
+        "vulkan-headers",
+        "vulkan-loader"
+      ]
+    }
+  },
+  "default-features": [
+    "host-interface",
+    "vulkan"
   ]
 }

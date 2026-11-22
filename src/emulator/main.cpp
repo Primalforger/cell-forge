@@ -803,6 +803,12 @@ bool parse_options(int argc, char* argv[], Options& options, std::string& error)
         }
         options.image = std::string(arg);
     }
+#if CELLFORGE_BUILD_SDL == 0
+    if (options.window || options.audio) {
+        error = "--window and --audio require an SDL-enabled build";
+        return false;
+    }
+#endif
     if ((options.window || options.audio) && options.run_frames == 0) {
         error = "--window and --audio require --run-frames";
         return false;
@@ -815,6 +821,12 @@ bool parse_options(int argc, char* argv[], Options& options, std::string& error)
         error = "--replay-mismatch requires --replay-play";
         return false;
     }
+#if CELLFORGE_BUILD_SDL == 0
+    if (!options.replay_record.empty()) {
+        error = "--replay-record requires an SDL-enabled build";
+        return false;
+    }
+#endif
     if (!options.benchmark_baseline.empty() && options.benchmark.empty()) {
         error = "--benchmark-baseline requires --benchmark";
         return false;
@@ -857,10 +869,19 @@ bool write_text(const std::string& path, const std::string& text, bool newline =
     return static_cast<bool>(out);
 }
 
+#if CELLFORGE_BUILD_SDL == 0
+int run_audio_probe(const std::string& path) {
+    fmt::print("audio probe : SDL host interface is not enabled\n");
+    write_text(path, "{\"opened\":false}");
+    return 1;
+}
+#endif
+
 // Exercises the host output path without a guest: open the default device, feed
 // it a short quiet tone at the model's 48 kHz rate, drain through the bounded
 // queue, and shutdown. The JSON is the same diagnostics a test or a future
 // runtime integration would assert on.
+#if CELLFORGE_BUILD_SDL
 int run_audio_probe(const std::string& path) {
     namespace audio = cellforge::audio;
     constexpr audio::u32 kRate = 48000;
@@ -930,6 +951,7 @@ int run_audio_probe(const std::string& path) {
     fmt::print("audio probe : {}\n", path);
     return 0;
 }
+#endif
 
 void print_result(const cellforge::BootResult& r) {
     if (!r.ok) {
@@ -1079,7 +1101,9 @@ int main(int argc, char* argv[]) {
 
     cellforge::EmulatedDevices devices;
     std::vector<cellforge::debug::ReplayInput> recorded_inputs;
+#if CELLFORGE_BUILD_SDL
     std::unique_ptr<cellforge::input::sdl::InputSystem> input;
+#endif
     std::vector<std::unique_ptr<cellforge::input::sdl::Controller>> replay_controllers;
     std::vector<std::unique_ptr<cellforge::input::PadBridge>> replay_bridges;
     if (replay_playing) {
@@ -1104,6 +1128,7 @@ int main(int argc, char* argv[]) {
                 devices.pad(), static_cast<std::uint32_t>(replay_bridges.size())));
         }
     } else {
+#if CELLFORGE_BUILD_SDL
         cellforge::input::sdl::InputSystem::DeviceSourceFactory factory;
         if (!options.replay_record.empty()) {
             std::uint32_t next_source = 0;
@@ -1115,6 +1140,7 @@ int main(int argc, char* argv[]) {
         }
         input = std::make_unique<cellforge::input::sdl::InputSystem>(devices.pad(),
                                                                      std::move(factory));
+#endif
     }
     const auto poll_input = [&] {
         if (replay_playing) {
@@ -1123,19 +1149,25 @@ int main(int argc, char* argv[]) {
                     replay_bridges[i]->sync_actuators(*replay_controllers[i]);
                 }
             }
-        } else if (input) {
+        }
+#if CELLFORGE_BUILD_SDL
+        else if (input) {
             input->poll();
         }
+#endif
     };
 
+#if CELLFORGE_BUILD_SDL
     std::unique_ptr<cellforge::audio::SdlAudioSink> audio_sink;
     std::unique_ptr<cellforge::audio::HostAudioOutput> audio_output;
     std::unique_ptr<cellforge::audio::GuestAudioBridge> audio_bridge;
     std::unique_ptr<cellforge::SdlFramePresenter> presenter;
     bool audio_ready = false;
+#endif
 
     cellforge::SystemLoop loop;
     if (options.run_frames != 0) {
+#if CELLFORGE_BUILD_SDL
         if (options.audio) {
             audio_sink = std::make_unique<cellforge::audio::SdlAudioSink>();
             audio_output = std::make_unique<cellforge::audio::HostAudioOutput>(*audio_sink);
@@ -1155,11 +1187,13 @@ int main(int argc, char* argv[]) {
                 fmt::print("window      : could not open: {}\n", presenter->error());
             }
         }
+#endif
 
         cellforge::SystemLoop::Config config;
         config.max_frames = options.run_frames;
         cellforge::SystemLoop::Hooks hooks;
         hooks.pump_input = poll_input;
+#if CELLFORGE_BUILD_SDL
         if (audio_ready) {
             hooks.pump_audio = [&] {
                 if (audio_bridge)
@@ -1179,6 +1213,7 @@ int main(int argc, char* argv[]) {
             if (presenter)
                 presenter->close();
         };
+#endif
         loop.set_config(config);
         loop.set_hooks(hooks);
 

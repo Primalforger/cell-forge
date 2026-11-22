@@ -1152,6 +1152,7 @@ PATH shadows the system one and lacks the Visual Studio generator):
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools/build.ps1            # Release
 powershell -ExecutionPolicy Bypass -File tools/build.ps1 -Config Debug
+powershell -ExecutionPolicy Bypass -File tools/build.ps1 -CpuOnly -Config Debug
 ```
 
 Manual equivalent:
@@ -1161,6 +1162,17 @@ $env:VCPKG_ROOT = "D:\web_apps\ps3\vcpkg"
 & D:\web_apps\ps3\downloads\tools\cmake\cmake-4.0.2-windows-x86_64\bin\cmake.exe --preset windows-vs
 & D:\web_apps\ps3\downloads\tools\cmake\cmake-4.0.2-windows-x86_64\bin\cmake.exe --build --preset windows-vs-debug
 & D:\web_apps\ps3\downloads\tools\cmake\cmake-4.0.2-windows-x86_64\bin\ctest.exe --preset windows-vs-debug --output-on-failure
+```
+
+CPU-only verification uses a separate preset that disables CUDA, LLVM, Vulkan,
+and SDL and installs only the core vcpkg dependencies:
+
+```powershell
+$env:VCPKG_ROOT = "D:\web_apps\ps3\vcpkg"
+& D:\web_apps\ps3\downloads\tools\cmake\cmake-4.0.2-windows-x86_64\bin\cmake.exe --preset windows-vs-cpu-only
+& D:\web_apps\ps3\downloads\tools\cmake\cmake-4.0.2-windows-x86_64\bin\cmake.exe --build --preset windows-vs-cpu-only-debug --target cellforge
+& D:\web_apps\ps3\downloads\tools\cmake\cmake-4.0.2-windows-x86_64\bin\cmake.exe --build --preset windows-vs-cpu-only-debug --target cellforge_tests
+& D:\web_apps\ps3\downloads\tools\cmake\cmake-4.0.2-windows-x86_64\bin\ctest.exe --preset windows-vs-cpu-only-debug --output-on-failure
 ```
 
 Tiered test runs use the same executable with mutually exclusive CTest labels:
@@ -1180,9 +1192,10 @@ the full suite or a single tier and depend on `cellforge_tests`.
 CI verification: `.github/workflows/build-and-test.yml` runs on push, pull
 request, and manual dispatch. It bootstraps vcpkg, sets `VCPKG_ROOT`, then
 configures, builds, and runs full CTest for the `windows-vs-debug` and
-`windows-vs-release` presets on `windows-2022`. The workflow uses read-only
-permissions and adds no secrets, generated artifacts, compatibility claims,
-performance claims, CUDA dependency, or GPU execution path.
+`windows-vs-release` presets on `windows-2022`. It also runs a
+`windows-vs-cpu-only-debug` job with the CPU-only preset. The workflow uses
+read-only permissions and adds no secrets, generated artifacts, compatibility
+claims, performance claims, CUDA dependency, or GPU execution path.
 
 Run the CLI:
 
