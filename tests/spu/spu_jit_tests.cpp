@@ -643,6 +643,34 @@ TEST(SpuJit, OutboundChannelWaitParity)
 	EXPECT_EQ(0x11111111u, a.out_mbox[0]);
 }
 
+TEST(SpuJit, EventRedispatchParity)
+{
+	const u32 vector = kProg + 0x80;
+	SpuState a;
+	SpuState b;
+	for (SpuState* s : {&a, &b})
+	{
+		s->ls.write_word(0x00, enc_ri16(SpuOpcode::BRA, 0, vector >> 2));
+		write_prog(*s, {enc3(SpuOpcode::WRCH, 3, spuch::EVENT_MASK_W, 0), 6u});
+		s->ls.write_word(vector, 8u);
+		s->event_status = spevent::SIGNAL_1;
+		s->event_mask = 0;
+		s->event_count = false;
+		s->interrupt_enabled = true;
+		s->r[3] = VRegBuilder().w3(spevent::SIGNAL_1);
+		s->pc = kProg;
+	}
+
+	const SpuRunResult ri = spu_run(a, 16);
+	const SpuRunResult rj = spu_run_jit(b, 16);
+	expect_same("event-redispatch", ri, rj, a, b);
+	EXPECT_EQ(8u, ri.signal);
+	EXPECT_EQ(kProg + 4, a.srr0);
+	EXPECT_EQ(vector, a.pc);
+	EXPECT_FALSE(a.interrupt_enabled);
+	EXPECT_TRUE(a.event_count);
+}
+
 TEST(SpuJit, OutboundInterruptChannelWaitParity)
 {
 	const std::vector<u32> prog = {enc3(SpuOpcode::WRCH, 3, spuch::OUT_INTR_MAILBOX, 0),

@@ -114,9 +114,10 @@ the LS:0 `BR`/`BRA` vector, saving the resume address in `srr0` and clearing
 to the interpreter for `BI`, `BISL`, `IRET`, and `BISLED` so delivery stays identical.
 `WRCH` on `OUT_INTR_MAILBOX` now blocks on a full interrupt mailbox and wakes only when a
 successful host-side pop drains it; the wake is traced on the SPU-side interrupt-mailbox
-stream. LLR/TM collection, MFC-completion/event-mask redispatch, decrementer wait, other
-channel waits, and PPU class-2 routing remain deferred. PPU-05 remains open only for
-deferred broad VMX parity.
+stream. `WRCH` to `EVENT_MASK_W` or `EVENT_ACK` now redispatches a pending masked event
+through the LS:0 vector and does not treat WRCH operand e/d bits as interrupt-status bits.
+MFC-completion redispatch, decrementer wait, other channel waits, and PPU class-2 routing
+remain deferred. PPU-05 remains open only for deferred broad VMX parity.
 
 ## Last completed slice
 
@@ -1932,10 +1933,10 @@ matches the CPU reference within the documented tolerance, and a
   channel/mailbox/event models, synthetic trace coverage, and the absence of stored real
   SPU runtime traces.
 - [ ] SPU-06 — Complete channel/mailbox semantics, including blocking, wakeup,
-  status, and interrupt interactions. Partial: all three mailbox wait/wake paths and
-  pending-event `BISLED`/branch-status vectoring with `IRET` resume have interpreter/JIT
-  parity and trace coverage; LLR/TM collection, MFC-completion redispatch, decrementer
-  wait, other channel waits, and PPU class-2 routing remain.
+  status, and interrupt interactions. Partial: all three mailbox wait/wake paths,
+  pending-event `BISLED`/branch-status/event-channel vectoring, and `IRET` resume have
+  interpreter/JIT parity and trace coverage; MFC-completion redispatch, decrementer wait,
+  other channel waits, and PPU class-2 routing remain.
 - [ ] SPU-07 — Add a shared SPU IR used by interpreter, CPU JIT, and future CUDA
   translation rather than maintaining separate semantic paths.
 - [ ] SPU-08 — Add full-state differential comparisons covering registers,

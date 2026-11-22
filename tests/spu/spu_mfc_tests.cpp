@@ -1397,6 +1397,105 @@ TEST(SpuMfc, AnAcknowledgeRebuildsThePendingFlagForRemainingEvents)
 	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), spevent::SIGNAL_2);
 }
 
+TEST(SpuMfc, WrEventMaskRedispatchesWhenItUnmasksALatchedEvent)
+{
+	SpuState st;
+	st.event_status = spevent::SIGNAL_1;
+	st.event_mask = 0;
+	st.event_count = false;
+	st.interrupt_enabled = true;
+	st.r[3] = VRegBuilder().w3(spevent::SIGNAL_1);
+	st.ls.write_word(0x00, enc_ri16(SpuOpcode::BRA, 0, 0x20));
+	st.ls.write_word(0x80, 9u);
+	st.ls.write_word(0x100, enc3(SpuOpcode::WRCH, 3, spuch::EVENT_MASK_W, 0));
+	st.ls.write_word(0x104, 6u);
+	st.pc = 0x100;
+
+	const SpuRunResult r = spu_run(st, 16);
+	EXPECT_TRUE(r.halted);
+	EXPECT_EQ(r.signal, 9u);
+	EXPECT_EQ(r.steps, 2u);
+	EXPECT_EQ(st.pc, 0x80u);
+	EXPECT_EQ(st.srr0, 0x104u);
+	EXPECT_FALSE(st.interrupt_enabled);
+	EXPECT_EQ(st.event_status, spevent::SIGNAL_1);
+	EXPECT_EQ(st.event_mask, spevent::SIGNAL_1);
+	EXPECT_TRUE(st.event_count);
+}
+
+TEST(SpuMfc, WrEventAckRedispatchesWhenAnotherEventRemains)
+{
+	SpuState st;
+	st.set_event(spevent::SIGNAL_1);
+	st.set_event(spevent::SIGNAL_2);
+	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), spevent::SIGNAL_1 | spevent::SIGNAL_2);
+	st.interrupt_enabled = true;
+	st.r[3] = VRegBuilder().w3(spevent::SIGNAL_1);
+	st.ls.write_word(0x00, enc_ri16(SpuOpcode::BRA, 0, 0x20));
+	st.ls.write_word(0x80, 9u);
+	st.ls.write_word(0x100, enc3(SpuOpcode::WRCH, 3, spuch::EVENT_ACK, 0));
+	st.ls.write_word(0x104, 6u);
+	st.pc = 0x100;
+
+	const SpuRunResult r = spu_run(st, 16);
+	EXPECT_TRUE(r.halted);
+	EXPECT_EQ(r.signal, 9u);
+	EXPECT_EQ(r.steps, 2u);
+	EXPECT_EQ(st.pc, 0x80u);
+	EXPECT_EQ(st.srr0, 0x104u);
+	EXPECT_FALSE(st.interrupt_enabled);
+	EXPECT_EQ(st.event_status, spevent::SIGNAL_2);
+	EXPECT_TRUE(st.event_count);
+}
+
+TEST(SpuMfc, WrEventAckDoesNotRedispatchWhenConsumedCountHasNoRemainingEvent)
+{
+	SpuState st;
+	st.set_event(spevent::SIGNAL_1);
+	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), spevent::SIGNAL_1);
+	st.interrupt_enabled = true;
+	st.r[3] = VRegBuilder().w3(spevent::SIGNAL_1);
+	st.ls.write_word(0x00, enc_ri16(SpuOpcode::BRA, 0, 0x20));
+	st.ls.write_word(0x80, 9u);
+	st.ls.write_word(0x100, enc3(SpuOpcode::WRCH, 3, spuch::EVENT_ACK, 0));
+	st.ls.write_word(0x104, 6u);
+	st.pc = 0x100;
+
+	const SpuRunResult r = spu_run(st, 16);
+	EXPECT_TRUE(r.halted);
+	EXPECT_EQ(r.signal, 6u);
+	EXPECT_EQ(r.steps, 2u);
+	EXPECT_EQ(st.pc, 0x104u);
+	EXPECT_EQ(st.srr0, 0u);
+	EXPECT_TRUE(st.interrupt_enabled);
+	EXPECT_EQ(st.event_status, 0u);
+	EXPECT_FALSE(st.event_count);
+}
+
+TEST(SpuMfc, WrEventMaskDoesNotRedispatchWhenInterruptsAreDisabled)
+{
+	SpuState st;
+	st.event_status = spevent::SIGNAL_1;
+	st.event_mask = 0;
+	st.event_count = false;
+	st.interrupt_enabled = false;
+	st.r[3] = VRegBuilder().w3(spevent::SIGNAL_1);
+	st.ls.write_word(0x00, enc_ri16(SpuOpcode::BRA, 0, 0x20));
+	st.ls.write_word(0x80, 9u);
+	st.ls.write_word(0x100, enc3(SpuOpcode::WRCH, 3, spuch::EVENT_MASK_W, 16));
+	st.ls.write_word(0x104, 6u);
+	st.pc = 0x100;
+
+	const SpuRunResult r = spu_run(st, 16);
+	EXPECT_TRUE(r.halted);
+	EXPECT_EQ(r.signal, 6u);
+	EXPECT_EQ(r.steps, 2u);
+	EXPECT_EQ(st.pc, 0x104u);
+	EXPECT_EQ(st.srr0, 0u);
+	EXPECT_FALSE(st.interrupt_enabled);
+	EXPECT_TRUE(st.event_count);
+}
+
 TEST(SpuMfc, PutListStallResumeMultipleElements)
 {
 	SpuState st;
