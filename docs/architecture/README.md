@@ -8,6 +8,26 @@ Work-in-progress documentation. See the roadmap for the target architecture.
 - CPU-only execution remains a valid configuration; CUDA is an optional accelerator.
 - This file records current in-repo boundaries. It is not an external ABI or compatibility guarantee.
 
+### PPU opcode inventory
+
+Current source-name counts are 235 decoder names, 241 interpreter dispatch names,
+and 409 names in the RPCS3 opcode header used as a reference inventory. These counts
+are not a compatibility measure.
+
+| Priority | Area | Evidence | Conservative status |
+| --- | --- | --- | --- |
+| 1 | `LMW` and `STMW` | Enum at `src/ppu/decoder.h:86`; invalid dispatch at `src/ppu/interpreter.cpp:3387`; static GCM sample scan found 31 `LMW` and 59 `STMW` words | Present in name tables but not emitted by the current primary decoder; decode before changing semantics. |
+| 2 | Recurring VMX integer operations | Static GCM sample scan found `VSUBUBS` 154, `VSUM4SHS` 18, `VADDUBM` 8, plus singleton `VSUBSBS`, `VPKSHSS`, `VSLB`, `VSUBUBM`, `VMRGHB`, `VSLO`, and `VMULEUB`; VMX state exists at `src/ppu/state.h:101` | Current decoder and interpreter cover a small VMX subset at `src/ppu/decoder.h:102-106` and `src/ppu/interpreter.cpp:3369-3375`. |
+| 3 | Alias and naming cleanup | `TDI`/`TWI` collapse to `TD`/`TW` at `src/ppu/decoder.cpp:48-58`; `FRSQRTE` appears as `FRSE`; `ISYNC` also appears as `ISYNC_XL`; `MTCRF` is unused while `MTOCRF` is dispatched | Low runtime risk, but exact opcode identity may matter for future trace comparisons. |
+| 4 | Broad RPCS3 parity | Remaining differences include record/overflow variants, broader VMX coverage, and cache/system operation aliases | Defer until a concrete failing title or stored runtime trace requires the exact form. |
+
+Direct PPU trace evidence is narrow: `tools/gen-homebrew-elf.py:18-23` emits `LI`,
+`MULLW`, and `SC`, and `tests/debug/debug_trace_tests.cpp:128-151` verifies PC and raw
+word records for `LI`. GCM sample results above are a static executable-segment scan,
+not a runtime trace, and are labeled as such. Known semantic approximations are
+recorded at `src/ppu/interpreter.cpp:10-30`; the JIT remains intentionally narrower
+than the interpreter at `src/ppu/jit/jit.cpp:41-77`.
+
 ## Subsystem ownership
 
 | Subsystem | Owner | Notes |

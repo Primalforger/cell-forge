@@ -94,16 +94,29 @@ exposing host sockets. This snapshot follows the repository state on
 
 ## Active slice
 
-PPU-04 - Inventory missing and approximate PPU opcodes against the PPU architecture and prioritize those seen in boot traces.
+PPU-05 - Implement remaining integer, vector, and floating-point instruction groups with independent architectural references.
 
-Conservative acceptance recorded before implementation: add a documentation-only
-inventory of missing and approximate PPU opcodes using existing decoder and trace
-evidence, with an explicit priority order for opcodes observed in current boot paths.
-The slice must not add compatibility claims, performance claims, new dependencies,
-runtime behavior changes, capture artifacts, benchmark TSV schema changes, or opcode
-implementations.
+Conservative acceptance recorded before implementation: implement one coherent,
+independently referenced PPU instruction group at a time, starting from PPU-04
+priority, with focused decoder/interpreter/JIT-parity tests where applicable. The slice
+must not add broad compatibility claims, performance claims, new dependencies, runtime
+coupling, capture artifacts, benchmark TSV schema changes, or speculative opcodes.
 
 ## Last completed slice
+
+### PPU-04 - Inventory missing and approximate PPU opcodes against the PPU architecture and prioritize those seen in boot traces.
+
+- [x] Recorded conservative acceptance before implementation.
+- [x] Added a PPU opcode inventory to `docs/architecture/README.md` with source-name
+  counts, priority levels, and explicit evidence paths.
+- [x] Prioritized `LMW`/`STMW`, recurring VMX integer operations, alias cleanup, and
+  deferred broad RPCS3 parity.
+- [x] Separated direct trace evidence from the static GCM executable-segment scan.
+- [x] Referenced existing semantic approximations and the narrower JIT scope.
+
+**Acceptance:** met for a documentation-only slice. The inventory uses in-repo evidence
+without opcode implementations, runtime behavior changes, new dependencies, capture
+artifacts, benchmark schema changes, or compatibility/performance claims.
 
 ### FND-07 - Document and validate optional LLVM, Vulkan, CUDA, SDL, Python, and debugger-tool dependencies by build configuration.
 
@@ -1696,8 +1709,10 @@ matches the CPU reference within the documented tolerance, and a
   load/store, floating-point, and control-flow groups.
 - [x] PPU-03 — x64 JIT and interpreter/JIT instruction coverage for implemented
   operations.
-- [ ] PPU-04 — Inventory missing and approximate PPU opcodes against the PPU
+- [x] PPU-04 — Inventory missing and approximate PPU opcodes against the PPU
   architecture and prioritize those seen in boot traces.
+  Added a documented priority list with direct trace evidence separated from static
+  GCM sample scanning.
 - [ ] PPU-05 — Implement remaining integer, vector, and floating-point
   instruction groups with independent architectural references.
 - [ ] PPU-06 — Model program exceptions, alignment faults, privilege behavior,
