@@ -138,9 +138,10 @@ remain synchronous. `RDCH` from `MFC_RD_TAG_MASK` returns the current mask witho
 `SPU_PM_START_EV`, and `SPU_PM_STOP_EV`; their writes remain no-ops. `RDCH` from `MACH_STAT` returns the
 interrupt-enabled bit and reports the isolated-status bit when present; `RCHCNT` remains constant. `SNDSIG`
 from the SPU channel requires size 4, routes exact signal-notification EALs to the matching register with
-the local-store word, and sends other EALs through the normal PUT path. `MFC_SDCRT` and `MFC_SDCRTST` are
-accepted as exact no-ops. Full asynchronous MFC completion, deeper decrementer event fidelity, remaining
-channel waits, and PPU class-2 routing remain deferred.
+the local-store word, and sends other EALs through the normal PUT path. Bulk PUT/GET and DMA-list commands
+reject sizes above 0x4000 before transferring data. `MFC_SDCRT` and `MFC_SDCRTST` are accepted as exact
+no-ops. Full asynchronous MFC completion, deeper decrementer event fidelity, remaining channel waits, and
+PPU class-2 routing remain deferred.
 PPU-05 remains open only for deferred broad VMX parity.
 
 ## Last completed slice
@@ -1971,7 +1972,8 @@ matches the CPU reference within the documented tolerance, and a
   direct and JIT-parity coverage; `MFC_RD_TAG_MASK` non-consuming reads have direct and JIT-parity
   coverage; benchmark-tag and PM start/stop channel counts have direct and JIT-parity coverage;
   `MACH_STAT` read bits have direct and JIT-parity coverage; SPU-channel `SNDSIG` routing and size
-  validation have direct and JIT-parity coverage; `MFC_SDCRT` and `MFC_SDCRTST` no-ops have direct and
+  validation have direct and JIT-parity coverage; bulk PUT/GET and DMA-list commands reject sizes above
+  0x4000 with direct and JIT-parity coverage; `MFC_SDCRT` and `MFC_SDCRTST` no-ops have direct and
   JIT-parity coverage; full asynchronous MFC completion, deeper decrementer event fidelity, remaining
   channel waits, and PPU class-2 routing remain.
 - [ ] SPU-07 — Add a shared SPU IR used by interpreter, CPU JIT, and future CUDA

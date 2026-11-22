@@ -178,6 +178,65 @@ TEST(SpuMfc, DmaCountersRecordBytesTransfersAndFaults)
 	EXPECT_EQ(st.dma_counters.faults, 1u);
 }
 
+TEST(SpuMfc, PutAcceptsMaximumDmaSize)
+{
+	u8 pat[0x4000]{};
+	pat[0] = 0x5A;
+	pat[sizeof(pat) - 1] = 0xA5;
+
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+	st.ls.copy_in(0x1000, pat, sizeof(pat));
+
+	spu_write_channel(st, spuch::MFC_LSA, 0x1000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00100000);
+	spu_write_channel(st, spuch::MFC_SIZE, 0x4000);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUT);
+
+	EXPECT_FALSE(st.illegal);
+	EXPECT_FALSE(st.memory_fault);
+	EXPECT_EQ(st.dma_counters.transfers, 1u);
+	EXPECT_EQ(st.dma_counters.put_bytes, 0x4000u);
+
+	u8 got[0x4000]{};
+	read_ram(mem, 0x00100000, got, sizeof(got));
+	EXPECT_EQ(std::memcmp(got, pat, sizeof(pat)), 0);
+}
+
+TEST(SpuMfc, DmaCommandsRejectSizesAboveReferenceLimit)
+{
+	const u8 ram_before[16] = {0xD0, 0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7,
+	                           0xD8, 0xD9, 0xDA, 0xDB, 0xDC, 0xDD, 0xDE, 0xDF};
+	for (const u8 command : {mfccmd::PUT, mfccmd::PUTS, mfccmd::GET, mfccmd::GETF, mfccmd::PUTL, mfccmd::GETL})
+	{
+		for (const u32 size : {0x4001u, 0xffffu})
+		{
+			SpuState st;
+			MemorySpace mem;
+			st.attach_memory(&mem);
+			write_ram(mem, 0x00100000, ram_before, sizeof(ram_before));
+			st.ls.copy_in(0x1000, ram_before, sizeof(ram_before));
+
+			spu_write_channel(st, spuch::MFC_LSA, 0x1000);
+			spu_write_channel(st, spuch::MFC_EAL, 0x00100000);
+			spu_write_channel(st, spuch::MFC_SIZE, size);
+			spu_write_channel(st, spuch::MFC_CMD, command);
+
+			EXPECT_TRUE(st.illegal);
+			EXPECT_FALSE(st.memory_fault);
+			EXPECT_FALSE(st.mfc_param_valid);
+			EXPECT_EQ(st.mfc_tag_completed, 0u);
+			EXPECT_EQ(st.dma_counters.transfers, 0u);
+
+			u8 ram_after[16]{};
+			read_ram(mem, 0x00100000, ram_after, sizeof(ram_after));
+			EXPECT_EQ(std::memcmp(ram_after, ram_before, sizeof(ram_before)), 0);
+			EXPECT_TRUE(ls_bytes_equal(st.ls, 0x1000, ram_before, sizeof(ram_before)));
+		}
+	}
+}
+
 TEST(SpuMfc, PutSByteGranular)
 {
 	SpuState st;

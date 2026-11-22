@@ -10,6 +10,7 @@ namespace cellforge::spu {
 namespace {
 
 constexpr u32 kLsSize = 0x40000;
+constexpr u32 kMaxDmaSize = 0x4000;
 constexpr u32 kSpuSnr1Offset = 0x5400Cu;
 constexpr u32 kSpuSnr2Offset = 0x5C00Cu;
 
@@ -346,6 +347,11 @@ void spu_execute_mfc(SpuState& s, const MfcCommand& cmd)
 	case MfcKind::Put:
 	case MfcKind::Get:
 	{
+		if (cmd.size > kMaxDmaSize)
+		{
+			fault(s, false);
+			return;
+		}
 		const bool is_get = classify(cmd.cmd) == MfcKind::Get;
 		if (cmd.size != 0 && !spu_dma_transfer(s, is_get, cmd.lsa, cmd.eal, cmd.size))
 		{
@@ -356,6 +362,11 @@ void spu_execute_mfc(SpuState& s, const MfcCommand& cmd)
 	case MfcKind::PutList:
 	case MfcKind::GetList:
 	{
+		if (cmd.size > kMaxDmaSize)
+		{
+			fault(s, false);
+			return;
+		}
 		const bool is_get = classify(cmd.cmd) == MfcKind::GetList;
 		const u32 lsa_base = cmd.lsa & 0x3fff0;
 		spu_process_list(s, cmd, is_get, cmd.eal, lsa_base, cmd.size);

@@ -1127,6 +1127,46 @@ TEST(SpuJit, SndSigSizeValidationParity)
 	EXPECT_EQ(b.event_status, 0u);
 }
 
+TEST(SpuJit, DmaSizeValidationParity)
+{
+	const u8 ram_before[16] = {0xC0, 0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7,
+	                           0xC8, 0xC9, 0xCA, 0xCB, 0xCC, 0xCD, 0xCE, 0xCF};
+	SpuState a;
+	SpuState b;
+	MemorySpace ma;
+	MemorySpace mb;
+	for (SpuState* s : {&a, &b})
+	{
+		MemorySpace& mem = s == &a ? ma : mb;
+		s->attach_memory(&mem);
+		std::memcpy(mem.ptr(0x00100000), ram_before, sizeof(ram_before));
+		s->ls.copy_in(0x1000, ram_before, sizeof(ram_before));
+		write_prog(*s, {enc3(SpuOpcode::WRCH, 3, spuch::MFC_LSA, 0),
+		                enc3(SpuOpcode::WRCH, 4, spuch::MFC_EAL, 0),
+		                enc3(SpuOpcode::WRCH, 5, spuch::MFC_SIZE, 0),
+		                enc3(SpuOpcode::WRCH, 6, spuch::MFC_CMD, 0), 6u});
+		s->r[3] = VRegBuilder().w3(0x1000);
+		s->r[4] = VRegBuilder().w3(0x00100000);
+		s->r[5] = VRegBuilder().w3(0x4001);
+		s->r[6] = VRegBuilder().w3(mfccmd::PUT);
+		s->pc = kProg;
+	}
+
+	SpuRunResult ri = spu_run(a, 4);
+	SpuRunResult rj = spu_run_jit(b, 4);
+	expect_same("dma-size", ri, rj, a, b);
+	EXPECT_TRUE(a.illegal);
+	EXPECT_TRUE(b.illegal);
+	EXPECT_FALSE(a.memory_fault);
+	EXPECT_FALSE(b.memory_fault);
+	EXPECT_FALSE(a.mfc_param_valid);
+	EXPECT_FALSE(b.mfc_param_valid);
+	EXPECT_EQ(a.dma_counters.transfers, 0u);
+	EXPECT_EQ(b.dma_counters.transfers, 0u);
+	EXPECT_EQ(std::memcmp(ma.ptr(0x00100000), ram_before, sizeof(ram_before)), 0);
+	EXPECT_EQ(std::memcmp(mb.ptr(0x00100000), ram_before, sizeof(ram_before)), 0);
+}
+
 TEST(SpuJit, SdcrCommandParity)
 {
 	const u8 ram_before[16] = {0xC0, 0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7,
