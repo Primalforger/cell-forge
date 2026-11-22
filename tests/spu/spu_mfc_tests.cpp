@@ -1904,6 +1904,28 @@ TEST(SpuMfc, TagUpdateWithNothingCompletedArmsMode)
 	EXPECT_EQ(st.mfc_tag_update, mfctag::UPDATE_ANY);
 }
 
+TEST(SpuMfc, InvalidTagUpdateLeavesArmedModeIntact)
+{
+	SpuState st;
+	st.event_mask = 0xFFFFFFFFu;
+	st.mfc_tag_update = mfctag::UPDATE_ANY;
+	st.mfc_tag_completed = 0x8u;
+	spu_write_channel(st, spuch::MFC_WR_TAG_UPDATE, 3u);
+	EXPECT_EQ(st.mfc_tag_update, mfctag::UPDATE_ANY);
+	EXPECT_EQ(st.mfc_tag_completed, 0x8u);
+	EXPECT_FALSE(st.mfc_tag_stat_valid);
+	EXPECT_EQ(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+}
+
+TEST(SpuMfc, InvalidTagUpdateWithNothingCompletedDoesNotArm)
+{
+	SpuState st;
+	st.event_mask = 0xFFFFFFFFu;
+	spu_write_channel(st, spuch::MFC_WR_TAG_UPDATE, 0xFFFFFFFFu);
+	EXPECT_EQ(st.mfc_tag_update, mfctag::UPDATE_IMMEDIATE);
+	EXPECT_EQ(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+}
+
 TEST(SpuMfc, TagMaskWriteFiresArmedUpdateAny)
 {
 	SpuState st;

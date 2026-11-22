@@ -572,6 +572,10 @@ void spu_write_channel(SpuState& s, u32 ch, u32 value)
 		break;
 	case spuch::MFC_WR_TAG_UPDATE:
 	{
+		if (value > mfctag::UPDATE_ALL)
+		{
+			break;
+		}
 		if (s.mfc_tag_completed == 0)
 		{
 			s.mfc_tag_update = value;

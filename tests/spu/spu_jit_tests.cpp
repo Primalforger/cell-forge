@@ -790,6 +790,33 @@ TEST(SpuJit, TagMaskWriteParity)
 	EXPECT_NE(b.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
 }
 
+TEST(SpuJit, InvalidTagUpdateParity)
+{
+	SpuState a;
+	SpuState b;
+	for (SpuState* s : {&a, &b})
+	{
+		write_prog(*s, {enc3(SpuOpcode::WRCH, 3, spuch::MFC_WR_TAG_UPDATE, 0),
+		                enc3(SpuOpcode::WRCH, 4, spuch::MFC_WR_TAG_MASK, 0), 6u});
+		s->r[3] = VRegBuilder().w3(3u);
+		s->r[4] = VRegBuilder().w3(0x10u);
+		s->mfc_tag_update = mfctag::UPDATE_ANY;
+		s->mfc_tag_completed = 0x8u;
+		s->event_mask = 0xFFFFFFFFu;
+		s->pc = kProg;
+	}
+
+	const SpuRunResult ri = spu_run(a, 16);
+	const SpuRunResult rj = spu_run_jit(b, 16);
+	expect_same("invalid-tag-update", ri, rj, a, b);
+	EXPECT_TRUE(a.mfc_tag_stat_valid);
+	EXPECT_TRUE(b.mfc_tag_stat_valid);
+	EXPECT_EQ(a.mfc_tag_stat, 0x8u);
+	EXPECT_EQ(b.mfc_tag_stat, 0x8u);
+	EXPECT_EQ(a.mfc_tag_update, mfctag::UPDATE_IMMEDIATE);
+	EXPECT_EQ(b.mfc_tag_update, mfctag::UPDATE_IMMEDIATE);
+}
+
 TEST(SpuJit, ListStallAckRedispatchParity)
 {
 	const u32 vector = kProg + 0x80;
