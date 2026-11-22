@@ -1202,7 +1202,16 @@ bool op_spr_mtspr(SpuState&, const SpuInstruction&)
 
 bool op_chan_rdch(SpuState& s, const SpuInstruction& op)
 {
-	if (op.ra == spuch::IN_MAILBOX)
+	if (op.ra == spuch::EVENT_STAT)
+	{
+		if (!spu_event_stat_pending(s))
+		{
+			s.set_channel_wait(SpuChannelWaitKind::EventStat);
+			return false;
+		}
+		s.clear_channel_wait(SpuChannelWaitKind::EventStat);
+	}
+	else if (op.ra == spuch::IN_MAILBOX)
 	{
 		if (s.in_mbox_count == 0)
 		{

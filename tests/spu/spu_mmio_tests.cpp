@@ -1313,6 +1313,19 @@ TEST(SpuMmio, SignalNotifyWriteClearsMatchingChannelWaitOnly)
 	EXPECT_NE(f.state.event_status & spevent::SIGNAL_1, 0u);
 }
 
+TEST(SpuMmio, SignalNotifyWriteWakesEventStatWait)
+{
+	Fixture f;
+
+	f.state.status = kSpuStatusRunning;
+	f.state.event_mask = spevent::SIGNAL_1;
+	f.state.set_channel_wait(SpuChannelWaitKind::EventStat);
+	ASSERT_EQ(f.write(reg::kSpuRdSigNotify1, 0x22222222u), AccessResult::ok);
+	EXPECT_FALSE(f.state.channel_waiting());
+	EXPECT_TRUE(f.state.event_count);
+	EXPECT_NE(f.state.event_status & spevent::SIGNAL_1, 0u);
+}
+
 TEST(SpuMmio, ProxySndsigDeliversLsaWordToSignalNotify1)
 {
 	Fixture f;

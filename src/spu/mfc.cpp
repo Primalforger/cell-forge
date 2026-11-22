@@ -129,6 +129,12 @@ void fault(SpuState& s, bool memory_fault = true)
 
 } // namespace
 
+bool spu_event_stat_pending(SpuState& s)
+{
+	collect_events(s, s.event_mask);
+	return s.event_count;
+}
+
 bool spu_read_list_element(SpuState& s, u32 ea, DmaListElement& out)
 {
 	const memory::MemorySpace* mem = s.memory;

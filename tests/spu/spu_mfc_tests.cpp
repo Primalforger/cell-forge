@@ -1161,6 +1161,51 @@ TEST(SpuMfc, ImmediateTagUpdatePublishesZero)
 	EXPECT_FALSE(st.mfc_tag_stat_valid);
 }
 
+TEST(SpuMfc, EventStatRdchBlocksUntilMaskedEvent)
+{
+	SpuState st;
+	run_inst(st, enc3(SpuOpcode::RCHCNT, 12, spuch::EVENT_STAT, 0));
+	EXPECT_EQ(st.r[12].u32(3), 0u);
+	EXPECT_FALSE(st.channel_waiting());
+
+	run_inst(st, enc3(SpuOpcode::RDCH, 11, spuch::EVENT_STAT, 0));
+	EXPECT_TRUE(st.channel_waiting(SpuChannelWaitKind::EventStat));
+	EXPECT_EQ(st.pc, 0u);
+	EXPECT_EQ(st.r[11].u32(3), 0u);
+
+	spu_write_channel(st, spuch::OUT_MAILBOX, 0x12345678u);
+	EXPECT_FALSE(st.channel_waiting());
+	EXPECT_TRUE(st.event_count);
+
+	run_inst(st, enc3(SpuOpcode::RDCH, 11, spuch::EVENT_STAT, 0));
+	EXPECT_EQ(st.r[11].u32(3), spevent::SPU_MAILBOX_WRITTEN);
+	EXPECT_FALSE(st.channel_waiting());
+	EXPECT_FALSE(st.event_count);
+	EXPECT_NE(st.event_status & spevent::SPU_MAILBOX_WRITTEN, 0u);
+}
+
+TEST(SpuMfc, EventStatUnmaskedEventDoesNotWakeRdch)
+{
+	SpuState st;
+	st.event_mask = 0;
+
+	run_inst(st, enc3(SpuOpcode::RDCH, 11, spuch::EVENT_STAT, 0));
+	ASSERT_TRUE(st.channel_waiting(SpuChannelWaitKind::EventStat));
+
+	st.set_event(spevent::DMA_TAG_STATUS_UPDATE);
+	EXPECT_TRUE(st.channel_waiting(SpuChannelWaitKind::EventStat));
+	EXPECT_FALSE(st.event_count);
+
+	spu_write_channel(st, spuch::EVENT_MASK_W, spevent::DMA_TAG_STATUS_UPDATE);
+	EXPECT_FALSE(st.channel_waiting());
+	EXPECT_TRUE(st.event_count);
+
+	run_inst(st, enc3(SpuOpcode::RDCH, 11, spuch::EVENT_STAT, 0));
+	EXPECT_EQ(st.r[11].u32(3), spevent::DMA_TAG_STATUS_UPDATE);
+	EXPECT_FALSE(st.event_count);
+	EXPECT_NE(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+}
+
 TEST(SpuMfc, EventAckClearsEvents)
 {
 	SpuState st;

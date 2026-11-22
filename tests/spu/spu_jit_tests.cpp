@@ -846,6 +846,35 @@ TEST(SpuJit, TagStatRdchBlockParity)
 	EXPECT_FALSE(b.mfc_tag_stat_valid);
 }
 
+TEST(SpuJit, EventStatRdchBlockParity)
+{
+	SpuState a;
+	SpuState b;
+	for (SpuState* s : {&a, &b})
+	{
+		write_prog(*s, {enc3(SpuOpcode::RDCH, 3, spuch::EVENT_STAT, 0), 6u});
+		s->pc = kProg;
+	}
+
+	SpuRunResult ri = spu_run(a, 4);
+	SpuRunResult rj = spu_run_jit(b, 4);
+	expect_same("event-stat-block", ri, rj, a, b);
+	EXPECT_TRUE(ri.channel_wait);
+	EXPECT_TRUE(rj.channel_wait);
+	EXPECT_TRUE(a.channel_waiting(SpuChannelWaitKind::EventStat));
+	EXPECT_TRUE(b.channel_waiting(SpuChannelWaitKind::EventStat));
+
+	spu_write_channel(a, spuch::OUT_MAILBOX, 0x12345678u);
+	spu_write_channel(b, spuch::OUT_MAILBOX, 0x12345678u);
+	ri = spu_run(a, 4);
+	rj = spu_run_jit(b, 4);
+	expect_same("event-stat-wake", ri, rj, a, b);
+	EXPECT_EQ(a.r[3].u32(3), spevent::SPU_MAILBOX_WRITTEN);
+	EXPECT_EQ(b.r[3].u32(3), spevent::SPU_MAILBOX_WRITTEN);
+	EXPECT_FALSE(a.event_count);
+	EXPECT_FALSE(b.event_count);
+}
+
 TEST(SpuJit, ListStallAckRedispatchParity)
 {
 	const u32 vector = kProg + 0x80;

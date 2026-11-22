@@ -87,5 +87,6 @@ void spu_execute_mfc(SpuState& s, const MfcCommand& cmd);
 u32 spu_read_channel(SpuState& s, u32 ch);
 void spu_write_channel(SpuState& s, u32 ch, u32 value);
 u32 spu_channel_count(SpuState& s, u32 ch);
+bool spu_event_stat_pending(SpuState& s);
 
 } // namespace cellforge::spu

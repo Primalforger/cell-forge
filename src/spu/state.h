@@ -35,6 +35,7 @@ enum class SpuChannelWaitKind
 	SigNotify1,
 	SigNotify2,
 	TagStat,
+	EventStat,
 };
 
 // `SPU_RunCntl_offs` request values (`SPUThread.h:121-122`).
@@ -525,6 +526,7 @@ struct SpuState
 		if (event_mask & bit)
 		{
 			event_count = true;
+			clear_channel_wait(SpuChannelWaitKind::EventStat);
 		}
 	}
 
@@ -537,6 +539,7 @@ struct SpuState
 		if (event_status & event_mask)
 		{
 			event_count = true;
+			clear_channel_wait(SpuChannelWaitKind::EventStat);
 		}
 	}
 
