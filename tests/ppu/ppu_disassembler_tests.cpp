@@ -78,6 +78,12 @@ TEST(PpuDisassembler, FormatsVectorHighByteMerge)
     EXPECT_TRUE(contains(merge, "VMRGHB v3,v4,v5"));
 }
 
+TEST(PpuDisassembler, FormatsVectorEvenUnsignedByteMultiplyLow)
+{
+    const std::string mul = ppu_disassemble(vx_form(0x208, 3, 4, 5));
+    EXPECT_TRUE(contains(mul, "VMULEUB v3,v4,v5"));
+}
+
 TEST(PpuDisassembler, FormatsVectorSignedByteSaturatingSubtraction)
 {
     const std::string sub = ppu_disassemble(vx_form(0x700, 3, 4, 5));
