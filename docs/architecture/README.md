@@ -51,6 +51,23 @@ These are stable in-repo seams for current callers. Callers should not reach aro
 
 Only currently backed RawSPU slots are served. The broader decoded slot space remains diagnostic label space.
 
+## Configuration dependencies
+
+| Dependency | Default `windows-vs` | CPU-only `windows-vs-cpu-only` | Source and validation |
+| --- | --- | --- | --- |
+| Toolchain | Visual Studio 2022 x64, CMake 3.24+ | Same | `CMakePresets.json` |
+| Core vcpkg packages | `fmt`, `gtest`, `spdlog`, `zlib` | Same | Root `vcpkg.json` dependencies; both presets install these packages. |
+| SDL3 | Enabled through the `host-interface` vcpkg feature and `CELLFORGE_ENABLE_SDL=ON` | Disabled; no `host-interface` feature and `CELLFORGE_ENABLE_SDL=OFF` | `vcpkg.json`, `CMakeLists.txt`, `src/input/CMakeLists.txt`, `src/audio/CMakeLists.txt`, `src/emulator/CMakeLists.txt`; CPU-only configure installs no `sdl3`. |
+| Vulkan headers and loader | Enabled through the `vulkan` vcpkg feature and `CELLFORGE_ENABLE_VULKAN=ON` | Disabled; no `vulkan` feature and `CELLFORGE_ENABLE_VULKAN=OFF` | `vcpkg.json`, `CMakeLists.txt`, `src/rsx/CMakeLists.txt`; default CTest runs Vulkan tests, CPU-only CTest skips them. |
+| CUDA | Off; no toolkit discovery | Off; no toolkit discovery | `CELLFORGE_ENABLE_CUDA=OFF`, header-only `cuda_adapter_stub.h`, no CUDA language enablement, `.cu` sources, or CUDA runtime headers. |
+| LLVM | Off; no package discovery | Off; no package discovery | `CELLFORGE_ENABLE_LLVM=OFF`; no `find_package(LLVM)` in the build. |
+| Python 3 | Not required by configure, build, or CTest | Not required by configure, build, or CTest | Optional fixture generation only through `tools/gen-homebrew-elf.py`. |
+| Debugger tools | No external debugger required | No external debugger required | In-process CLI breakpoints, watchpoints, thread dumps, and trace flags; no `gdb` or `lldb` invocation in the build or test path. |
+
+Default features remain `host-interface` and `vulkan`; the CPU-only preset sets
+`VCPKG_MANIFEST_NO_DEFAULT_FEATURES=ON`. Both configurations run the full
+1,926-test suite. No timing or throughput claims are made here.
+
 ## Evidence anchors
 
 - `src/memory/memory_space.h`

@@ -94,16 +94,31 @@ exposing host sockets. This snapshot follows the repository state on
 
 ## Active slice
 
-FND-07 - Dependency-by-configuration documentation.
+PPU-04 - Inventory missing and approximate PPU opcodes against the PPU architecture and prioritize those seen in boot traces.
 
-Conservative acceptance recorded before implementation: extend existing build and
-architecture documentation with a dependency matrix for the default and CPU-only
-presets, naming which optional features supply SDL3 and Vulkan packages and confirming
-the shared core dependencies. The slice must not add dependencies, compatibility
-claims, performance claims, runtime coupling, capture artifacts, benchmark TSV schema
-changes, or code behavior changes.
+Conservative acceptance recorded before implementation: add a documentation-only
+inventory of missing and approximate PPU opcodes using existing decoder and trace
+evidence, with an explicit priority order for opcodes observed in current boot paths.
+The slice must not add compatibility claims, performance claims, new dependencies,
+runtime behavior changes, capture artifacts, benchmark TSV schema changes, or opcode
+implementations.
 
 ## Last completed slice
+
+### FND-07 - Document and validate optional LLVM, Vulkan, CUDA, SDL, Python, and debugger-tool dependencies by build configuration.
+
+- [x] Recorded conservative acceptance before implementation.
+- [x] Added a configuration dependency matrix to `docs/architecture/README.md` for
+  the default `windows-vs` and CPU-only `windows-vs-cpu-only` presets.
+- [x] Documented shared core vcpkg packages and feature-gated SDL3 and Vulkan
+  dependencies.
+- [x] Documented CUDA, LLVM, Python, and debugger-tool status by configuration using
+  existing build and CLI evidence.
+- [x] Added a README pointer to the dependency-by-configuration coverage.
+
+**Acceptance:** met for a documentation-only slice. Existing FND-06 build/test evidence
+supports the matrix, and no code, build, runtime, capture, or benchmark schema behavior
+changed.
 
 ### FND-06 - Keep CPU-only builds independent of CUDA and graphics SDKs that are not enabled.
 
@@ -1668,8 +1683,10 @@ matches the CPU reference within the documented tolerance, and a
   Added default-on SDL gating, feature-gated vcpkg graphics dependencies, a
   CPU-only preset/helper/CI leg, and verification that both configurations pass
   1,926 tests.
-- [ ] FND-07 — Document and validate optional LLVM, Vulkan, CUDA, SDL, Python,
+- [x] FND-07 — Document and validate optional LLVM, Vulkan, CUDA, SDL, Python,
   and debugger-tool dependencies by build configuration.
+  Added a default/CPU-only dependency matrix to `docs/architecture/README.md`
+  covering shared core packages, optional features, and non-build-time tools.
 
 ### 1. PPU / PPE execution
 

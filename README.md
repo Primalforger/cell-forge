@@ -8,7 +8,7 @@ roadmap, milestones, and development rules.
 See `docs/COMPATIBILITY.md` for the local-evidence compatibility matrix.
 
 See `docs/architecture/README.md` for current subsystem ownership, interface
-boundaries, and guest address spaces.
+boundaries, guest address spaces, and dependency-by-configuration coverage.
 
 ## Current state
 
