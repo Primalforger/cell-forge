@@ -14,7 +14,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 1911 tests across four labeled tiers)
+- Testing (GoogleTest, 1916 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1805,6 +1805,14 @@ build/windows-vs/src/emulator/Release/cellforge.exe --version
   host utilization, wall-clock timing, FPS/Hz, latency/speedup claim, CLI/runtime
   routing, benchmark TSV schema change, capture artifact, compatibility
   promotion, or compatibility claim was added.
+- PROD-07 adds a CPU-only automatic workload plan. It composes deterministic
+  classification advice, queue acceptance and batching, in-memory persistent
+  cost-unit records, and CPU-fallback evidence into one stable timing-free JSON
+  report with backend-specific selection and explicit rejection reasons. Five
+  focused component tests and the full 1,916-test suite pass; no CUDA toolkit
+  dependency, GPU execution path, host utilization, wall-clock timing, FPS/Hz,
+  latency/speedup claim, CLI/runtime routing, benchmark TSV schema change,
+  capture artifact, compatibility promotion, or compatibility claim was added.
 - Capture commands: `cellforge.exe --capture-rsx <output.json>
   <path-to-gs_gcm_basic_triangle.elf>` and `cellforge.exe --capture-rsx
 

@@ -94,7 +94,16 @@ exposing host sockets. This snapshot follows the repository state on
 
 ## Active slice
 
-PROD-07 - Demonstrate automatic workload classification, batching, persistent performance data, and CPU fallback.
+PROD-08 - Maintain modular architecture and a valid CPU-only build when CUDA is absent or disabled.
+
+Conservative acceptance recorded before implementation: verify modular architecture
+and CPU-only build health with CUDA absent or disabled through a header-only
+validation seam over existing adapter availability, backend selection, and optional
+CUDA seams. Acceptance requires a CPU-only configure/build/test path, preserved CPU
+fallback, and explicit gaps when CUDA is unavailable. The slice must not add CUDA
+toolkit dependency, GPU execution path, host utilization, wall-clock timing, FPS/Hz,
+latency/speedup claims, CLI/runtime routing, capture artifacts, benchmark TSV schema
+changes, compatibility promotion, or compatibility claims.
 
 ## Last completed slice
 
@@ -282,6 +291,30 @@ exercise explicit SPU synchronization retirements, and can be reused as the
 synchronization shape for a later CUDA comparison. Tier counts are now 506
 unit, 1,178 component, 99 integration, and 13 differential, with 1,796 tests
 total.
+
+### PROD-07 - Demonstrate automatic workload classification, batching, persistent performance data, and CPU fallback.
+
+- [x] Recorded conservative acceptance before implementation.
+- [x] Added a header-only CPU-only automatic workload plan that composes existing
+  deterministic classification, queue batching, persistent cost-unit records, and
+  CPU-fallback evidence into one stable timing-free report.
+- [x] Required valid classification metadata, queue acceptance, persistent samples,
+  verified fallback preservation, backend-specific selection, and explicit rejection
+  reasons for invalid evidence, metadata mismatch, fallback loss, queue rejection,
+  unsafe selection, and missing persistent data.
+- [x] Added five focused component tests covering CPU selection, CUDA selection,
+  CUDA batch selection with queue batches, invalid or mismatched evidence, and
+  fallback/queue/safety/persistent-data rejection.
+- [x] Kept the slice isolated from CUDA toolkit dependency, GPU execution path,
+  host utilization, wall-clock timing, FPS/Hz, latency/speedup claims,
+  CLI/runtime routing, capture artifacts, benchmark TSV schema changes,
+  compatibility promotion, and compatibility claims.
+
+**Acceptance:** met for a bounded automatic planning seam. The report selects from
+existing advisory evidence and records explicit rejection reasons without claiming
+real CUDA execution, measured host performance, or compatibility. Tier counts are
+now 506 unit, 1,283 component, 114 integration, and 13 differential, with 1,916
+tests total.
 
 ### PROD-06 - Demonstrate safe CUDA acceleration for suitable workloads and measurable end-to-end performance gains.
 
@@ -1988,8 +2021,12 @@ matches the CPU reference within the documented tolerance, and a
   optional dynamic-generation justification, and stable timing-free JSON; tier
   counts are 506 unit, 1,278 component, 114 integration, and 13 differential,
   with 1,911 tests total.
-- [ ] PROD-07 — Demonstrate automatic workload classification, batching,
-  persistent performance data, and CPU fallback.
+- [x] PROD-07 — Demonstrate automatic workload classification, batching,
+  persistent performance data, and CPU fallback. Implemented as a header-only
+  CPU-only automatic workload plan with deterministic classification advice, queue
+  batching, in-memory persistent cost-unit records, preserved CPU fallback, and
+  stable timing-free JSON; tier counts are 506 unit, 1,283 component, 114
+  integration, and 13 differential, with 1,916 tests total.
 - [ ] PROD-08 — Maintain modular architecture and a valid CPU-only build when
   CUDA is absent or disabled.
 - [ ] PROD-09 — Complete the documented CLI paths for debug, trace, benchmark,
