@@ -72,6 +72,12 @@ TEST(PpuDisassembler, FormatsVectorByteArithmetic)
     EXPECT_TRUE(contains(sub, "VSUBUBS v3,v4,v5"));
 }
 
+TEST(PpuDisassembler, FormatsVectorByteModuloSubtraction)
+{
+    const std::string sub = ppu_disassemble(vx_form(0x400, 3, 4, 5));
+    EXPECT_TRUE(contains(sub, "VSUBUBM v3,v4,v5"));
+}
+
 TEST(PpuDisassembler, FormatsVectorHalfwordSumSaturation)
 {
     const std::string sum = ppu_disassemble(vx_form(0x648, 3, 4, 5));
