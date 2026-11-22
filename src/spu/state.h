@@ -226,6 +226,7 @@ struct SpuState
 	// the stall itself stays active until the acknowledge.
 	bool mfc_list_stalled = false;
 	bool mfc_stall_stat_valid = false;
+	u32 mfc_stall_stat = 0;
 	u32 mfc_stall_ea = 0; // EA of the stalled list element (8-byte aligned)
 	u32 mfc_stall_lsa = 0;
 	u32 mfc_stall_bytes_left = 0;
@@ -581,6 +582,7 @@ struct SpuState
 		mfc_atomic_stat_valid = false;
 		mfc_list_stalled = false;
 		mfc_stall_stat_valid = false;
+		mfc_stall_stat = 0;
 		mfc_stall_ea = 0;
 		mfc_stall_lsa = 0;
 		mfc_stall_bytes_left = 0;

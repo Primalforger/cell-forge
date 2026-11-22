@@ -914,8 +914,8 @@ TEST(SpuJit, ListStallRdchBlockParity)
 	ri = spu_run(a, 4);
 	rj = spu_run_jit(b, 4);
 	expect_same("list-stall-wake", ri, rj, a, b);
-	EXPECT_EQ(a.r[3].u32(3), 0x5008u);
-	EXPECT_EQ(b.r[3].u32(3), 0x5008u);
+	EXPECT_EQ(a.r[3].u32(3), 1u << 2);
+	EXPECT_EQ(b.r[3].u32(3), 1u << 2);
 	EXPECT_FALSE(a.mfc_stall_stat_valid);
 	EXPECT_FALSE(b.mfc_stall_stat_valid);
 }

@@ -128,7 +128,7 @@ while no status is valid, `RCHCNT` reports validity without blocking, and `UPDAT
 publishes zero as a valid status. `RDCH` from `EVENT_STAT` blocks while no masked event is pending;
 `RCHCNT` reports the pending flag without blocking, and a masked event latch, event-mask write, or
 acknowledge that leaves a masked event re-arms it. `RDCH` from `MFC_RD_LIST_STALL` blocks while no
-stall status is valid, wakes when a list stall publishes its resume address, and is not woken by a
+stall status is valid, wakes when a list stall publishes its tag bit as `1u << tag`, and is not woken by a
 later stall acknowledge. `RDCH` from `MFC_RD_ATOMIC_STAT` blocks while no atomic status is valid,
 wakes when an atomic command publishes completion, and `RCHCNT` reports validity without blocking.
 `RDCH` from `DEC_R` is non-blocking and `RCHCNT` reports a constant availability of one. `RCHCNT` from
@@ -1965,8 +1965,8 @@ matches the CPU reference within the documented tolerance, and a
   interpreter/JIT parity and PPU proxy `SNDSIG` wakes it; armed `MFC_WR_TAG_MASK` tag updates
   and invalid `MFC_WR_TAG_UPDATE` writes have direct and JIT-parity coverage; `MFC_RD_TAG_STAT`
   blocking/wake and valid-zero publication have direct and JIT-parity coverage; `EVENT_STAT` RDCH
-  blocking/wake has direct, JIT-parity, and MMIO coverage; `MFC_RD_LIST_STALL` blocking/wake and
-  no-wake-on-acknowledge have direct and JIT-parity coverage; `MFC_RD_ATOMIC_STAT` blocking/wake,
+  blocking/wake has direct, JIT-parity, and MMIO coverage; `MFC_RD_LIST_STALL` blocking/wake, tag-bit
+  status value, and no-wake-on-acknowledge have direct and JIT-parity coverage; `MFC_RD_ATOMIC_STAT` blocking/wake,
   valid-zero status reads, and validity count have direct and JIT-parity coverage; `DEC_R` non-blocking
   reads have direct and JIT-parity coverage; `MFC_CMD` count reflects stalled-list occupancy with
   direct and JIT-parity coverage; `MFC_RD_TAG_MASK` non-consuming reads have direct and JIT-parity

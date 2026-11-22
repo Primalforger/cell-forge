@@ -114,8 +114,9 @@ void publish_tag_stat(SpuState& s, u32 value)
 	set_event(s, spevent::DMA_TAG_STATUS_UPDATE);
 }
 
-void publish_list_stall(SpuState& s, u32 ea)
+void publish_list_stall(SpuState& s, const MfcCommand& cmd, u32 ea)
 {
+	s.mfc_stall_stat |= 1u << (cmd.tag & 0x1f);
 	s.mfc_stall_stat_valid = true;
 	s.mfc_stall_ea = ea;
 	s.clear_channel_wait(SpuChannelWaitKind::ListStall);
@@ -305,7 +306,7 @@ void spu_process_list(SpuState& s, const MfcCommand& cmd, bool is_get, u32 list_
 			// processing pauses before the next element. The resume point is the
 			// following element (mirrors RPCS3's item_ptr advance).
 			s.mfc_list_stalled = true;
-			publish_list_stall(s, ea);
+			publish_list_stall(s, cmd, ea);
 			s.mfc_stall_lsa = lsa_cursor;
 			s.mfc_stall_bytes_left = bytes_left;
 			s.mfc_stall_cmd = cmd;
@@ -512,11 +513,9 @@ u32 spu_read_channel(SpuState& s, u32 ch)
 	}
 	case spuch::MFC_RD_LIST_STALL:
 	{
-		// Reading the stall status reports the resume point and consumes the
-		// value-present count; the stall itself is cleared only by
-		// MFC_WrListStallAck (`SPUThread.cpp:5518-5528`, `:6344-6353`).
-		const u32 v = s.mfc_stall_stat_valid ? s.mfc_stall_ea : 0;
+		const u32 v = s.mfc_stall_stat_valid ? s.mfc_stall_stat : 0;
 		s.mfc_stall_stat_valid = false;
+		s.mfc_stall_stat = 0;
 		return v;
 	}
 	case spuch::MFC_RD_ATOMIC_STAT:

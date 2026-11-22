@@ -478,8 +478,7 @@ TEST(SpuMfc, PutListStallAndNotify)
 	// The pending command has not been marked complete.
 	EXPECT_EQ(st.mfc_tag_completed & (1u << 2), 0u);
 
-	// Report resume point; reading the status does not cancel the stall.
-	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_LIST_STALL), 0x5008u);
+	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_LIST_STALL), 1u << 2);
 	EXPECT_TRUE(st.mfc_list_stalled);
 
 	// Acknowledge by tag -> the list resumes and finishes.
@@ -515,7 +514,7 @@ TEST(SpuMfc, TheStallStatusReadConsumesThePendingFlagOnARunningSpu)
 	EXPECT_EQ(st.r[12].u32(3), 1u);
 
 	run_inst(st, enc3(SpuOpcode::RDCH, 11, spuch::MFC_RD_LIST_STALL, 0));
-	EXPECT_EQ(st.r[11].u32(3), 0x5008u); // resume point = following element
+	EXPECT_EQ(st.r[11].u32(3), 1u << 2);
 
 	// The read consumes the value-present count (`set_value(0, false)`,
 	// SPUThread.cpp:5522) even though the stall itself stays active until the
@@ -556,7 +555,7 @@ TEST(SpuMfc, ListStallRdchBlocksUntilStatusIsPublished)
 	EXPECT_TRUE(st.mfc_stall_stat_valid);
 
 	run_inst(st, enc3(SpuOpcode::RDCH, 11, spuch::MFC_RD_LIST_STALL, 0));
-	EXPECT_EQ(st.r[11].u32(3), 0x5008u);
+	EXPECT_EQ(st.r[11].u32(3), 1u << 2);
 	EXPECT_FALSE(st.channel_waiting());
 	EXPECT_FALSE(st.mfc_stall_stat_valid);
 	EXPECT_TRUE(st.mfc_list_stalled);
@@ -578,7 +577,7 @@ TEST(SpuMfc, ListStallAckDoesNotWakeAnUnreadStatusWait)
 	ASSERT_TRUE(st.mfc_stall_stat_valid);
 
 	run_inst(st, enc3(SpuOpcode::RDCH, 11, spuch::MFC_RD_LIST_STALL, 0));
-	ASSERT_EQ(st.r[11].u32(3), 0x5008u);
+	ASSERT_EQ(st.r[11].u32(3), 1u << 2);
 	run_inst(st, enc3(SpuOpcode::RDCH, 11, spuch::MFC_RD_LIST_STALL, 0));
 	ASSERT_TRUE(st.channel_waiting(SpuChannelWaitKind::ListStall));
 
@@ -1528,13 +1527,14 @@ TEST(SpuMfc, EventAckClearsEvents)
 	EXPECT_EQ(st.event_status, 0u);
 }
 
-TEST(SpuMfc, RdListStallStatReturnsStalledEa)
+TEST(SpuMfc, RdListStallStatReturnsStalledTagBit)
 {
 	SpuState st;
 	st.mfc_list_stalled = true;
 	st.mfc_stall_stat_valid = true;
+	st.mfc_stall_stat = 1u << 5;
 	st.mfc_stall_ea = 0x5000;
-	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_LIST_STALL), 0x5000u);
+	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_LIST_STALL), 1u << 5);
 	// The read consumes the value-present flag, so a second read reports zero even
 	// though the stall is still active.
 	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_LIST_STALL), 0u);
