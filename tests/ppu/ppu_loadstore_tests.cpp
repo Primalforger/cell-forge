@@ -84,6 +84,40 @@ TEST(PpuLoadStore, DFormInteger)
 	EXPECT_EQ(*s.mem.cptr(26), 0xEF);
 }
 
+TEST(PpuLoadStore, LoadStoreMultipleWords)
+{
+	MemorySpace mem;
+	PpuState s{mem};
+
+	u8* source = s.mem.ptr(0xf0);
+	for (u32 i = 0; i < 12; i++)
+	{
+		source[i] = static_cast<u8>(0xa0 + i);
+	}
+
+	s.gpr[3] = 0x100;
+	s.gpr[28] = U64;
+	const auto load = run_inst(s, d_form(0x2e, 29, 3, static_cast<u32>(-16)));
+	EXPECT_TRUE(executed_ok(load));
+	for (u32 i = 0; i < 3; i++)
+	{
+		EXPECT_EQ(s.gpr[29 + i], be32(s, 0xf0 + 4 * i));
+	}
+	EXPECT_EQ(s.gpr[28], U64);
+
+	s.gpr[30] = 0x11223344u;
+	s.gpr[31] = 0x55667788u;
+	const auto store = run_inst(s, d_form(0x2f, 30, 0, 0x200));
+	EXPECT_TRUE(executed_ok(store));
+	EXPECT_EQ(be32(s, 0x200), 0x11223344u);
+	EXPECT_EQ(be32(s, 0x204), 0x55667788u);
+
+	s.gpr[31] = 0x99aabbccu;
+	const auto store_last = run_inst(s, d_form(0x2f, 31, 0, 0x210));
+	EXPECT_TRUE(executed_ok(store_last));
+	EXPECT_EQ(be32(s, 0x210), 0x99aabbccu);
+}
+
 TEST(PpuLoadStore, UpdateForms)
 {
 	MemorySpace mem;

@@ -1596,6 +1596,34 @@ bool op_STB(PpuState& s, const PpuInstruction& op)
 	return st_be<u8>(s, static_cast<u32>((op.ra ? s.gpr[op.ra] : 0) + static_cast<u64>(op.simm16)), s.gpr[op.rs]);
 }
 
+bool op_LMW(PpuState& s, const PpuInstruction& op)
+{
+	u32 addr = static_cast<u32>((op.ra ? s.gpr[op.ra] : 0) + static_cast<u64>(op.simm16));
+	for (u32 reg = op.rd; reg < 32; ++reg, addr += 4)
+	{
+		u32 v;
+		if (!ld_be<u32>(s, addr, v))
+		{
+			return false;
+		}
+		s.gpr[reg] = v;
+	}
+	return true;
+}
+
+bool op_STMW(PpuState& s, const PpuInstruction& op)
+{
+	u32 addr = static_cast<u32>((op.ra ? s.gpr[op.ra] : 0) + static_cast<u64>(op.simm16));
+	for (u32 reg = op.rs; reg < 32; ++reg, addr += 4)
+	{
+		if (!st_be<u32>(s, addr, s.gpr[reg]))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
 bool op_STBU(PpuState& s, const PpuInstruction& op)
 {
 	const u64 addr = s.gpr[op.ra] + static_cast<u64>(op.simm16);
@@ -3347,6 +3375,7 @@ bool dispatch(PpuState& s, const PpuInstruction& op)
 		CASE(STW); CASE(STWU); CASE(STB); CASE(STBU);
 		CASE(LHZ); CASE(LHZU); CASE(LHA); CASE(LHAU);
 		CASE(STH); CASE(STHU);
+		CASE(LMW); CASE(STMW);
 		CASE(LD); CASE(LDU); CASE(LWA); CASE(STD); CASE(STDU);
 		CASE(LWZX); CASE(LWZUX); CASE(LBZX); CASE(LBZUX);
 		CASE(STWX); CASE(STWUX); CASE(STBX); CASE(STBUX);
@@ -3384,7 +3413,7 @@ bool dispatch(PpuState& s, const PpuInstruction& op)
 		CASE(FCMPU); CASE2(FCMPO, op_FCMPU);
 		CASE(FCTIW); CASE(FCTIWZ); CASE(FCTID); CASE(FCTIDZ); CASE(FCFID);
 		CASE(MFFS); CASE(MTFSF); CASE(MTFSB0); CASE(MTFSB1); CASE(MTFSFI); CASE(MCRFS);
-		CASE2(LMW, invalid); CASE2(STMW, invalid); CASE2(NOP, op_NOOP);
+		CASE2(NOP, op_NOOP);
 		// clang-format on
 	default:
 		return invalid(s, op);

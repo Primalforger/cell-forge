@@ -391,6 +391,8 @@ PpuInstruction ppu_decode(u32 w)
 	case 0x2b: i.op = PpuOpcode::LHAU; i.simm16 = sext64(s64(w & 0xffff), 16); break;
 	case 0x2c: i.op = PpuOpcode::STH; i.simm16 = sext64(s64(w & 0xffff), 16); break;
 	case 0x2d: i.op = PpuOpcode::STHU; i.simm16 = sext64(s64(w & 0xffff), 16); break;
+	case 0x2e: i.op = PpuOpcode::LMW; i.simm16 = sext64(s64(w & 0xffff), 16); break;
+	case 0x2f: i.op = PpuOpcode::STMW; i.simm16 = sext64(s64(w & 0xffff), 16); break;
 	case 0x30: i.op = PpuOpcode::LFS; i.simm16 = sext64(s64(w & 0xffff), 16); break;
 	case 0x31: i.op = PpuOpcode::LFSU; i.simm16 = sext64(s64(w & 0xffff), 16); break;
 	case 0x32: i.op = PpuOpcode::LFD; i.simm16 = sext64(s64(w & 0xffff), 16); break;

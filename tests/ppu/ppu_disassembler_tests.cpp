@@ -55,4 +55,10 @@ TEST(PpuDisassembler, FormatsLoadStoreAndSpecialRegisters)
 
     const std::string mfspr = ppu_disassemble(x_form_spr(0x153, 3, 0x008));
     EXPECT_TRUE(contains(mfspr, "MFSPR r3,spr=0x008"));
+
+    const std::string lmw = ppu_disassemble(d_form(46, 29, 3, static_cast<u32>(-16)));
+    EXPECT_TRUE(contains(lmw, "LMW r29,-0x10(r3)"));
+
+    const std::string stmw = ppu_disassemble(d_form(47, 30, 0, 0x200));
+    EXPECT_TRUE(contains(stmw, "STMW r30,0x200(r0)"));
 }

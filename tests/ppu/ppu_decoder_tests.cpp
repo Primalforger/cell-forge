@@ -68,6 +68,21 @@ TEST(PpuDecoder, DFormLogical)
 	EXPECT_EQ(o.ra, 1);
 }
 
+TEST(PpuDecoder, LoadStoreMultiple)
+{
+	const auto load = ppu_decode(d_form(0x2e, 29, 4, static_cast<u32>(-8)));
+	EXPECT_EQ(load.op, PpuOpcode::LMW);
+	EXPECT_EQ(load.rd, 29);
+	EXPECT_EQ(load.ra, 4);
+	EXPECT_EQ(load.simm16, -8);
+
+	const auto store = ppu_decode(d_form(0x2f, 30, 0, 16));
+	EXPECT_EQ(store.op, PpuOpcode::STMW);
+	EXPECT_EQ(store.rs, 30);
+	EXPECT_EQ(store.ra, 0);
+	EXPECT_EQ(store.simm16, 16);
+}
+
 TEST(PpuDecoder, Traps)
 {
 	// TWI r4, -1_D: primary 3, TO in bo position.
@@ -228,7 +243,7 @@ TEST(PpuDecoder, SprFieldOffByOne)
 
 TEST(PpuDecoder, MutatedOpcodeFieldsFallBackToUnk)
 {
-	const u32 unused_primaries[] = {0x00u, 0x01u, 0x05u, 0x06u, 0x09u, 0x13u, 0x16u, 0x2fu};
+	const u32 unused_primaries[] = {0x00u, 0x01u, 0x05u, 0x06u, 0x09u, 0x13u, 0x16u};
 	for (u32 primary : unused_primaries)
 	{
 		SCOPED_TRACE(primary);

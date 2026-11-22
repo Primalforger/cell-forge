@@ -102,7 +102,30 @@ priority, with focused decoder/interpreter/JIT-parity tests where applicable. Th
 must not add broad compatibility claims, performance claims, new dependencies, runtime
 coupling, capture artifacts, benchmark TSV schema changes, or speculative opcodes.
 
+Current partial progress: `LMW` and `STMW` are decoded, dispatched, disassembled, and
+covered by focused tests. PPU-05 remains active until the remaining prioritized groups
+are implemented independently.
+
 ## Last completed slice
+
+### PPU-05 (partial) - Implement remaining integer, vector, and floating-point instruction groups with independent architectural references.
+
+- [x] Decoded primary opcodes `0x2e` and `0x2f` as `LMW` and `STMW` using the
+  D-form immediate field.
+- [x] Added `op_LMW` and `op_STMW` with ascending word transfers from the encoded
+  start register through `r31`, RA==0 displacement handling, and existing memory fault
+  behavior.
+- [x] Added decoder, interpreter, and disassembler coverage, and removed `0x2f` from
+  the decoder's unused-primary test set.
+- [x] Updated the architecture opcode inventory and current test counts.
+
+**Verification:** focused PPU decoder, load/store, and disassembler tests passed;
+default full CTest passed 1,928 tests with zero skips; CPU-only full CTest passed
+1,928 tests with four Vulkan tests skipped.
+
+**Status:** partial. PPU-05 remains active for the remaining prioritized groups. No
+broad compatibility claim, performance claim, new dependency, runtime coupling, capture
+artifact, benchmark schema change, or speculative opcode was added.
 
 ### PPU-04 - Inventory missing and approximate PPU opcodes against the PPU architecture and prioritize those seen in boot traces.
 
@@ -1715,6 +1738,7 @@ matches the CPU reference within the documented tolerance, and a
   GCM sample scanning.
 - [ ] PPU-05 — Implement remaining integer, vector, and floating-point
   instruction groups with independent architectural references.
+  Partial: added and tested `LMW`/`STMW`; remaining groups are still active.
 - [ ] PPU-06 — Model program exceptions, alignment faults, privilege behavior,
   and interrupt delivery beyond current fault handling.
 - [ ] PPU-07 — Expand differential execution so PPU interpreter and JIT compare
