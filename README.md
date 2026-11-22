@@ -1174,6 +1174,13 @@ differential, totaling 1,703 tests. The `test_all`, `test_unit`,
 `test_component`, `test_integration`, and `test_differential` build targets run
 the full suite or a single tier and depend on `cellforge_tests`.
 
+CI verification: `.github/workflows/build-and-test.yml` runs on push, pull
+request, and manual dispatch. It bootstraps vcpkg, sets `VCPKG_ROOT`, then
+configures, builds, and runs full CTest for the `windows-vs-debug` and
+`windows-vs-release` presets on `windows-2022`. The workflow uses read-only
+permissions and adds no secrets, generated artifacts, compatibility claims,
+performance claims, CUDA dependency, or GPU execution path.
+
 Run the CLI:
 
 ```powershell

@@ -94,12 +94,34 @@ exposing host sockets. This snapshot follows the repository state on
 
 ## Active slice
 
-No active PROD slice - PROD-01 through PROD-09 are conservatively complete.
+FND-05 - Architecture documentation covering subsystem ownership, interfaces, and guest address spaces.
 
-Future PROD work requires a new roadmap item or a new user directive. Generated
-`captures/` artifacts remain untracked and are not part of any completed slice.
+Conservative acceptance recorded before implementation: update existing architecture
+documentation with explicit subsystem ownership, stable interface boundaries, and a
+guest address-space map without changing build, CLI, or runtime behavior. The slice
+must not add compatibility claims, performance claims, CUDA dependency, GPU execution
+path, capture artifacts, benchmark TSV schema changes, or code behavior changes.
 
 ## Last completed slice
+
+### FND-04 - Add a CI build and verification workflow for supported configurations.
+
+- [x] Recorded conservative acceptance before implementation.
+- [x] Added `.github/workflows/build-and-test.yml` with push, pull request, and
+  manual dispatch triggers plus read-only permissions.
+- [x] Added a Windows Server 2022 matrix for the `windows-vs-debug` and
+  `windows-vs-release` presets.
+- [x] Bootstrapped vcpkg from a clean checkout and set `VCPKG_ROOT` before CMake
+  configuration.
+- [x] Added configure, build, and full CTest steps for both supported
+  configurations without changing local build behavior or adding secrets,
+  generated artifacts, compatibility claims, performance claims, CUDA dependency,
+  or GPU execution path.
+
+**Acceptance:** met for a conservative CI seam. The workflow YAML parses, all
+referenced build and test presets exist, and both supported Visual Studio
+configurations are covered. No tests were added; the full local suite remains
+1,926 tests.
 
 ### CUDA-01 - Keep CUDA optional and isolate it behind the execution adapter
 boundary.
@@ -1595,7 +1617,10 @@ matches the CPU reference within the documented tolerance, and a
 - [x] FND-01 — CMake project, C++20 configuration, and basic executable.
 - [x] FND-02 — Logging and dependency management through vcpkg.
 - [x] FND-03 — GoogleTest-based component test target.
-- [ ] FND-04 — CI build and verification workflow for supported configurations.
+- [x] FND-04 — CI build and verification workflow for supported configurations.
+  Added a Windows Server 2022 GitHub Actions matrix for the Debug and Release
+  Visual Studio presets with fresh vcpkg bootstrap, configure, build, and full
+  CTest verification.
 - [ ] FND-05 — Architecture documentation covering subsystem ownership,
   interfaces, and guest address spaces.
 - [ ] FND-06 — Keep CPU-only builds independent of CUDA and graphics SDKs that
