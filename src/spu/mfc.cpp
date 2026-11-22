@@ -47,6 +47,7 @@ enum class MfcKind
 	AtomicPutLluc,
 	AtomicPutQlluc,
 	Barrier,
+	Sdcr,
 	Invalid,
 };
 
@@ -84,6 +85,9 @@ MfcKind classify(u8 cmd)
 		return MfcKind::AtomicPutLluc;
 	case mfccmd::PUTQLLUC:
 		return MfcKind::AtomicPutQlluc;
+	case mfccmd::SDCRT:
+	case mfccmd::SDCRTST:
+		return MfcKind::Sdcr;
 	default:
 		break;
 	}
@@ -428,6 +432,10 @@ void spu_execute_mfc(SpuState& s, const MfcCommand& cmd)
 	case MfcKind::Barrier:
 	{
 		// Synchronous execution trivially satisfies ordering.
+		break;
+	}
+	case MfcKind::Sdcr:
+	{
 		break;
 	}
 	case MfcKind::Invalid:

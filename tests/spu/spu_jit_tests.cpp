@@ -1090,6 +1090,48 @@ TEST(SpuJit, SndSigChannelParity)
 	EXPECT_FALSE(b.sig_notify_2_ready);
 }
 
+TEST(SpuJit, SdcrCommandParity)
+{
+	const u8 ram_before[16] = {0xC0, 0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7,
+	                           0xC8, 0xC9, 0xCA, 0xCB, 0xCC, 0xCD, 0xCE, 0xCF};
+	SpuState a;
+	SpuState b;
+	MemorySpace ma;
+	MemorySpace mb;
+	for (SpuState* s : {&a, &b})
+	{
+		MemorySpace& mem = s == &a ? ma : mb;
+		s->attach_memory(&mem);
+		std::memcpy(mem.ptr(0x00100000), ram_before, sizeof(ram_before));
+		s->ls.copy_in(0x1000, ram_before, sizeof(ram_before));
+		write_prog(*s, {enc3(SpuOpcode::WRCH, 3, spuch::MFC_LSA, 0),
+		                enc3(SpuOpcode::WRCH, 4, spuch::MFC_EAL, 0),
+		                enc3(SpuOpcode::WRCH, 5, spuch::MFC_SIZE, 0),
+		                enc3(SpuOpcode::WRCH, 6, spuch::MFC_TAGID, 0),
+		                enc3(SpuOpcode::WRCH, 7, spuch::MFC_CMD, 0),
+		                enc3(SpuOpcode::WRCH, 8, spuch::MFC_CMD, 0), 6u});
+		s->r[3] = VRegBuilder().w3(0x1000);
+		s->r[4] = VRegBuilder().w3(0x00100000);
+		s->r[5] = VRegBuilder().w3(16);
+		s->r[6] = VRegBuilder().w3(3);
+		s->r[7] = VRegBuilder().w3(mfccmd::SDCRT);
+		s->r[8] = VRegBuilder().w3(mfccmd::SDCRTST);
+		s->pc = kProg;
+	}
+
+	SpuRunResult ri = spu_run(a, 7);
+	SpuRunResult rj = spu_run_jit(b, 7);
+	expect_same("sdcr-command", ri, rj, a, b);
+	EXPECT_FALSE(a.illegal);
+	EXPECT_FALSE(b.illegal);
+	EXPECT_FALSE(a.mfc_param_valid);
+	EXPECT_FALSE(b.mfc_param_valid);
+	EXPECT_EQ(a.mfc_tag_completed, 1u << 3);
+	EXPECT_EQ(b.mfc_tag_completed, 1u << 3);
+	EXPECT_EQ(std::memcmp(ma.ptr(0x00100000), ram_before, sizeof(ram_before)), 0);
+	EXPECT_EQ(std::memcmp(mb.ptr(0x00100000), ram_before, sizeof(ram_before)), 0);
+}
+
 TEST(SpuJit, MfcCommandCountStalledListParity)
 {
 	SpuState a;

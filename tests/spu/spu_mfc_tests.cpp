@@ -991,6 +991,51 @@ TEST(SpuMfc, InvalidCommandFaults)
 	EXPECT_TRUE(st.illegal);
 }
 
+TEST(SpuMfc, SdcrCommandsAreAcceptedNoOps)
+{
+	const u8 ram_before[16] = {0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7,
+	                           0xA8, 0xA9, 0xAA, 0xAB, 0xAC, 0xAD, 0xAE, 0xAF};
+	const u8 ls_before[16] = {0xB0, 0xB1, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6, 0xB7,
+	                          0xB8, 0xB9, 0xBA, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF};
+
+	for (const u8 cmd : {mfccmd::SDCRT, mfccmd::SDCRTST})
+	{
+		SpuState st;
+		MemorySpace mem;
+		st.attach_memory(&mem);
+		write_ram(mem, 0x00100000, ram_before, sizeof(ram_before));
+		st.ls.copy_in(0x1000, ls_before, sizeof(ls_before));
+
+		spu_write_channel(st, spuch::MFC_LSA, 0x1000);
+		spu_write_channel(st, spuch::MFC_EAL, 0x00100000);
+		spu_write_channel(st, spuch::MFC_SIZE, 16);
+		spu_write_channel(st, spuch::MFC_TAGID, 3);
+		spu_write_channel(st, spuch::MFC_CMD, cmd);
+
+		EXPECT_FALSE(st.illegal);
+		EXPECT_FALSE(st.memory_fault);
+		EXPECT_FALSE(st.mfc_param_valid);
+		EXPECT_EQ(st.mfc_tag_completed, 1u << 3);
+		EXPECT_EQ(st.event_status, 0u);
+		EXPECT_FALSE(st.sig_notify_1_ready);
+		EXPECT_FALSE(st.sig_notify_2_ready);
+
+		u8 ram_after[16]{};
+		read_ram(mem, 0x00100000, ram_after, sizeof(ram_after));
+		EXPECT_EQ(std::memcmp(ram_after, ram_before, sizeof(ram_before)), 0);
+		EXPECT_TRUE(ls_bytes_equal(st.ls, 0x1000, ls_before, sizeof(ls_before)));
+	}
+
+	for (const u8 cmd : {u8{0x82}, u8{0x88}})
+	{
+		SpuState st;
+		MemorySpace mem;
+		st.attach_memory(&mem);
+		spu_write_channel(st, spuch::MFC_CMD, cmd);
+		EXPECT_TRUE(st.illegal);
+	}
+}
+
 TEST(SpuMfc, DmaWithoutMemoryFaults)
 {
 	SpuState st; // memory not attached
