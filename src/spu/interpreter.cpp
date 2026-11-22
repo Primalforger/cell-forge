@@ -1226,6 +1226,15 @@ bool op_chan_wrch(SpuState& s, const SpuInstruction& op)
 		}
 		s.clear_channel_wait(SpuChannelWaitKind::OutMailbox);
 	}
+	else if (op.ra == spuch::OUT_INTR_MAILBOX)
+	{
+		if (s.out_intr_mbox_count != 0)
+		{
+			s.set_channel_wait(SpuChannelWaitKind::OutIntrMailbox);
+			return false;
+		}
+		s.clear_channel_wait(SpuChannelWaitKind::OutIntrMailbox);
+	}
 	spu_write_channel(s, op.ra, reg(s, op.rt).u32(3));
 	return true;
 }

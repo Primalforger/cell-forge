@@ -31,6 +31,7 @@ enum class SpuChannelWaitKind
 	None,
 	InMailbox,
 	OutMailbox,
+	OutIntrMailbox,
 };
 
 // `SPU_RunCntl_offs` request values (`SPUThread.h:121-122`).
@@ -453,6 +454,14 @@ struct SpuState
 		if (trace != nullptr)
 		{
 			trace->record(debug::Stream::Mailbox, 4, value, trace_slot, 1, "pop");
+		}
+		if (channel_waiting(SpuChannelWaitKind::OutIntrMailbox))
+		{
+			clear_channel_wait();
+			if (trace != nullptr)
+			{
+				trace->record(debug::Stream::Mailbox, 2, value, trace_slot, 1, "wake");
+			}
 		}
 		return true;
 	}

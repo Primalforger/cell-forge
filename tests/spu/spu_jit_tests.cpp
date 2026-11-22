@@ -643,6 +643,43 @@ TEST(SpuJit, OutboundChannelWaitParity)
 	EXPECT_EQ(0x11111111u, a.out_mbox[0]);
 }
 
+TEST(SpuJit, OutboundInterruptChannelWaitParity)
+{
+	const std::vector<u32> prog = {enc3(SpuOpcode::WRCH, 3, spuch::OUT_INTR_MAILBOX, 0),
+	                               opcode_field(SpuOpcode::NOP) << 21, stop_word()};
+	SpuState a;
+	SpuState b;
+	write_prog(a, prog);
+	write_prog(b, prog);
+	a.pc = kProg;
+	b.pc = kProg;
+	ASSERT_TRUE(a.push_out_intr_mailbox(0xCAFEBABEu));
+	ASSERT_TRUE(b.push_out_intr_mailbox(0xCAFEBABEu));
+	a.r[3].set_u32(3, 0x11111111u);
+	b.r[3].set_u32(3, 0x11111111u);
+
+	const SpuRunResult ri = spu_run(a, 16);
+	const SpuRunResult rj = spu_run_jit(b, 16);
+	expect_same("intr-wait", ri, rj, a, b);
+	EXPECT_TRUE(ri.channel_wait);
+	EXPECT_EQ(0u, ri.steps);
+	EXPECT_EQ(kProg, a.pc);
+
+	u32 ai = 0;
+	u32 aj = 0;
+	ASSERT_TRUE(a.pop_out_intr_mailbox(ai));
+	ASSERT_TRUE(b.pop_out_intr_mailbox(aj));
+	EXPECT_EQ(ai, aj);
+	const SpuRunResult ri2 = spu_run(a, 16);
+	const SpuRunResult rj2 = spu_run_jit(b, 16);
+	expect_same("intr-wake", ri2, rj2, a, b);
+	EXPECT_FALSE(ri2.channel_wait);
+	EXPECT_TRUE(ri2.halted);
+	EXPECT_EQ(3u, ri2.steps);
+	EXPECT_EQ(a.out_intr_mbox[0], b.out_intr_mbox[0]);
+	EXPECT_EQ(0x11111111u, a.out_intr_mbox[0]);
+}
+
 TEST(SpuJit, InterruptDeliveryParity)
 {
 	constexpr u32 kEnableInterrupts = 1u << 18;

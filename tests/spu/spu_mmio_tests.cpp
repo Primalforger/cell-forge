@@ -878,6 +878,29 @@ TEST(SpuMmio, TheInterruptMboxAlsoHoldsOneValue)
 	EXPECT_EQ(v, 9u);
 }
 
+TEST(SpuMmio, InterruptMboxPopClearsWaitOnlyOnSuccessfulMatchingPop)
+{
+	Fixture f;
+	u32 value = 0;
+
+	f.state.set_channel_wait(SpuChannelWaitKind::OutIntrMailbox);
+	EXPECT_FALSE(f.state.pop_out_intr_mailbox(value));
+	EXPECT_TRUE(f.state.channel_waiting(SpuChannelWaitKind::OutIntrMailbox));
+
+	ASSERT_TRUE(f.state.push_out_intr_mailbox(0x1234u));
+	f.state.set_channel_wait(SpuChannelWaitKind::OutMailbox);
+	EXPECT_TRUE(f.state.pop_out_intr_mailbox(value));
+	EXPECT_EQ(value, 0x1234u);
+	EXPECT_TRUE(f.state.channel_waiting(SpuChannelWaitKind::OutMailbox));
+	EXPECT_FALSE(f.state.channel_waiting(SpuChannelWaitKind::OutIntrMailbox));
+
+	ASSERT_TRUE(f.state.push_out_intr_mailbox(0x5678u));
+	f.state.set_channel_wait(SpuChannelWaitKind::OutIntrMailbox);
+	EXPECT_TRUE(f.state.pop_out_intr_mailbox(value));
+	EXPECT_EQ(value, 0x5678u);
+	EXPECT_FALSE(f.state.channel_waiting());
+}
+
 TEST(SpuMmio, MboxStatusCountsFreeInboundSlots)
 {
 	Fixture f;

@@ -106,15 +106,17 @@ Current partial progress: `RDCH` on `IN_MAILBOX` and `WRCH` on `OUT_MAILBOX` now
 `rt`/`pc` unchanged and set `kSpuStatusWaitingForChannel` when the mailbox cannot be
 served. Successful host-side mailbox access clears the matching wait, emits a `Mailbox`
 wake trace, and the next `spu_run`/`spu_run_jit` resumes the same instruction.
-`SpuChannelWaitKind` prevents the two waits from waking each other, and
-`SpuRunResult::channel_wait` distinguishes waiting from halt/stop. A pending
+`SpuChannelWaitKind` now includes `OutIntrMailbox` and prevents the three waits from
+waking each other; `SpuRunResult::channel_wait` distinguishes waiting from halt/stop. A pending
 `event_count` now drives `BISLED` branching and branch-status interrupt delivery through
 the LS:0 `BR`/`BRA` vector, saving the resume address in `srr0` and clearing
 `interrupt_enabled`; `IRET` resumes from `srr0` with e/d applied. JIT coverage falls back
 to the interpreter for `BI`, `BISL`, `IRET`, and `BISLED` so delivery stays identical.
-LLR/TM collection, MFC-completion/event-mask redispatch, decrementer wait, other channel
-waits, and interrupt-mbox blocking remain deferred. PPU-05 remains open only for deferred
-broad VMX parity.
+`WRCH` on `OUT_INTR_MAILBOX` now blocks on a full interrupt mailbox and wakes only when a
+successful host-side pop drains it; the wake is traced on the SPU-side interrupt-mailbox
+stream. LLR/TM collection, MFC-completion/event-mask redispatch, decrementer wait, other
+channel waits, and PPU class-2 routing remain deferred. PPU-05 remains open only for
+deferred broad VMX parity.
 
 ## Last completed slice
 
@@ -1930,10 +1932,10 @@ matches the CPU reference within the documented tolerance, and a
   channel/mailbox/event models, synthetic trace coverage, and the absence of stored real
   SPU runtime traces.
 - [ ] SPU-06 — Complete channel/mailbox semantics, including blocking, wakeup,
-  status, and interrupt interactions. Partial: mailbox wait/wake and pending-event
-  `BISLED`/branch-status vectoring with `IRET` resume have interpreter/JIT parity and
-  trace coverage; interrupt-mbox blocking, LLR/TM collection, MFC-completion redispatch,
-  and other channel waits remain.
+  status, and interrupt interactions. Partial: all three mailbox wait/wake paths and
+  pending-event `BISLED`/branch-status vectoring with `IRET` resume have interpreter/JIT
+  parity and trace coverage; LLR/TM collection, MFC-completion redispatch, decrementer
+  wait, other channel waits, and PPU class-2 routing remain.
 - [ ] SPU-07 — Add a shared SPU IR used by interpreter, CPU JIT, and future CUDA
   translation rather than maintaining separate semantic paths.
 - [ ] SPU-08 — Add full-state differential comparisons covering registers,

@@ -295,6 +295,34 @@ TEST(DebugTrace, OutboundMailboxWakeIsRecorded)
 	EXPECT_EQ(entries.back().detail, "wake");
 }
 
+TEST(DebugTrace, OutboundInterruptMailboxWakeIsRecorded)
+{
+	using namespace cellforge::spu;
+	SpuState state;
+
+	TraceConfig config;
+	config.mailbox = true;
+	TraceRecorder trace(config);
+	state.trace = &trace;
+	state.trace_slot = 3;
+
+	state.status = kSpuStatusRunning;
+	state.set_channel_wait(SpuChannelWaitKind::OutIntrMailbox);
+	ASSERT_TRUE(state.push_out_intr_mailbox(0x3333u));
+	u32 value = 0;
+	ASSERT_TRUE(state.pop_out_intr_mailbox(value));
+	EXPECT_EQ(value, 0x3333u);
+	EXPECT_FALSE(state.channel_waiting());
+
+	const auto& entries = trace.buffer(Stream::Mailbox).entries();
+	ASSERT_GE(entries.size(), 3u);
+	EXPECT_EQ(entries.back().a, 2u);
+	EXPECT_EQ(entries.back().b, 0x3333u);
+	EXPECT_EQ(entries.back().c, 3u);
+	EXPECT_EQ(entries.back().d, 1u);
+	EXPECT_EQ(entries.back().detail, "wake");
+}
+
 TEST(DebugTrace, SyscallDispatchIsRecorded)
 {
 	using cellforge::kernel::KernelDebugOptions;
