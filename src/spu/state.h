@@ -301,6 +301,21 @@ struct SpuState
 		memory = mem;
 	}
 
+	void set_channel_wait()
+	{
+		status |= kSpuStatusWaitingForChannel;
+	}
+
+	void clear_channel_wait()
+	{
+		status &= ~kSpuStatusWaitingForChannel;
+	}
+
+	bool channel_waiting() const
+	{
+		return (status & kSpuStatusWaitingForChannel) != 0;
+	}
+
 	// Host (PPU-side) mailbox access. The SPU reads the inbound mailbox and
 	// writes the outbound ones; these helpers push/pop from the opposite side.
 	bool push_in_mailbox(u32 value)
@@ -314,6 +329,7 @@ struct SpuState
 			return false;
 		}
 		in_mbox[in_mbox_count++] = value;
+		clear_channel_wait();
 		if (trace != nullptr)
 		{
 			trace->record(debug::Stream::Mailbox, 0, value, trace_slot, 1, "push");

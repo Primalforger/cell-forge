@@ -1188,6 +1188,15 @@ bool op_spr_mtspr(SpuState&, const SpuInstruction&)
 
 bool op_chan_rdch(SpuState& s, const SpuInstruction& op)
 {
+	if (op.ra == spuch::IN_MAILBOX)
+	{
+		if (s.in_mbox_count == 0)
+		{
+			s.set_channel_wait();
+			return false;
+		}
+		s.clear_channel_wait();
+	}
 	reg(s, op.rt) = VReg::from32r(spu_read_channel(s, op.ra));
 	return true;
 }
@@ -2451,6 +2460,7 @@ bool spu_try_stop(SpuState& state)
 	// clear RUNNING, publish `pc | interrupts_enabled`, and set *no* `STOPPED_BY_*`
 	// bit (`STOPPED_BY_STOP` belongs to `stop_and_signal`, the SPU-syscall path).
 	state.status &= ~kSpuStatusRunning;
+	state.clear_channel_wait();
 	state.npc = state.pc | (state.interrupt_enabled ? 1u : 0u);
 
 	// `cpu_flag::stop` stays set until a later `spu_try_start` clears it. Without it
@@ -2476,6 +2486,10 @@ u32 publish_npc(const SpuState& state)
 bool spu_step(SpuState& state, debug::TraceRecorder* trace, u32 slot)
 {
 	if (state.halted)
+	{
+		return false;
+	}
+	if (state.channel_waiting())
 	{
 		return false;
 	}
@@ -2510,7 +2524,7 @@ bool spu_step(SpuState& state, debug::TraceRecorder* trace, u32 slot)
 	// instruction was fetched).
 	if (!dispatch(state, inst))
 	{
-		return true;
+		return !state.channel_waiting();
 	}
 	state.pc += 4;
 	return true;
@@ -2554,6 +2568,11 @@ SpuRunResult spu_run(SpuState& state, u64 max_steps, debug::TraceRecorder* trace
 			state.status |= kSpuStatusStoppedByHalt;
 			state.status &= ~kSpuStatusRunning;
 			state.npc = publish_npc(state);
+			break;
+		}
+		if (state.channel_waiting())
+		{
+			result.channel_wait = true;
 			break;
 		}
 		if (result.steps >= max_steps)

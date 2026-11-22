@@ -20,6 +20,7 @@ struct SpuRunResult
 	// `STOPPED_BY_*` bit, while a halt sets `STOPPED_BY_HALT`
 	// (`SPUThread.cpp:1385` versus `:6962`).
 	bool stop_requested = false;
+	bool channel_wait = false;
 	u32 signal = 0;
 	u32 illegal_pc = 0;
 	u64 steps = 0;

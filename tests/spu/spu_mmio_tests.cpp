@@ -963,6 +963,26 @@ TEST(SpuMmio, WritingAFullInMboxIsAcceptedAndDropped)
 	EXPECT_EQ(f.state.in_mbox[3], 0x1003u);
 }
 
+TEST(SpuMmio, InMboxWriteClearsChannelWaitOnlyWhenPushSucceeds)
+{
+	Fixture f;
+
+	f.state.status = kSpuStatusRunning | kSpuStatusWaitingForChannel;
+	ASSERT_EQ(f.write(reg::kSpuInMbox, 0xA5A5A5A5u), AccessResult::ok);
+	EXPECT_EQ(f.state.in_mbox_count, 1u);
+	EXPECT_FALSE(f.state.channel_waiting());
+	EXPECT_NE(f.state.status & kSpuStatusRunning, 0u);
+
+	for (int i = 1; i < 4; i++)
+	{
+		ASSERT_EQ(f.write(reg::kSpuInMbox, 0xA5A5A5A5u + i), AccessResult::ok);
+	}
+	f.state.status |= kSpuStatusWaitingForChannel;
+	ASSERT_EQ(f.write(reg::kSpuInMbox, 0xFFFFFFFFu), AccessResult::ok);
+	EXPECT_EQ(f.state.in_mbox_count, 4u);
+	EXPECT_TRUE(f.state.channel_waiting());
+}
+
 // ---------------------------------------------------------------------------
 // Run control, status, NPC
 // ---------------------------------------------------------------------------

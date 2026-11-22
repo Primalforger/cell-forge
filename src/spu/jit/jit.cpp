@@ -865,6 +865,11 @@ SpuRunResult spu_run_jit(SpuState& state, u64 max_steps)
 			state.npc = state.pc | (state.interrupt_enabled ? 1u : 0u);
 			break;
 		}
+		if (state.channel_waiting())
+		{
+			result.channel_wait = true;
+			break;
+		}
 		if (result.steps >= max_steps)
 		{
 			result.step_limit = true;

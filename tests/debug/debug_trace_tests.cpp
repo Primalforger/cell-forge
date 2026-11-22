@@ -15,6 +15,7 @@
 #include "../../src/ppu/state.h"
 #include "../../src/spu/interpreter.h"
 #include "../../src/spu/mfc.h"
+#include "../../src/spu/mmio.h"
 #include "../../src/spu/state.h"
 #include "../spu/test_helpers.h"
 
@@ -233,6 +234,33 @@ TEST(DebugTrace, MailboxPushAndPopAreRecorded)
 	EXPECT_EQ(entries[1].b, 0x2222u);
 	EXPECT_EQ(entries.back().a, 3u);
 	EXPECT_EQ(entries.back().detail, "pop");
+}
+
+TEST(DebugTrace, InboundMailboxWakeIsRecorded)
+{
+	using namespace cellforge::spu;
+	SpuState state;
+
+	TraceConfig config;
+	config.mailbox = true;
+	TraceRecorder trace(config);
+	state.trace = &trace;
+	state.trace_slot = 3;
+	SpuControlRegisters device(state, 0);
+
+	state.status = kSpuStatusRunning | kSpuStatusWaitingForChannel;
+	const std::uint32_t ea = cellforge::memory::kRawSpuBase + cellforge::memory::kSpuLsSize +
+	                         reg::kSpuInMbox;
+	ASSERT_TRUE(device.write_reg(ea, 0x1234u));
+	EXPECT_FALSE(state.channel_waiting());
+
+	const auto& entries = trace.buffer(Stream::Mailbox).entries();
+	ASSERT_GE(entries.size(), 1u);
+	EXPECT_EQ(entries.back().a, 0u);
+	EXPECT_EQ(entries.back().b, 0x1234u);
+	EXPECT_EQ(entries.back().c, 3u);
+	EXPECT_EQ(entries.back().d, 1u);
+	EXPECT_EQ(entries.back().detail, "wake");
 }
 
 TEST(DebugTrace, SyscallDispatchIsRecorded)

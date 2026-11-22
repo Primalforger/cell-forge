@@ -487,6 +487,11 @@ spu::SpuRunResult run_spu_with_debug(spu::SpuState& state, std::uint64_t max_ste
 			total.step_limit = true;
 			break;
 		}
+		if (state.channel_waiting())
+		{
+			total.channel_wait = true;
+			break;
+		}
 		if (!debug.spu_breakpoints.empty() && contains_address(debug.spu_breakpoints, state.pc))
 		{
 			r.debug_breakpoint_hit = true;

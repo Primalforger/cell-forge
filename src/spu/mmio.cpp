@@ -223,11 +223,14 @@ bool SpuControlRegisters::write_reg(std::uint32_t ea, std::uint32_t value)
 		return true;
 
 	case reg::kSpuInMbox:
-		// A full mailbox is not an error: the reference pushes, and only asks the
-		// CPU to retry if the push did not complete (`RawSPUThread.cpp:366-372`).
-		// We have no CPU thread to wake, so the value is dropped, which is what
-		// "did not complete" means here.
-		state_->push_in_mailbox(value);
+		if (state_->push_in_mailbox(value))
+		{
+			if (state_->trace != nullptr)
+			{
+				state_->trace->record(debug::Stream::Mailbox, 0, value, state_->trace_slot, 1,
+				                      "wake");
+			}
+		}
 		return true;
 
 	case reg::kSpuRunCntl:

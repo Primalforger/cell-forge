@@ -94,18 +94,20 @@ exposing host sockets. This snapshot follows the repository state on
 
 ## Active slice
 
-SPU-05 - Inventory unimplemented channel, mailbox, event, and instruction behavior from real program traces.
+SPU-06 - Complete channel/mailbox semantics, including blocking, wakeup, status, and interrupt interactions.
 
-Conservative acceptance recorded before implementation: inventory current SPU
-decoder/interpreter/reference opcode names, channel/mailbox/event state, synthetic trace
-coverage, and direct trace evidence; separate direct trace evidence from the static
-reference inventory. This is a documentation-only slice; it must not add broad
-compatibility claims, performance claims, new dependencies, runtime coupling, capture
-artifacts, benchmark TSV schema changes, or speculative behavior.
+Conservative acceptance recorded before implementation: implement one narrow channel
+behavior at a time, with focused interpreter, JIT-parity, MMIO, and trace tests where
+applicable. The slice must not add broad compatibility claims, performance claims, new
+dependencies, runtime coupling, capture artifacts, benchmark TSV schema changes, or
+speculative behavior.
 
-Current status: decoder, interpreter, and RPCS3 SPU opcode names match at 199 real
-opcodes; channel/mailbox/event behavior has synchronous models and synthetic tests but no
-stored real-program trace. PPU-05 remains open only for deferred broad VMX parity.
+Current partial progress: `RDCH` on `IN_MAILBOX` now leaves `rt`/`pc` unchanged and sets
+`kSpuStatusWaitingForChannel` when the mailbox is empty. A successful inbound push clears
+the wait, emits a `Mailbox` wake trace, and the next `spu_run`/`spu_run_jit` resumes the
+same instruction. `SpuRunResult::channel_wait` distinguishes this from halt/stop. Full
+`WRCH` blocking, other channel waits, and interrupt delivery remain deferred. PPU-05
+remains open only for deferred broad VMX parity.
 
 ## Last completed slice
 
@@ -1921,7 +1923,9 @@ matches the CPU reference within the documented tolerance, and a
   channel/mailbox/event models, synthetic trace coverage, and the absence of stored real
   SPU runtime traces.
 - [ ] SPU-06 — Complete channel/mailbox semantics, including blocking, wakeup,
-  status, and interrupt interactions.
+  status, and interrupt interactions. Partial: `RDCH` on `IN_MAILBOX` blocks on an empty
+  mailbox and wakes on a successful inbound push, with interpreter/JIT parity and trace
+  coverage; full `WRCH` blocking, other channel waits, and interrupt delivery remain.
 - [ ] SPU-07 — Add a shared SPU IR used by interpreter, CPU JIT, and future CUDA
   translation rather than maintaining separate semantic paths.
 - [ ] SPU-08 — Add full-state differential comparisons covering registers,

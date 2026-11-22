@@ -36,6 +36,7 @@ void expect_same(const char* tag, const SpuRunResult& i, const SpuRunResult& j, 
 	EXPECT_EQ(i.halted, j.halted) << tag;
 	EXPECT_EQ(i.illegal, j.illegal) << tag;
 	EXPECT_EQ(i.step_limit, j.step_limit) << tag;
+	EXPECT_EQ(i.channel_wait, j.channel_wait) << tag;
 	EXPECT_EQ(i.illegal_pc, j.illegal_pc) << tag;
 	EXPECT_EQ(i.signal, j.signal) << tag;
 	EXPECT_EQ(i.steps, j.steps) << tag;
@@ -570,4 +571,33 @@ TEST(SpuJit, HaltConditionParity)
 		EXPECT_EQ(3u, ri.steps) << "seed=" << seed;
 		EXPECT_EQ(kProg + 4 * 3u, a.pc) << "seed=" << seed;
 	}
+}
+
+TEST(SpuJit, ChannelWaitParity)
+{
+	const std::vector<u32> prog = {enc3(SpuOpcode::RDCH, 3, spuch::IN_MAILBOX, 0),
+	                               opcode_field(SpuOpcode::NOP) << 21, stop_word()};
+	SpuState a;
+	SpuState b;
+	write_prog(a, prog);
+	write_prog(b, prog);
+	a.pc = kProg;
+	b.pc = kProg;
+
+	const SpuRunResult ri = spu_run(a, 16);
+	const SpuRunResult rj = spu_run_jit(b, 16);
+	expect_same("wait", ri, rj, a, b);
+	EXPECT_TRUE(ri.channel_wait);
+	EXPECT_EQ(0u, ri.steps);
+	EXPECT_EQ(kProg, a.pc);
+
+	ASSERT_TRUE(a.push_in_mailbox(0x12345678u));
+	ASSERT_TRUE(b.push_in_mailbox(0x12345678u));
+	const SpuRunResult ri2 = spu_run(a, 16);
+	const SpuRunResult rj2 = spu_run_jit(b, 16);
+	expect_same("wake", ri2, rj2, a, b);
+	EXPECT_FALSE(ri2.channel_wait);
+	EXPECT_TRUE(ri2.halted);
+	EXPECT_EQ(3u, ri2.steps);
+	EXPECT_EQ(0x12345678u, a.r[3].u32(3));
 }
