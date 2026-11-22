@@ -712,6 +712,31 @@ TEST(PpuLoadStore, VectorByteArithmetic)
 	EXPECT_EQ(s.vr[3][1], 0x060708097e0bfc0dull);
 }
 
+TEST(PpuLoadStore, VectorByteBitAndOctetShifts)
+{
+	MemorySpace mem;
+	PpuState s{mem};
+
+	s.vr[4] = {0x0001020304050607ull, 0x08090a0b0c0d0e0full};
+	s.vr[5] = {0x0102030405060708ull, 0x0000000000000007ull};
+	auto r = run_inst(s, vx_form(0x104, 3, 4, 5));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.vr[3][0], 0x0004103080400007ull);
+	EXPECT_EQ(s.vr[3][1], 0x08090a0b0c0d0e80ull);
+
+	s.vr[5] = {0x0000000000000000ull, 0x0000000000000002ull};
+	r = run_inst(s, vx_form(0x40c, 3, 4, 5));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.vr[3][0], 0x0203040506070809ull);
+	EXPECT_EQ(s.vr[3][1], 0x0a0b0c0d0e0f0000ull);
+
+	s.vr[5] = {0x0000000000000000ull, 0x00000000000000ffull};
+	r = run_inst(s, vx_form(0x40c, 3, 4, 5));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.vr[3][0], 0x0f00000000000000ull);
+	EXPECT_EQ(s.vr[3][1], 0x0000000000000000ull);
+}
+
 TEST(PpuLoadStore, VectorByteModuloSubtraction)
 {
 	MemorySpace mem;

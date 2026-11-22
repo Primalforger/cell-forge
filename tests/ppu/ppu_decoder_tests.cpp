@@ -289,6 +289,27 @@ TEST(PpuDecoder, VXHalfwordSumSaturation)
 	EXPECT_EQ(decoded.rb, 5u);
 }
 
+TEST(PpuDecoder, VXByteBitAndOctetShifts)
+{
+	const u32 bit = vx_form(0x104, 3, 4, 5);
+	EXPECT_EQ(bit, 0x10642904u);
+	const auto decoded_bit = ppu_decode(bit);
+	EXPECT_EQ(decoded_bit.op, PpuOpcode::VSLB);
+	EXPECT_EQ(decoded_bit.xo, 0x104u);
+	EXPECT_EQ(decoded_bit.rd, 3u);
+	EXPECT_EQ(decoded_bit.ra, 4u);
+	EXPECT_EQ(decoded_bit.rb, 5u);
+
+	const u32 octet = vx_form(0x40c, 3, 4, 5);
+	EXPECT_EQ(octet, 0x10642c0cu);
+	const auto decoded_octet = ppu_decode(octet);
+	EXPECT_EQ(decoded_octet.op, PpuOpcode::VSLO);
+	EXPECT_EQ(decoded_octet.xo, 0x40cu);
+	EXPECT_EQ(decoded_octet.rd, 3u);
+	EXPECT_EQ(decoded_octet.ra, 4u);
+	EXPECT_EQ(decoded_octet.rb, 5u);
+}
+
 TEST(PpuDecoder, MutatedOpcodeFieldsFallBackToUnk)
 {
 	const u32 unused_primaries[] = {0x00u, 0x01u, 0x05u, 0x06u, 0x09u, 0x13u, 0x16u};

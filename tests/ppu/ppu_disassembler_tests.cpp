@@ -72,6 +72,15 @@ TEST(PpuDisassembler, FormatsVectorByteArithmetic)
     EXPECT_TRUE(contains(sub, "VSUBUBS v3,v4,v5"));
 }
 
+TEST(PpuDisassembler, FormatsVectorByteBitAndOctetShifts)
+{
+    const std::string bit = ppu_disassemble(vx_form(0x104, 3, 4, 5));
+    EXPECT_TRUE(contains(bit, "VSLB v3,v4,v5"));
+
+    const std::string octet = ppu_disassemble(vx_form(0x40c, 3, 4, 5));
+    EXPECT_TRUE(contains(octet, "VSLO v3,v4,v5"));
+}
+
 TEST(PpuDisassembler, FormatsVectorByteModuloSubtraction)
 {
     const std::string sub = ppu_disassemble(vx_form(0x400, 3, 4, 5));

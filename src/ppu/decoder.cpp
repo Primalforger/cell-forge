@@ -110,6 +110,8 @@ PpuInstruction ppu_decode(u32 w)
 		case 0x648: i.op = PpuOpcode::VSUM4SHS; break;
 		case 0x38c: i.op = PpuOpcode::VSPLTISW; break;
 		case 0x34a: i.op = PpuOpcode::VCFSX; break;
+		case 0x104: i.op = PpuOpcode::VSLB; break;
+		case 0x40c: i.op = PpuOpcode::VSLO; break;
 		case 0x184: i.op = PpuOpcode::VSLW; break;
 		case 0x28c: i.op = PpuOpcode::VSPLTW; break;
 		case 0x00a: i.op = PpuOpcode::VADDFP; break;

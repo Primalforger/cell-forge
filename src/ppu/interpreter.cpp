@@ -3077,6 +3077,33 @@ bool op_VSUM4SHS(PpuState& s, const PpuInstruction& op)
 	return true;
 }
 
+bool op_VSLB(PpuState& s, const PpuInstruction& op)
+{
+	const std::array<u8, 16> a = vr_bytes(s.vr[op.ra]);
+	const std::array<u8, 16> b = vr_bytes(s.vr[op.rb]);
+	std::array<u8, 16> out{};
+	for (u32 i = 0; i < 16; ++i)
+	{
+		out[i] = static_cast<u8>(a[i] << (b[i] & 7u));
+	}
+	s.vr[op.rd] = vr_from_bytes(out);
+	return true;
+}
+
+bool op_VSLO(PpuState& s, const PpuInstruction& op)
+{
+	const std::array<u8, 16> a = vr_bytes(s.vr[op.ra]);
+	const std::array<u8, 16> b = vr_bytes(s.vr[op.rb]);
+	std::array<u8, 16> out{};
+	const u32 shift = b[15] & 0x0fu;
+	for (u32 i = 0; i < 16; ++i)
+	{
+		out[i] = i + shift < 16 ? a[i + shift] : u8{0};
+	}
+	s.vr[op.rd] = vr_from_bytes(out);
+	return true;
+}
+
 bool op_VSLW(PpuState& s, const PpuInstruction& op)
 {
 	const std::array<u32, 4> a = vr_words(s.vr[op.ra]);
@@ -3480,7 +3507,7 @@ bool dispatch(PpuState& s, const PpuInstruction& op)
 		CASE2(DCBT, op_DC); CASE2(DCBTST, op_DC); CASE2(ICBI, op_DC);
 		CASE(VXOR); CASE(VOR); CASE(VADDUBM); CASE(VSUBUBM); CASE(VSUBUBS); CASE(VSUM4SHS);
 		CASE(VSPLTISW); CASE(VCFSX); CASE(VSLDOI);
-		CASE(VSLW); CASE(VSPLTW); CASE(VADDFP); CASE(VMADDFP); CASE(VNMSUBFP);
+		CASE(VSLB); CASE(VSLO); CASE(VSLW); CASE(VSPLTW); CASE(VADDFP); CASE(VMADDFP); CASE(VNMSUBFP);
 		CASE(VRSQRTEFP); CASE(VREFP); CASE(VSUBFP); CASE(VPERM); CASE(VANDC);
 		CASE(VSEL); CASE(VCMPEQFP);
 		CASE(VCMPGTFP); CASE(VMRGHW); CASE(VMRGLW);
