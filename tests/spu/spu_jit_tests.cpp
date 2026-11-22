@@ -982,6 +982,30 @@ TEST(SpuJit, DecRRdchNoWaitParity)
 	EXPECT_EQ(b.r[3].u32(3), 5000u);
 }
 
+TEST(SpuJit, TagMaskReadParity)
+{
+	SpuState a;
+	SpuState b;
+	for (SpuState* s : {&a, &b})
+	{
+		write_prog(*s, {enc3(SpuOpcode::RCHCNT, 3, spuch::MFC_RD_TAG_MASK, 0),
+		                enc3(SpuOpcode::RDCH, 4, spuch::MFC_RD_TAG_MASK, 0),
+		                enc3(SpuOpcode::RCHCNT, 5, spuch::MFC_RD_TAG_MASK, 0), 6u});
+		spu_write_channel(*s, spuch::MFC_WR_TAG_MASK, 0xA5u);
+		s->pc = kProg;
+	}
+
+	SpuRunResult ri = spu_run(a, 3);
+	SpuRunResult rj = spu_run_jit(b, 3);
+	expect_same("tag-mask-read", ri, rj, a, b);
+	EXPECT_EQ(a.r[3].u32(3), 1u);
+	EXPECT_EQ(b.r[3].u32(3), 1u);
+	EXPECT_EQ(a.r[4].u32(3), 0xA5u);
+	EXPECT_EQ(b.r[4].u32(3), 0xA5u);
+	EXPECT_EQ(a.r[5].u32(3), 1u);
+	EXPECT_EQ(b.r[5].u32(3), 1u);
+}
+
 TEST(SpuJit, MfcCommandCountStalledListParity)
 {
 	SpuState a;

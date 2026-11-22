@@ -455,6 +455,8 @@ u32 spu_read_channel(SpuState& s, u32 ch)
 		return s.interrupt_enabled ? 1u : 0u;
 	case spuch::SRR0_R:
 		return s.srr0;
+	case spuch::MFC_RD_TAG_MASK:
+		return s.mfc_tag_mask;
 	case spuch::MFC_RD_TAG_STAT:
 	{
 		const u32 v = s.mfc_tag_stat_valid ? s.mfc_tag_stat : 0;
@@ -660,6 +662,7 @@ u32 spu_channel_count(SpuState& s, u32 ch)
 	case spuch::MACH_STAT:
 	case spuch::SRR0_W:
 	case spuch::SRR0_R:
+	case spuch::MFC_RD_TAG_MASK:
 	case spuch::MFC_LSA:
 	case spuch::MFC_EAH:
 	case spuch::MFC_EAL:

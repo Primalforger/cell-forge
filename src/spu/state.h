@@ -109,6 +109,7 @@ inline constexpr u32 SIG_NOTIFY_2 = 4; // R  signal notification register 2
 inline constexpr u32 DEC_W = 7;        // W  decrementer
 inline constexpr u32 DEC_R = 8;        // R  decrementer
 inline constexpr u32 EVENT_MASK_R = 11;// R  event mask
+inline constexpr u32 MFC_RD_TAG_MASK = 12;
 inline constexpr u32 MACH_STAT = 13;   // R  SPU run status
 inline constexpr u32 SRR0_W = 14;      // W  machine state save/restore register
 inline constexpr u32 SRR0_R = 15;      // R  machine state save/restore register

@@ -523,6 +523,20 @@ TEST(SpuMfc, TheTagStatusReadIsPinnedThroughRdch)
 // Tags / event status
 // ---------------------------------------------------------------------------
 
+TEST(SpuMfc, TagMaskReadIsNonConsuming)
+{
+	SpuState st;
+	EXPECT_EQ(spu_channel_count(st, spuch::MFC_RD_TAG_MASK), 1u);
+	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_TAG_MASK), 0u);
+
+	spu_write_channel(st, spuch::MFC_WR_TAG_MASK, 0xA5u);
+	EXPECT_EQ(spu_channel_count(st, spuch::MFC_RD_TAG_MASK), 1u);
+	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_TAG_MASK), 0xA5u);
+	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_TAG_MASK), 0xA5u);
+	EXPECT_EQ(spu_channel_count(st, spuch::MFC_RD_TAG_MASK), 1u);
+	EXPECT_FALSE(st.channel_waiting());
+}
+
 TEST(SpuMfc, TagUpdateAnyFillsTagStat)
 {
 	SpuState st;
