@@ -648,24 +648,52 @@ TEST(SpuMfc, EventMaskAndAck)
 // Signal notifications
 // ---------------------------------------------------------------------------
 
-TEST(SpuMfc, SndSigDeliversEalToSignalRegister)
+TEST(SpuMfc, SndSigUsesSignalNotifyEalAndLocalStoreWord)
 {
 	SpuState st;
 	MemorySpace mem;
 	st.attach_memory(&mem);
 
+	st.ls.write_word(0x40, 0x12345678u);
+	spu_write_channel(st, spuch::MFC_LSA, 0x40);
+	spu_write_channel(st, spuch::MFC_SIZE, 4);
+	spu_write_channel(st, spuch::MFC_EAL, 0xE005400Cu);
 	spu_write_channel(st, spuch::MFC_CMD, mfccmd::SNDSIG);
-	// EAL bit 16 selects signal register 1 vs 2.
 	EXPECT_TRUE(st.sig_notify_1_ready);
-	EXPECT_EQ(st.sig_notify_1, 0u);
+	EXPECT_EQ(st.sig_notify_1, 0x12345678u);
 	EXPECT_NE(st.event_status & spevent::SIGNAL_1, 0u);
+	EXPECT_EQ(st.event_status & spevent::SIGNAL_2, 0u);
 
 	spu_write_channel(st, spuch::EVENT_ACK, spevent::SIGNAL_1);
-	spu_write_channel(st, spuch::MFC_EAL, 0x00010000);
+	st.ls.write_word(0x80, 0xABCDEF01u);
+	spu_write_channel(st, spuch::MFC_LSA, 0x80);
+	spu_write_channel(st, spuch::MFC_SIZE, 4);
+	spu_write_channel(st, spuch::MFC_EAL, 0xF005C00Cu);
 	spu_write_channel(st, spuch::MFC_CMD, mfccmd::SNDSIG);
 	EXPECT_TRUE(st.sig_notify_2_ready);
-	EXPECT_EQ(st.sig_notify_2, 0x00010000u);
+	EXPECT_EQ(st.sig_notify_2, 0xABCDEF01u);
 	EXPECT_NE(st.event_status & spevent::SIGNAL_2, 0u);
+	EXPECT_EQ(st.event_status & spevent::SIGNAL_1, 0u);
+}
+
+TEST(SpuMfc, SndSigWithNonSignalEalDoesNormalPut)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	st.ls.write_word(0x40, 0xDEADBEEFu);
+	spu_write_channel(st, spuch::MFC_LSA, 0x40);
+	spu_write_channel(st, spuch::MFC_SIZE, 4);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00100000);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::SNDSIG);
+
+	u32 value = 0;
+	EXPECT_EQ(mem.read_u32(0x00100000, value), cellforge::memory::AccessResult::ok);
+	EXPECT_EQ(value, 0xDEADBEEFu);
+	EXPECT_FALSE(st.sig_notify_1_ready);
+	EXPECT_FALSE(st.sig_notify_2_ready);
+	EXPECT_EQ(st.event_status, 0u);
 }
 
 // ---------------------------------------------------------------------------

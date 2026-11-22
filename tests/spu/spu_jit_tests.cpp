@@ -1054,6 +1054,42 @@ TEST(SpuJit, MachStatChannelParity)
 	EXPECT_EQ(b.r[5].u32(3), 1u);
 }
 
+TEST(SpuJit, SndSigChannelParity)
+{
+	SpuState a;
+	SpuState b;
+	MemorySpace ma;
+	MemorySpace mb;
+	for (SpuState* s : {&a, &b})
+	{
+		MemorySpace& mem = s == &a ? ma : mb;
+		s->attach_memory(&mem);
+		s->ls.write_word(0x40, 0x12345678u);
+		write_prog(*s, {enc3(SpuOpcode::WRCH, 3, spuch::MFC_LSA, 0),
+		                enc3(SpuOpcode::WRCH, 4, spuch::MFC_EAL, 0),
+		                enc3(SpuOpcode::WRCH, 5, spuch::MFC_SIZE, 0),
+		                enc3(SpuOpcode::WRCH, 6, spuch::MFC_CMD, 0),
+		                enc3(SpuOpcode::RDCH, 7, spuch::SIG_NOTIFY_1, 0), 6u});
+		s->r[3] = VRegBuilder().w3(0x40);
+		s->r[4] = VRegBuilder().w3(0xE005400Cu);
+		s->r[5] = VRegBuilder().w3(4);
+		s->r[6] = VRegBuilder().w3(mfccmd::SNDSIG);
+		s->pc = kProg;
+	}
+
+	SpuRunResult ri = spu_run(a, 5);
+	SpuRunResult rj = spu_run_jit(b, 5);
+	expect_same("sndsig-channel", ri, rj, a, b);
+	EXPECT_EQ(a.r[7].u32(3), 0x12345678u);
+	EXPECT_EQ(b.r[7].u32(3), 0x12345678u);
+	EXPECT_FALSE(a.sig_notify_1_ready);
+	EXPECT_FALSE(b.sig_notify_1_ready);
+	EXPECT_NE(a.event_status & spevent::SIGNAL_1, 0u);
+	EXPECT_NE(b.event_status & spevent::SIGNAL_1, 0u);
+	EXPECT_FALSE(a.sig_notify_2_ready);
+	EXPECT_FALSE(b.sig_notify_2_ready);
+}
+
 TEST(SpuJit, MfcCommandCountStalledListParity)
 {
 	SpuState a;

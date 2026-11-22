@@ -10,6 +10,28 @@ namespace cellforge::spu {
 namespace {
 
 constexpr u32 kLsSize = 0x40000;
+constexpr u32 kSpuSnr1Offset = 0x5400Cu;
+constexpr u32 kSpuSnr2Offset = 0x5C00Cu;
+
+bool signal_notify_target(u32 eal, bool& second)
+{
+	if (eal < memory::kRawSpuBase)
+	{
+		return false;
+	}
+	const u32 offset = eal & (memory::kRawSpuOffset - 1);
+	if (offset == kSpuSnr1Offset)
+	{
+		second = false;
+		return true;
+	}
+	if (offset == kSpuSnr2Offset)
+	{
+		second = true;
+		return true;
+	}
+	return false;
+}
 
 // Classifies an MFC command byte. Barrier/fence/start bits do not change
 // behaviour in the synchronous reference model (ordering is trivially obeyed).
@@ -341,14 +363,15 @@ void spu_execute_mfc(SpuState& s, const MfcCommand& cmd)
 	}
 	case MfcKind::SndSig:
 	{
-		// Reference model: SNDSIG delivers the EAL value to the signal-notify
-		// register selected by bit 16 of EAL (0 -> register 1, 1 -> register 2).
-		// The reference routes this through the same `push_snr` a PPU write to
-		// `SPU_RdSigNotify1/2` uses, so the value store *and* the event latch live in
-		// `set_signal_notify` -- raising the event here instead would leave that one
-		// path out.
-		const bool second = (cmd.eal >> 16) & 1;
-		s.set_signal_notify(second, cmd.eal);
+		bool second = false;
+		if (signal_notify_target(cmd.eal, second))
+		{
+			s.set_signal_notify(second, s.ls.read_word(cmd.lsa));
+		}
+		else if (cmd.size != 0 && !spu_dma_transfer(s, false, cmd.lsa, cmd.eal, cmd.size))
+		{
+			return;
+		}
 		break;
 	}
 	case MfcKind::AtomicGetLlar:
