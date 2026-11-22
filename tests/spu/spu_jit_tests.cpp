@@ -875,6 +875,51 @@ TEST(SpuJit, EventStatRdchBlockParity)
 	EXPECT_FALSE(b.event_count);
 }
 
+TEST(SpuJit, ListStallRdchBlockParity)
+{
+	SpuState a;
+	SpuState b;
+	MemorySpace ma;
+	MemorySpace mb;
+	for (SpuState* s : {&a, &b})
+	{
+		MemorySpace& mem = s == &a ? ma : mb;
+		s->attach_memory(&mem);
+		stage_list_element(mem, 0x5000, 0x80, 16, 0x00100000);
+		stage_list_element(mem, 0x5008, 0, 16, 0x00100020);
+		write_prog(*s, {enc3(SpuOpcode::RDCH, 3, spuch::MFC_RD_LIST_STALL, 0), 6u});
+		s->pc = kProg;
+	}
+
+	SpuRunResult ri = spu_run(a, 4);
+	SpuRunResult rj = spu_run_jit(b, 4);
+	expect_same("list-stall-block", ri, rj, a, b);
+	EXPECT_TRUE(ri.channel_wait);
+	EXPECT_TRUE(rj.channel_wait);
+	EXPECT_TRUE(a.channel_waiting(SpuChannelWaitKind::ListStall));
+	EXPECT_TRUE(b.channel_waiting(SpuChannelWaitKind::ListStall));
+
+	for (SpuState* s : {&a, &b})
+	{
+		spu_write_channel(*s, spuch::MFC_LSA, 0x3000);
+		spu_write_channel(*s, spuch::MFC_EAL, 0x5000);
+		spu_write_channel(*s, spuch::MFC_SIZE, 16);
+		spu_write_channel(*s, spuch::MFC_TAGID, 2);
+		spu_write_channel(*s, spuch::MFC_CMD, mfccmd::PUTL);
+	}
+	expect_same("list-stall-publish", ri, rj, a, b);
+	EXPECT_FALSE(a.channel_waiting());
+	EXPECT_FALSE(b.channel_waiting());
+
+	ri = spu_run(a, 4);
+	rj = spu_run_jit(b, 4);
+	expect_same("list-stall-wake", ri, rj, a, b);
+	EXPECT_EQ(a.r[3].u32(3), 0x5008u);
+	EXPECT_EQ(b.r[3].u32(3), 0x5008u);
+	EXPECT_FALSE(a.mfc_stall_stat_valid);
+	EXPECT_FALSE(b.mfc_stall_stat_valid);
+}
+
 TEST(SpuJit, ListStallAckRedispatchParity)
 {
 	const u32 vector = kProg + 0x80;

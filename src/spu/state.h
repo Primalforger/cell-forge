@@ -36,6 +36,7 @@ enum class SpuChannelWaitKind
 	SigNotify2,
 	TagStat,
 	EventStat,
+	ListStall,
 };
 
 // `SPU_RunCntl_offs` request values (`SPUThread.h:121-122`).

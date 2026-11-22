@@ -127,8 +127,10 @@ completed tags or an armed `UPDATE_ALL` whose completed tags equal the new mask;
 while no status is valid, `RCHCNT` reports validity without blocking, and `UPDATE_IMMEDIATE`
 publishes zero as a valid status. `RDCH` from `EVENT_STAT` blocks while no masked event is pending;
 `RCHCNT` reports the pending flag without blocking, and a masked event latch, event-mask write, or
-acknowledge that leaves a masked event re-arms it. Asynchronous MFC completion, decrementer wait,
-remaining channel waits, and PPU class-2 routing remain deferred.
+acknowledge that leaves a masked event re-arms it. `RDCH` from `MFC_RD_LIST_STALL` blocks while no
+stall status is valid, wakes when a list stall publishes its resume address, and is not woken by a
+later stall acknowledge. Asynchronous MFC completion, decrementer wait, remaining channel waits, and
+PPU class-2 routing remain deferred.
 PPU-05 remains open only for deferred broad VMX parity.
 
 ## Last completed slice
@@ -1952,7 +1954,8 @@ matches the CPU reference within the documented tolerance, and a
   interpreter/JIT parity and PPU proxy `SNDSIG` wakes it; armed `MFC_WR_TAG_MASK` tag updates
   and invalid `MFC_WR_TAG_UPDATE` writes have direct and JIT-parity coverage; `MFC_RD_TAG_STAT`
   blocking/wake and valid-zero publication have direct and JIT-parity coverage; `EVENT_STAT` RDCH
-  blocking/wake has direct, JIT-parity, and MMIO coverage; asynchronous MFC completion, decrementer
+  blocking/wake has direct, JIT-parity, and MMIO coverage; `MFC_RD_LIST_STALL` blocking/wake and
+  no-wake-on-acknowledge have direct and JIT-parity coverage; asynchronous MFC completion, decrementer
   wait, remaining channel waits, and PPU class-2 routing remain.
 - [ ] SPU-07 — Add a shared SPU IR used by interpreter, CPU JIT, and future CUDA
   translation rather than maintaining separate semantic paths.

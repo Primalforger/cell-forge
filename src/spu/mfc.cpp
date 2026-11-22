@@ -87,6 +87,14 @@ void publish_tag_stat(SpuState& s, u32 value)
 	set_event(s, spevent::DMA_TAG_STATUS_UPDATE);
 }
 
+void publish_list_stall(SpuState& s, u32 ea)
+{
+	s.mfc_stall_stat_valid = true;
+	s.mfc_stall_ea = ea;
+	s.clear_channel_wait(SpuChannelWaitKind::ListStall);
+	set_event(s, spevent::DMA_CMD_STALL_NOTIFY);
+}
+
 // The derived events: a lost lock-line reservation and a decrementer underflow.
 // Neither is only latched on the command that causes it -- the reference derives
 // both from live state on every event collection (`get_events`,
@@ -263,12 +271,10 @@ void spu_process_list(SpuState& s, const MfcCommand& cmd, bool is_get, u32 list_
 			// processing pauses before the next element. The resume point is the
 			// following element (mirrors RPCS3's item_ptr advance).
 			s.mfc_list_stalled = true;
-			s.mfc_stall_stat_valid = true;
-			s.mfc_stall_ea = ea;
+			publish_list_stall(s, ea);
 			s.mfc_stall_lsa = lsa_cursor;
 			s.mfc_stall_bytes_left = bytes_left;
 			s.mfc_stall_cmd = cmd;
-			set_event(s, spevent::DMA_CMD_STALL_NOTIFY);
 			return;
 		}
 	}

@@ -412,6 +412,64 @@ TEST(SpuMfc, TheStallStatusReadConsumesThePendingFlagOnARunningSpu)
 	EXPECT_FALSE(st.mfc_list_stalled);
 }
 
+TEST(SpuMfc, ListStallRdchBlocksUntilStatusIsPublished)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+	stage_list_element(mem, 0x5000, 0x80, 16, 0x00100000);
+	stage_list_element(mem, 0x5008, 0, 16, 0x00100020);
+
+	run_inst(st, enc3(SpuOpcode::RCHCNT, 12, spuch::MFC_RD_LIST_STALL, 0));
+	EXPECT_EQ(st.r[12].u32(3), 0u);
+	EXPECT_FALSE(st.channel_waiting());
+
+	run_inst(st, enc3(SpuOpcode::RDCH, 11, spuch::MFC_RD_LIST_STALL, 0));
+	EXPECT_TRUE(st.channel_waiting(SpuChannelWaitKind::ListStall));
+	EXPECT_EQ(st.pc, 0u);
+	EXPECT_EQ(st.r[11].u32(3), 0u);
+
+	spu_write_channel(st, spuch::MFC_LSA, 0x3000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
+	spu_write_channel(st, spuch::MFC_SIZE, 16);
+	spu_write_channel(st, spuch::MFC_TAGID, 2);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTL);
+	EXPECT_FALSE(st.channel_waiting());
+	EXPECT_TRUE(st.mfc_list_stalled);
+	EXPECT_TRUE(st.mfc_stall_stat_valid);
+
+	run_inst(st, enc3(SpuOpcode::RDCH, 11, spuch::MFC_RD_LIST_STALL, 0));
+	EXPECT_EQ(st.r[11].u32(3), 0x5008u);
+	EXPECT_FALSE(st.channel_waiting());
+	EXPECT_FALSE(st.mfc_stall_stat_valid);
+	EXPECT_TRUE(st.mfc_list_stalled);
+}
+
+TEST(SpuMfc, ListStallAckDoesNotWakeAnUnreadStatusWait)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+	stage_list_element(mem, 0x5000, 0x80, 16, 0x00100000);
+	stage_list_element(mem, 0x5008, 0, 16, 0x00100020);
+
+	spu_write_channel(st, spuch::MFC_LSA, 0x3000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
+	spu_write_channel(st, spuch::MFC_SIZE, 16);
+	spu_write_channel(st, spuch::MFC_TAGID, 2);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTL);
+	ASSERT_TRUE(st.mfc_stall_stat_valid);
+
+	run_inst(st, enc3(SpuOpcode::RDCH, 11, spuch::MFC_RD_LIST_STALL, 0));
+	ASSERT_EQ(st.r[11].u32(3), 0x5008u);
+	run_inst(st, enc3(SpuOpcode::RDCH, 11, spuch::MFC_RD_LIST_STALL, 0));
+	ASSERT_TRUE(st.channel_waiting(SpuChannelWaitKind::ListStall));
+
+	spu_write_channel(st, spuch::MFC_WR_LIST_STALL_ACK, 2);
+	EXPECT_FALSE(st.mfc_list_stalled);
+	EXPECT_TRUE(st.channel_waiting(SpuChannelWaitKind::ListStall));
+}
+
 TEST(SpuMfc, TheTagStatusReadIsPinnedThroughRdch)
 {
 	SpuState st;
