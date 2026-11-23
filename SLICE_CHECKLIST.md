@@ -115,7 +115,7 @@ to the interpreter for `BI`, `BISL`, `IRET`, and `BISLED` so delivery stays iden
 `WRCH` on `OUT_INTR_MAILBOX` now blocks on a full interrupt mailbox and wakes only when a
 successful host-side pop drains it; the wake is traced on the SPU-side interrupt-mailbox
 stream. `WRCH` to `EVENT_MASK_W` or `EVENT_ACK` now redispatches a pending masked event
-through the LS:0 vector and does not treat WRCH operand e/d bits as interrupt-status bits.
+through the LS:0 vector and does not treat WRCH operand e/d bits as interrupt-status bits. `BISLED` now collects derived lost-reservation and decrementer events before testing event availability.
 `WRCH` to `MFC_CMD` also redispatches events raised by the synchronous command model,
 including tag completion and list stalls, while guarding faulted commands from vectoring.
 `WRCH` to `MFC_WR_LIST_STALL_ACK` redispatches tag events when an acknowledged list completes
@@ -1978,7 +1978,7 @@ matches the CPU reference within the documented tolerance, and a
   0x4000 with direct and JIT-parity coverage; `PUTQLLUC` writes without publishing atomic status with
 direct and JIT-parity coverage; `MFC_SDCRT` and `MFC_SDCRTST` no-ops and `MFC_SDCRZ` zero-fill have
 direct and JIT-parity coverage; `EVENT_STAT` RCHCNT collection of hidden lost-reservation and decrementer
-events has direct and JIT-parity coverage; full asynchronous MFC completion, deeper decrementer event fidelity,
+events and `BISLED` collection of those events have direct and JIT-parity coverage; full asynchronous MFC completion, deeper decrementer event fidelity,
   remaining channel waits, and PPU class-2 routing remain.
 - [ ] SPU-07 — Add a shared SPU IR used by interpreter, CPU JIT, and future CUDA
   translation rather than maintaining separate semantic paths.

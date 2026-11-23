@@ -1,11 +1,15 @@
 #include <cstdint>
+#include <cstring>
 
 #include <gtest/gtest.h>
 
+#include "../../src/memory/memory_space.h"
+#include "../../src/spu/mfc.h"
 #include "test_helpers.h"
 
 using namespace cellforge::spu;
 using namespace cellforge::spu::testutil;
+using cellforge::memory::MemorySpace;
 
 namespace {
 
@@ -320,12 +324,97 @@ TEST(SpuBranch, InterruptDelivery)
 		EXPECT_EQ(r.signal, 6u);
 		EXPECT_EQ(st.r[11], VReg::from32r(4));
 		EXPECT_EQ(st.pc, 0x04u);
-		EXPECT_EQ(st.srr0, 0u);
-		EXPECT_FALSE(st.interrupt_enabled);
+	EXPECT_EQ(st.srr0, 0u);
+	EXPECT_FALSE(st.interrupt_enabled);
 	}
 }
 
+TEST(SpuBranch, BisledCollectsLostReservationEvents)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	const u8 orig[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+	std::memcpy(mem.ptr(0x00008000), orig, sizeof(orig));
+	spu_write_channel(st, spuch::EVENT_MASK_W, spevent::LLR_LOST);
+	spu_write_channel(st, spuch::MFC_LSA, 0x3000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00008000);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::GETLLAR);
+	ASSERT_TRUE(mem.reservation_valid());
+
+	const u8 changed[16] = {9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9};
+	std::memcpy(mem.ptr(0x00008000), changed, sizeof(changed));
+	st.r[10] = VRegBuilder().w3(0x60);
+	st.ls.write_word(0x00, enc3(SpuOpcode::BISLED, 11, 10, 0));
+	st.ls.write_word(0x04, stop(6));
+	st.ls.write_word(0x60, stop(7));
+	st.pc = 0;
+
+	const SpuRunResult r = spu_run(st, 8);
+	EXPECT_TRUE(r.halted);
+	EXPECT_EQ(r.signal, 7u);
+	EXPECT_EQ(st.r[11], VReg::from32r(4));
+	EXPECT_EQ(st.pc, 0x60u);
+	EXPECT_NE(st.event_status & spevent::LLR_LOST, 0u);
+	EXPECT_FALSE(mem.reservation_valid());
+}
+
+TEST(SpuBranch, BisledCollectsDecrementerUnderflowEvents)
+{
+	SpuState st;
+	spu_write_channel(st, spuch::EVENT_MASK_W, spevent::DECREMENTER);
+	spu_write_channel(st, spuch::DEC_W, 5000);
+	st.dec_now = 6000;
+	st.r[10] = VRegBuilder().w3(0x60);
+	st.ls.write_word(0x00, enc3(SpuOpcode::BISLED, 11, 10, 0));
+	st.ls.write_word(0x04, stop(6));
+	st.ls.write_word(0x60, stop(7));
+	st.pc = 0;
+
+	const SpuRunResult r = spu_run(st, 8);
+	EXPECT_TRUE(r.halted);
+	EXPECT_EQ(r.signal, 7u);
+	EXPECT_EQ(st.r[11], VReg::from32r(4));
+	EXPECT_EQ(st.pc, 0x60u);
+	EXPECT_NE(st.event_status & spevent::DECREMENTER, 0u);
+	EXPECT_EQ(st.read_dec() >> 32, 0u);
+}
+
+TEST(SpuBranch, BisledDoesNotBranchOnCollectedButMaskedEvents)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	const u8 orig[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+	std::memcpy(mem.ptr(0x00008000), orig, sizeof(orig));
+	spu_write_channel(st, spuch::EVENT_MASK_W, 0);
+	spu_write_channel(st, spuch::MFC_LSA, 0x3000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00008000);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::GETLLAR);
+	ASSERT_TRUE(mem.reservation_valid());
+
+	const u8 changed[16] = {9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9};
+	std::memcpy(mem.ptr(0x00008000), changed, sizeof(changed));
+	st.r[10] = VRegBuilder().w3(0x60);
+	st.ls.write_word(0x00, enc3(SpuOpcode::BISLED, 11, 10, 0));
+	st.ls.write_word(0x04, stop(6));
+	st.ls.write_word(0x60, stop(7));
+	st.pc = 0;
+
+	const SpuRunResult r = spu_run(st, 8);
+	EXPECT_TRUE(r.halted);
+	EXPECT_EQ(r.signal, 6u);
+	EXPECT_EQ(st.r[11], VReg::from32r(4));
+	EXPECT_EQ(st.pc, 0x04u);
+	EXPECT_NE(st.event_status & spevent::LLR_LOST, 0u);
+	EXPECT_FALSE(st.event_count);
+	EXPECT_FALSE(mem.reservation_valid());
+}
+
 TEST(SpuBranch, IndirectConditionalBranch)
+
 {
 	// BIZ taken: rt word 0, ra word3 gives the target.
 	{

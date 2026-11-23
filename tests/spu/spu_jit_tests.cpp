@@ -1533,3 +1533,76 @@ TEST(SpuJit, InterruptDeliveryParity)
 		EXPECT_TRUE(a.event_count);
 	}
 }
+
+TEST(SpuJit, BisledDerivedEventCollectionParity)
+{
+	constexpr u32 kEnableInterrupts = 1u << 18;
+	const u32 handler = kProg + 0x20;
+	const u32 vector = kProg + 0x80;
+
+	{
+		const u8 orig[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+		const u8 changed[16] = {9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9};
+		SpuState a;
+		SpuState b;
+		MemorySpace ma;
+		MemorySpace mb;
+		for (SpuState* s : {&a, &b})
+		{
+			MemorySpace& mem = s == &a ? ma : mb;
+			s->attach_memory(&mem);
+			std::memcpy(mem.ptr(0x00008000), orig, sizeof(orig));
+			spu_write_channel(*s, spuch::EVENT_MASK_W, spevent::LLR_LOST);
+			spu_write_channel(*s, spuch::MFC_LSA, 0x3000);
+			spu_write_channel(*s, spuch::MFC_EAL, 0x00008000);
+			spu_write_channel(*s, spuch::MFC_CMD, mfccmd::GETLLAR);
+			s->ls.write_word(0, enc_ri16(SpuOpcode::BRA, 0, vector >> 2));
+			write_prog(*s, {enc3(SpuOpcode::BISLED, 11, 10, 0) | kEnableInterrupts, 6u});
+			s->ls.write_word(handler, 7u);
+			s->ls.write_word(vector, 8u);
+			s->r[10] = VRegBuilder().w3(handler);
+			s->pc = kProg;
+		}
+		std::memcpy(ma.ptr(0x00008000), changed, sizeof(changed));
+		std::memcpy(mb.ptr(0x00008000), changed, sizeof(changed));
+
+		const SpuRunResult ri = spu_run(a, 16);
+		const SpuRunResult rj = spu_run_jit(b, 16);
+		expect_same("interrupt-bisled-llr", ri, rj, a, b);
+		EXPECT_EQ(8u, ri.signal);
+		EXPECT_EQ(handler, a.srr0);
+		EXPECT_EQ(vector, a.pc);
+		EXPECT_NE(a.event_status & spevent::LLR_LOST, 0u);
+		EXPECT_NE(b.event_status & spevent::LLR_LOST, 0u);
+		EXPECT_FALSE(ma.reservation_valid());
+		EXPECT_FALSE(mb.reservation_valid());
+	}
+
+	{
+		SpuState a;
+		SpuState b;
+		for (SpuState* s : {&a, &b})
+		{
+			spu_write_channel(*s, spuch::EVENT_MASK_W, spevent::DECREMENTER);
+			spu_write_channel(*s, spuch::DEC_W, 5000);
+			s->dec_now = 6000;
+			s->ls.write_word(0, enc_ri16(SpuOpcode::BRA, 0, vector >> 2));
+			write_prog(*s, {enc3(SpuOpcode::BISLED, 11, 10, 0) | kEnableInterrupts, 6u});
+			s->ls.write_word(handler, 7u);
+			s->ls.write_word(vector, 8u);
+			s->r[10] = VRegBuilder().w3(handler);
+			s->pc = kProg;
+		}
+
+		const SpuRunResult ri = spu_run(a, 16);
+		const SpuRunResult rj = spu_run_jit(b, 16);
+		expect_same("interrupt-bisled-tm", ri, rj, a, b);
+		EXPECT_EQ(8u, ri.signal);
+		EXPECT_EQ(handler, a.srr0);
+		EXPECT_EQ(vector, a.pc);
+		EXPECT_NE(a.event_status & spevent::DECREMENTER, 0u);
+		EXPECT_NE(b.event_status & spevent::DECREMENTER, 0u);
+		EXPECT_EQ(a.read_dec() >> 32, 0u);
+		EXPECT_EQ(b.read_dec() >> 32, 0u);
+	}
+}

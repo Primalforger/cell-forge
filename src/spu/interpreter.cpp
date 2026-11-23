@@ -1437,7 +1437,7 @@ bool op_flow_bisled(SpuState& s, const SpuInstruction& op)
 {
 	const u32 target = spu_branch_target(word3(s, op.ra));
 	reg(s, op.rt) = VReg::from32r(spu_branch_target(s.pc + 4));
-	if (!s.event_count)
+	if (spu_channel_count(s, spuch::EVENT_STAT) == 0u)
 	{
 		return true;
 	}
