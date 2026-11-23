@@ -79,7 +79,7 @@ output now separates normal exit, unsupported import, memory fault, illegal
 instruction, deadlock, and step-limit terminations while retaining the existing
 process exit codes. The suite now exposes unit, component, integration, and
 differential tiers as labeled CTest targets and presets, with counts of 569,
-1,348, 114, and 13 covering all 2,044 existing tests without renaming any of
+1,349, 114, and 13 covering all 2,045 existing tests without renaming any of
 them. Mutation checks sweep PPU/SPU decoder fields, ELF header bounds, 64-bit
 endian round-trips, and SPU status lifecycles. Reusable differential harnesses
 now cover PPU/SPU interpreter-versus-JIT parity and generic CPU-reference frame
@@ -157,11 +157,19 @@ from the SPU channel requires size 4, routes exact signal-notification EALs to t
 the local-store word, and sends other EALs through the normal PUT path. Bulk PUT/GET and DMA-list commands
 reject sizes above 0x4000 before transferring data, `PUTQLLUC` writes without publishing atomic status,
 `MFC_SDCRT` and `MFC_SDCRTST` are accepted as exact no-ops, and `MFC_SDCRZ` zero-fills memory without
-reading the local store. Full asynchronous MFC completion, deeper
-decrementer event fidelity, remaining channel waits, and PPU class-2 routing remain deferred.
+reading the local store. PPU class-2 delivery now posts latched SPU status to the bound tag, invokes the handler with the
+establish arguments, and restores the saved PPU context on EOI. Full asynchronous MFC completion, deeper
+decrementer event fidelity, remaining channel waits, and dedicated parked interrupt-thread loops remain deferred.
 PPU-05 remains open only for deferred broad VMX parity.
 
 ## Last completed slice
+
+### SPU-06 - PPU class-2 delivery entry points.
+
+- [x] Added tag posting, status-driven class-2 collection, handler context save/restore, LV2 argument setup, and EOI completion in `src/kernel/kernel.cpp`.
+- [x] Added dispatch-level coverage for posting, entering the bound handler, and restoring the interrupted context.
+
+**Acceptance:** met for this delivery slice. Dedicated parked interrupt-thread loops remain deferred.
 
 ### SPU-05 - Inventory unimplemented channel, mailbox, event, and instruction behavior.
 
@@ -1994,7 +2002,7 @@ matches the CPU reference within the documented tolerance, and a
 direct and JIT-parity coverage; `MFC_SDCRT` and `MFC_SDCRTST` no-ops and `MFC_SDCRZ` zero-fill have
 direct and JIT-parity coverage; `EVENT_STAT` RCHCNT collection of hidden lost-reservation and decrementer
 events and `BISLED` collection of those events have direct and JIT-parity coverage. Full-faithful completion still requires event-mask fidelity, real MFC queue
-  occupancy/completion/stall state, remaining mailbox/event/wait semantics, live decrementer timebase, class-2 SPU status with PPU interrupt-thread dispatch,
+  occupancy/completion/stall state, remaining mailbox/event/wait semantics, live decrementer timebase, dedicated parked PPU interrupt-thread loops,
   mid-batch status publication, and emulator-generated golden trace evidence.
 - [ ] SPU-07 — Add a shared SPU IR used by interpreter, CPU JIT, and future CUDA
   translation rather than maintaining separate semantic paths.

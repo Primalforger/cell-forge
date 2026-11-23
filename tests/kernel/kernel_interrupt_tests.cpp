@@ -304,3 +304,80 @@ TEST(SyncRunInterrupt, EstablishRejectionsAndRebind)
 	ASSERT_EQ(k.int_tag_count(), 2u);
 	EXPECT_EQ(k.int_tag_at(0).handler, k.int_serv_at(1).id);
 }
+
+TEST(DispatchInterrupt, PostedInterruptEntersBoundHandler)
+{
+	MemorySpace mem;
+	program(mem, 0x400, {li(11, kSysPpuThreadYield), sc_inst()});
+	PpuKernel k;
+	{
+		PpuState s{mem};
+		s.gpr[3] = 0x2000;
+		setup_syscall(s, kSysInterruptTagCreate);
+		ASSERT_TRUE(k.dispatch(s).handled);
+	}
+	const u32 tag = rd32(mem.raw() + 0x2000);
+	put32(mem.raw() + 0x4000, 0);
+	put32(mem.raw() + 0x4004, 0x400);
+	put32(mem.raw() + 0x4008, 0);
+	{
+		PpuState s{mem};
+		s.gpr[3] = 0x3000;
+		s.gpr[4] = 0x4000;
+		s.gpr[5] = 0;
+		s.gpr[6] = 0;
+		s.gpr[7] = 100;
+		s.gpr[8] = 0x1000;
+		s.gpr[9] = 0;
+		s.gpr[10] = 0;
+		setup_syscall(s, kSysPpuThreadCreateDebug);
+		ASSERT_TRUE(k.dispatch(s).handled);
+		EXPECT_EQ(s.gpr[3], kCellOk);
+	}
+	const u64 tid = rdu64(mem.raw() + 0x3000);
+	{
+		PpuState s{mem};
+		s.gpr[3] = tid;
+		setup_syscall(s, kSysPpuThreadStart);
+		ASSERT_TRUE(k.dispatch(s).handled);
+	}
+	{
+		PpuState s{mem};
+		s.gpr[3] = 0x3010;
+		s.gpr[4] = tag;
+		s.gpr[5] = tid;
+		s.gpr[6] = 0x1111;
+		s.gpr[7] = 0x2222;
+		setup_syscall(s, kSysInterruptThreadEstablish);
+		ASSERT_TRUE(k.dispatch(s).handled);
+		EXPECT_EQ(s.gpr[3], kCellOk);
+	}
+
+	ASSERT_TRUE(k.post_interrupt(tag));
+	EXPECT_EQ(k.pending_interrupt_count(), 1u);
+	k.pump_interrupts();
+
+	ASSERT_EQ(k.int_serv_count(), 1u);
+	EXPECT_TRUE(k.int_serv_at(0).executing);
+	EXPECT_EQ(k.int_serv_at(0).pending, 0u);
+	EXPECT_EQ(k.int_serv_at(0).entry, 0x400u);
+	ASSERT_EQ(k.thread_count(), 1u);
+	EXPECT_TRUE(k.thread_at(0).interrupt_armed);
+	EXPECT_EQ(k.thread_at(0).ctx.nia, 0x400u);
+	EXPECT_EQ(k.thread_at(0).ctx.gpr[3], 0x1111u);
+	EXPECT_EQ(k.thread_at(0).ctx.gpr[4], 0x2222u);
+	EXPECT_EQ(k.thread_at(0).ctx.gpr[1], k.thread_at(0).interrupt_stack_top);
+
+	{
+		PpuState s{mem};
+		setup_syscall(s, kSysInterruptThreadEoi);
+		const DispatchOutcome out = k.dispatch(s);
+		EXPECT_TRUE(out.handled);
+		EXPECT_EQ(out.result, DispatchResult::InterruptEoi);
+		EXPECT_EQ(s.gpr[3], kCellOk);
+	}
+	EXPECT_FALSE(k.int_serv_at(0).executing);
+	EXPECT_FALSE(k.thread_at(0).interrupt_armed);
+	EXPECT_EQ(k.thread_at(0).ctx.gpr[3], 0u);
+	EXPECT_EQ(k.thread_at(0).ctx.nia, 0x400u);
+}

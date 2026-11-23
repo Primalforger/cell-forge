@@ -142,6 +142,17 @@ void copy_state(ppu::PpuState& dst, const ppu::PpuState& src)
 	dst.kernel = src.kernel;
 }
 
+void copy_interrupt_state(ppu::PpuState& dst, const ppu::PpuState& src)
+{
+	copy_state(dst, src);
+	dst.vr = src.vr;
+	dst.now_ms = src.now_ms;
+	dst.blocked = src.blocked;
+	dst.fetch_fault = src.fetch_fault;
+	dst.illegal_word = src.illegal_word;
+	dst.memory_fault = src.memory_fault;
+}
+
 // Default clock: host wall-clock time (sec/nsec since the host epoch). The
 // real Cell clock uses its own epoch; the reference model documents the
 // approximation. Tests pin a fixed source via `PpuKernel::set_clock`.
@@ -1581,6 +1592,9 @@ DispatchResult PpuKernel::handle_ppu_thread_create(ppu::PpuState& s)
 	}
 	child.ctx.gpr[3] = arg;
 	child.ctx.gpr[1] = base + stacksize;
+	child.interrupt_entry = child.ctx.nia;
+	child.interrupt_toc = child.ctx.gpr[2];
+	child.interrupt_stack_top = child.ctx.gpr[1];
 	if (tls_block != 0)
 	{
 		child.tls_ea = tls_block;
@@ -1764,6 +1778,9 @@ DispatchResult PpuKernel::handle_ppu_thread_create_debug(ppu::PpuState& s)
 	{
 		child.ctx.gpr[2] = entry_toc;
 	}
+	child.interrupt_entry = child.ctx.nia;
+	child.interrupt_toc = child.ctx.gpr[2];
+	child.interrupt_stack_top = child.ctx.gpr[1];
 	if (tls != 0)
 	{
 		// Pre-built TLS area from the creator: preset r13 at start, but mark
@@ -4331,6 +4348,8 @@ DispatchResult PpuKernel::handle_interrupt_thread_establish(ppu::PpuState& s)
 	v.thread = threads_[static_cast<std::size_t>(thi)].id;
 	v.arg1 = s.gpr[6];
 	v.arg2 = s.gpr[7];
+	v.entry = threads_[static_cast<std::size_t>(thi)].interrupt_entry;
+	v.toc = threads_[static_cast<std::size_t>(thi)].interrupt_toc;
 	int_tags_[static_cast<std::size_t>(ti)].handler = v.id;
 	threads_[static_cast<std::size_t>(thi)].interrupt_thread = true;
 	write_be_u32(s, ih_ptr, v.id);
@@ -4341,9 +4360,22 @@ DispatchResult PpuKernel::handle_interrupt_thread_establish(ppu::PpuState& s)
 
 DispatchResult PpuKernel::handle_interrupt_thread_eoi(ppu::PpuState& s)
 {
-	// sys_interrupt_thread_eoi(): ends the current handler invocation. With no
-	// asynchronous interrupts to return from this is a no-op success.
 	s.gpr[3] = kCellOk;
+	if (current_ >= threads_.size())
+	{
+		return DispatchResult::Continue;
+	}
+	const u32 tid = threads_[current_].id;
+	for (std::size_t i = 0; i < int_servs_.size(); ++i)
+	{
+		KernelIntServ& v = int_servs_[i];
+		if (!v.alive || v.thread != tid || !v.executing)
+		{
+			continue;
+		}
+		finish_interrupt_handler(current_, i);
+		return DispatchResult::InterruptEoi;
+	}
 	return DispatchResult::Continue;
 }
 
@@ -4363,17 +4395,24 @@ DispatchResult PpuKernel::handle_interrupt_thread_disestablish(ppu::PpuState& s)
 		return DispatchResult::Continue;
 	}
 	KernelIntServ& v = int_servs_[static_cast<std::size_t>(si)];
-	write_be_u64(s, r13_ptr, threads_[static_cast<std::size_t>(v.thread)].ctx.gpr[13]);
+	const s32 thi = find_thread(v.thread);
+	if (thi < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	if (v.executing)
+	{
+		s.gpr[3] = kCellEbusy;
+		return DispatchResult::Continue;
+	}
+	write_be_u64(s, r13_ptr, threads_[static_cast<std::size_t>(thi)].ctx.gpr[13]);
 	const s32 ti = find_int_tag(v.tag_id);
 	if (ti >= 0)
 	{
 		int_tags_[static_cast<std::size_t>(ti)].handler = 0;
 	}
-	const s32 thi = find_thread(v.thread);
-	if (thi >= 0)
-	{
-		threads_[static_cast<std::size_t>(thi)].interrupt_thread = false;
-	}
+	threads_[static_cast<std::size_t>(thi)].interrupt_thread = false;
 	v.alive = false;
 	s.gpr[3] = kCellOk;
 	return DispatchResult::Continue;
@@ -4394,6 +4433,138 @@ static s32 spu_class_slot(u32 class_id)
 		return 1;
 	}
 	return -1;
+}
+
+bool PpuKernel::post_interrupt(u32 tag_id)
+{
+	const s32 ti = find_int_tag(tag_id);
+	if (ti < 0)
+	{
+		return false;
+	}
+	KernelIntTag& tag = int_tags_[static_cast<std::size_t>(ti)];
+	if (!tag.alive || tag.handler == 0)
+	{
+		return false;
+	}
+	const s32 si = find_int_serv(tag.handler);
+	if (si < 0 || !int_servs_[static_cast<std::size_t>(si)].alive)
+	{
+		return false;
+	}
+	++int_servs_[static_cast<std::size_t>(si)].pending;
+	return true;
+}
+
+std::size_t PpuKernel::pending_interrupt_count() const
+{
+	std::size_t total = 0;
+	for (const KernelIntServ& v : int_servs_)
+	{
+		if (v.alive)
+		{
+			total += v.pending;
+		}
+	}
+	return total;
+}
+
+bool PpuKernel::collect_spu_interrupts()
+{
+	bool posted = false;
+	const s32 slot = spu_class_slot(kSpuIntClass2);
+	if (slot < 0)
+	{
+		return false;
+	}
+	const std::size_t class_slot = static_cast<std::size_t>(slot);
+	for (KernelSpu& spu : spus_)
+	{
+		if (!spu.alive || !spu.state)
+		{
+			continue;
+		}
+		u64 status = spu.state->int_stat[class_slot];
+		if (spu.state->out_intr_mbox_count != 0)
+		{
+			status |= spu::int2::kMailbox;
+		}
+		const u64 watched = status & spu.mask[class_slot];
+		const u64 newly = watched & ~spu.int_posted[class_slot];
+		spu.int_posted[class_slot] = watched;
+		if (newly != 0 && spu.tag[class_slot] != 0 && post_interrupt(spu.tag[class_slot]))
+		{
+			posted = true;
+		}
+	}
+	return posted;
+}
+
+bool PpuKernel::arm_interrupt_handler(std::size_t serv_idx)
+{
+	KernelIntServ& v = int_servs_[serv_idx];
+	const s32 ti = find_thread(v.thread);
+	if (ti < 0)
+	{
+		return false;
+	}
+	PpuVirtualThread& th = threads_[static_cast<std::size_t>(ti)];
+	if (th.exited || !th.started || th.sleeping || th.interrupt_armed)
+	{
+		return false;
+	}
+	copy_interrupt_state(th.interrupt_saved, th.ctx);
+	constexpr u64 kReturnSentinel = 0x10000000ull;
+	th.ctx.lr = kReturnSentinel;
+	th.ctx.nia = v.entry;
+	th.ctx.gpr[1] = th.interrupt_stack_top;
+	th.ctx.gpr[2] = v.toc;
+	th.ctx.gpr[3] = v.arg1;
+	th.ctx.gpr[4] = v.arg2;
+	th.ctx.syscall = 0;
+	th.ctx.halted = false;
+	th.ctx.illegal = false;
+	th.ctx.trap = false;
+	th.ctx.fetch_fault = false;
+	th.ctx.illegal_pc = 0;
+	th.ctx.illegal_word = 0;
+	th.ctx.memory_fault = false;
+	th.ctx.blocked = false;
+	th.interrupt_armed = true;
+	v.executing = true;
+	--v.pending;
+	const auto it = std::find(ready_.begin(), ready_.end(), static_cast<u32>(ti));
+	if (it == ready_.end())
+	{
+		ready_.insert(ready_.begin(), static_cast<u32>(ti));
+	}
+	else
+	{
+		ready_.erase(it);
+		ready_.insert(ready_.begin(), static_cast<u32>(ti));
+	}
+	return true;
+}
+
+void PpuKernel::finish_interrupt_handler(std::size_t thread_idx, std::size_t serv_idx)
+{
+	copy_interrupt_state(threads_[thread_idx].ctx, threads_[thread_idx].interrupt_saved);
+	threads_[thread_idx].interrupt_armed = false;
+	int_servs_[serv_idx].executing = false;
+}
+
+void PpuKernel::pump_interrupts()
+{
+	collect_spu_interrupts();
+	for (std::size_t i = 0; i < int_servs_.size(); ++i)
+	{
+		KernelIntServ& v = int_servs_[i];
+		if (!v.alive || v.pending == 0 || v.executing)
+		{
+			continue;
+		}
+		arm_interrupt_handler(i);
+	}
 }
 
 // Counts live non-isolated (raw) spus, mirroring rpcs3's g_raw_spu_ctr, which
@@ -9652,6 +9823,7 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 			service_gcm_vblank(threads_[0].ctx);
 		}
 		wake_due_sleepers();
+		pump_interrupts();
 		if (ready_.empty())
 		{
 			// No runnable thread remains. A real console would keep advancing
@@ -9933,6 +10105,10 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 			// entry. Nothing to resume here -- `nia` already points at it and
 			// the next loop pass runs the rebooted program. (Note: do not
 			// fall through -- the old program's sc must not be advanced.)
+			break;
+		case DispatchResult::InterruptEoi:
+			res.halted = false;
+			rotate_current();
 			break;
 		}
 		if (report_watchpoint(syscall_pc, syscall_thread))

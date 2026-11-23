@@ -640,8 +640,9 @@ enum class DispatchResult
 	ThreadYield, // sys_ppu_thread_yield: resume at `nia + 4`, rotated in FIFO
 	ThreadExit,  // sys_ppu_thread_exit (non-primary): thread leaves ready set
 	Blocked,     // thread blocked (join/mutex/cond wait); resume later on wake
-	ProcessExit, // process terminating (sys_process_exit / primary exit)
-	Reboot,      // _sys_process_exit2 replaced the run state (fresh primary queued)
+	ProcessExit,
+	Reboot,
+	InterruptEoi,
 };
 
 // Outcome of a single syscall dispatch.
@@ -670,11 +671,13 @@ struct SyscallEntry
 struct PpuVirtualThread
 {
 	explicit PpuVirtualThread(memory::MemorySpace& mem)
-		: ctx(mem)
+		: ctx(mem), interrupt_saved(mem)
 	{
 	}
 
 	ppu::PpuState ctx;
+	ppu::PpuState interrupt_saved;
+
 
 	u32 id = 0;
 	u32 pid = 0; // owning process record (sys_process_getpid / getppid)
@@ -716,8 +719,12 @@ struct PpuVirtualThread
 	// becomes a mutex owner after a sys_cond_wait release (0 = fresh hold).
 	u32 reacquire_locks = 0;
 
-	// True once `_sys_interrupt_thread_establish` bound this thread to a tag.
 	bool interrupt_thread = false;
+	bool interrupt_armed = false;
+	u64 interrupt_entry = 0;
+	u64 interrupt_toc = 0;
+	u64 interrupt_stack_top = 0;
+
 
 	// Atexit hook (sys 54/55/59): a pending cleanup function. `spawn` hooks
 	// launch a dedicated thread on exit; the others run inline on the exiting
@@ -950,6 +957,10 @@ struct KernelIntServ
 	u32 thread = 0;
 	u64 arg1 = 0;
 	u64 arg2 = 0;
+	u64 entry = 0;
+	u64 toc = 0;
+	u32 pending = 0;
+	bool executing = false;
 };
 
 // One raw or isolated SPU (ids 150/151/160/161, 233/234), kernel side. The slot
@@ -967,8 +978,10 @@ struct KernelSpu
 	u32 id = 0;                       // slot index, used as the LV2 spu id
 	bool alive = false;
 	bool isolated = false;            // would come from sys_isolated_spu_create (never here)
-	u32 tag[2] = {0, 0};              // interrupt tag id per class 0/2 (0 = none)
-	u64 mask[2] = {0, 0};             // interrupt mask per class 0/2
+	u32 tag[2] = {0, 0};
+	u64 mask[2] = {0, 0};
+	u64 int_posted[2] = {0, 0};
+
 
 	// The SPU itself, allocated by sys_raw_spu_create and released by
 	// sys_raw_spu_destroy. `state` holds a 256 KiB local store inline, so these
@@ -1317,6 +1330,10 @@ public:
 	// or `max_steps` instructions execute. On return `state` holds the primary
 	// thread's final register context.
 	KernelRunResult run(ppu::PpuState& state, u64 max_steps = 1ull << 22);
+
+	bool post_interrupt(u32 tag_id);
+	std::size_t pending_interrupt_count() const;
+	void pump_interrupts();
 
 	// Host-side work (input polling, audio pumping) that must run while the guest
 	// is executing. Called once per scheduler slice, bounded to one call per
@@ -2009,7 +2026,10 @@ private:
 	s32 find_lwcond(u32 id) const;      // index into `lwconds_`, or -1
 	s32 find_timer(u32 id) const;       // index into `timers_`, or -1
 	s32 find_int_tag(u32 id) const;     // index into `int_tags_`, or -1
-	s32 find_int_serv(u32 id) const;    // index into `int_servs_`, or -1
+	s32 find_int_serv(u32 id) const;
+	bool collect_spu_interrupts();
+	bool arm_interrupt_handler(std::size_t serv_idx);
+	void finish_interrupt_handler(std::size_t thread_idx, std::size_t serv_idx);
 	s32 find_raw_spu(u32 id) const;     // index into `spus_`, or -1
 	std::size_t live_raw_spu_count() const; // live non-isolated spus (g_raw_spu_ctr)
 	void complete_joins(u32 exited_idx); // resume joiners of an exited thread
