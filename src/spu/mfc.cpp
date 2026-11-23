@@ -186,7 +186,7 @@ void compact_mfc_queue(SpuState& s)
 	}
 	s.mfc_size = dst;
 	sync_mfc_stall_state(s);
-	if (s.mfc_size < s.mfc_queue.size())
+	if (s.mfc_size + s.mfc_pending_count < s.mfc_queue.size())
 	{
 		s.clear_channel_wait(SpuChannelWaitKind::MfcCmd);
 	}
@@ -516,9 +516,12 @@ bool spu_process_list(SpuState& s, const MfcCommand& cmd, bool is_get, u32 list_
 // Marks a finished command: clears the pending parameter state and folds the
 // command's tag into the tag-update logic (RPCS3 checks tag updates whenever a
 // command completes).
-void complete_command(SpuState& s, const MfcCommand& cmd)
+void complete_command(SpuState& s, const MfcCommand& cmd, bool clear_mfc_param)
 {
-	s.mfc_param_valid = false;
+	if (clear_mfc_param)
+	{
+		s.mfc_param_valid = false;
+	}
 
 	if (cmd.tag < 32)
 	{
@@ -535,7 +538,7 @@ void complete_command(SpuState& s, const MfcCommand& cmd)
 	}
 }
 
-void spu_execute_mfc(SpuState& s, const MfcCommand& cmd)
+void spu_execute_mfc(SpuState& s, const MfcCommand& cmd, bool clear_mfc_param)
 {
 	if (s.trace != nullptr)
 	{
@@ -682,7 +685,57 @@ void spu_execute_mfc(SpuState& s, const MfcCommand& cmd)
 	}
 	}
 
-	complete_command(s, cmd);
+	complete_command(s, cmd, clear_mfc_param);
+}
+
+void spu_submit_mfc(SpuState& s, const MfcCommand& cmd)
+{
+	if (!s.mfc_async_enabled)
+	{
+		spu_execute_mfc(s, cmd);
+		return;
+	}
+	const MfcKind kind = classify(cmd.cmd);
+	if (kind != MfcKind::Put && kind != MfcKind::Get)
+	{
+		spu_execute_mfc(s, cmd);
+		return;
+	}
+	if (s.mfc_pending_count >= s.mfc_pending.size())
+	{
+		fault(s, false);
+		return;
+	}
+	const u32 slot = (s.mfc_pending_head + s.mfc_pending_count) % s.mfc_pending.size();
+	s.mfc_pending[slot] = MfcPendingCommand{cmd, s.pc};
+	++s.mfc_pending_count;
+}
+
+u32 spu_progress_mfc(SpuState& s, u32 max_completions)
+{
+	u32 completed = 0;
+	while (completed < max_completions && s.mfc_pending_count != 0)
+	{
+		const MfcPendingCommand pending = s.mfc_pending[s.mfc_pending_head];
+		s.mfc_pending[s.mfc_pending_head] = {};
+		s.mfc_pending_head = (s.mfc_pending_head + 1) % s.mfc_pending.size();
+		--s.mfc_pending_count;
+		const u32 resume_pc = s.pc;
+		s.pc = pending.issue_pc;
+		spu_execute_mfc(s, pending.cmd, false);
+		s.pc = resume_pc;
+		++completed;
+	}
+	if (s.mfc_size + s.mfc_pending_count < s.mfc_queue.size())
+	{
+		s.clear_channel_wait(SpuChannelWaitKind::MfcCmd);
+	}
+	return completed;
+}
+
+u32 spu_pending_mfc_count(const SpuState& s)
+{
+	return s.mfc_pending_count;
 }
 
 u32 spu_read_channel(SpuState& s, u32 ch)
@@ -838,7 +891,7 @@ void spu_write_channel(SpuState& s, u32 ch, u32 value)
 		break;
 	case spuch::MFC_CMD:
 	{
-		if (s.mfc_size >= s.mfc_queue.size())
+		if (s.mfc_size + s.mfc_pending_count >= s.mfc_queue.size())
 		{
 			s.set_channel_wait(SpuChannelWaitKind::MfcCmd);
 			return;
@@ -847,7 +900,7 @@ void spu_write_channel(SpuState& s, u32 ch, u32 value)
 		MfcCommand cmd = s.mfc_param;
 		cmd.cmd = static_cast<u8>(value & 0xff);
 		s.mfc_param_valid = false;
-		spu_execute_mfc(s, cmd);
+		spu_submit_mfc(s, cmd);
 		break;
 	}
 	case spuch::MFC_WR_TAG_MASK:
@@ -917,7 +970,7 @@ void spu_write_channel(SpuState& s, u32 ch, u32 value)
 			const bool stalled = spu_process_list(s, slot.cmd, is_get, slot.ea, slot.lsa, slot.bytes_left);
 			if (!stalled)
 			{
-				complete_command(s, slot.cmd);
+				complete_command(s, slot.cmd, true);
 			}
 		}
 		compact_mfc_queue(s);
@@ -979,7 +1032,7 @@ u32 spu_channel_count(SpuState& s, u32 ch)
 	case spuch::MFC_RD_ATOMIC_STAT:
 		return s.mfc_atomic_stat_valid ? 1u : 0u;
 	case spuch::MFC_CMD:
-		return 16u - s.mfc_size;
+		return 16u - s.mfc_size - s.mfc_pending_count;
 	case spuch::OUT_MAILBOX:
 		return (s.out_mbox_count == 0) ? 1u : 0u;
 	case spuch::OUT_INTR_MAILBOX:

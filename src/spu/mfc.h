@@ -83,7 +83,10 @@ bool spu_process_list(SpuState& s, const MfcCommand& cmd, bool is_get, u32 list_
 
 // Execute one MFC command (issued via MFC_Cmd). Updates tags, events, and
 // atomic state. Faults the SPU on unattached memory / bad addresses.
-void spu_execute_mfc(SpuState& s, const MfcCommand& cmd);
+void spu_execute_mfc(SpuState& s, const MfcCommand& cmd, bool clear_mfc_param = true);
+void spu_submit_mfc(SpuState& s, const MfcCommand& cmd);
+u32 spu_progress_mfc(SpuState& s, u32 max_completions = 16);
+u32 spu_pending_mfc_count(const SpuState& s);
 
 // Channel read / write / count semantics (WRCH/RDCH/RCHCNT helpers). Reads of
 // an empty counting channel return 0 (reference model is non-blocking).

@@ -1288,7 +1288,7 @@ bool op_chan_rdch(SpuState& s, const SpuInstruction& op)
 
 bool op_chan_wrch(SpuState& s, const SpuInstruction& op)
 {
-	if (op.ra == spuch::MFC_CMD && s.mfc_size >= s.mfc_queue.size())
+	if (op.ra == spuch::MFC_CMD && s.mfc_size + spu_pending_mfc_count(s) >= s.mfc_queue.size())
 	{
 		s.set_channel_wait(SpuChannelWaitKind::MfcCmd);
 		return false;

@@ -106,6 +106,12 @@ struct MfcListStall
 	u32 bytes_left = 0;
 };
 
+struct MfcPendingCommand
+{
+	MfcCommand cmd{};
+	u32 issue_pc = 0;
+};
+
 // MFC tag-update request values written to channel 23.
 namespace mfctag {
 inline constexpr u32 UPDATE_IMMEDIATE = 0;
@@ -257,6 +263,10 @@ struct SpuState
 	std::array<MfcListStall, 16> mfc_queue{};
 	u32 mfc_size = 0;
 	u32 mfc_stall_mask = 0;
+	bool mfc_async_enabled = false;
+	std::array<MfcPendingCommand, 16> mfc_pending{};
+	u32 mfc_pending_head = 0;
+	u32 mfc_pending_count = 0;
 
 	// Mailboxes (SPU side).
 	std::array<u32, 4> in_mbox{};
@@ -665,6 +675,10 @@ struct SpuState
 		mfc_queue.fill({});
 		mfc_size = 0;
 		mfc_stall_mask = 0;
+		mfc_async_enabled = false;
+		mfc_pending.fill({});
+		mfc_pending_head = 0;
+		mfc_pending_count = 0;
 		in_mbox.fill(0);
 		in_mbox_count = 0;
 		out_mbox.fill(0);
