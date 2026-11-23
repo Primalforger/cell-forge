@@ -375,6 +375,50 @@ TEST(SpuMfc, MfcCommandCountReflectsStalledList)
 	EXPECT_EQ(spu_channel_count(st, spuch::MFC_CMD), 16u);
 }
 
+TEST(SpuMfc, MfcCommandCountReflectsQueuedStalledLists)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+	stage_list_element(mem, 0x5000, 0x80, 16, 0x00100000);
+	stage_list_element(mem, 0x5008, 0, 16, 0x00100010);
+	stage_list_element(mem, 0x6000, 0x80, 16, 0x00200000);
+	stage_list_element(mem, 0x6008, 0, 16, 0x00200010);
+
+	auto issue = [&](u32 list_ea, u32 tag) {
+		spu_write_channel(st, spuch::MFC_LSA, 0x3000);
+		spu_write_channel(st, spuch::MFC_EAL, list_ea);
+		spu_write_channel(st, spuch::MFC_SIZE, 16);
+		spu_write_channel(st, spuch::MFC_TAGID, tag);
+		spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTL);
+	};
+
+	EXPECT_EQ(spu_channel_count(st, spuch::MFC_CMD), 16u);
+	issue(0x5000, 3);
+	EXPECT_EQ(st.mfc_size, 1u);
+	EXPECT_EQ(spu_channel_count(st, spuch::MFC_CMD), 15u);
+	EXPECT_EQ(st.mfc_stall_mask, 1u << 3);
+	issue(0x6000, 4);
+	EXPECT_EQ(st.mfc_size, 2u);
+	EXPECT_EQ(spu_channel_count(st, spuch::MFC_CMD), 14u);
+	EXPECT_EQ(st.mfc_stall_mask, (1u << 3) | (1u << 4));
+	EXPECT_EQ(st.mfc_stall_stat & ((1u << 3) | (1u << 4)), (1u << 3) | (1u << 4));
+
+	spu_write_channel(st, spuch::MFC_WR_LIST_STALL_ACK, 3);
+	EXPECT_EQ(st.mfc_size, 1u);
+	EXPECT_EQ(spu_channel_count(st, spuch::MFC_CMD), 15u);
+	EXPECT_EQ(st.mfc_stall_mask, 1u << 4);
+	EXPECT_NE(st.mfc_tag_completed & (1u << 3), 0u);
+	EXPECT_EQ(st.mfc_tag_completed & (1u << 4), 0u);
+
+	spu_write_channel(st, spuch::MFC_WR_LIST_STALL_ACK, 4);
+	EXPECT_EQ(st.mfc_size, 0u);
+	EXPECT_EQ(spu_channel_count(st, spuch::MFC_CMD), 16u);
+	EXPECT_EQ(st.mfc_stall_mask, 0u);
+	EXPECT_FALSE(st.mfc_list_stalled);
+	EXPECT_NE(st.mfc_tag_completed & (1u << 4), 0u);
+}
+
 TEST(SpuMfc, SizeRegisterClamped)
 {
 	SpuState st;
@@ -520,6 +564,7 @@ TEST(SpuMfc, TheStallStatusReadConsumesThePendingFlagOnARunningSpu)
 	spu_write_channel(st, spuch::MFC_TAGID, 2);
 	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTL);
 	ASSERT_TRUE(st.mfc_list_stalled);
+	EXPECT_EQ(spu_channel_count(st, spuch::MFC_CMD), 15u);
 
 	// A running SPU sees the pending status through `RCHCNT`/`RDCH`, not just the
 	// host-side channel API. `RCHCNT` mirrors `ch_stall_stat.get_count()`
@@ -536,6 +581,7 @@ TEST(SpuMfc, TheStallStatusReadConsumesThePendingFlagOnARunningSpu)
 	run_inst(st, enc3(SpuOpcode::RCHCNT, 12, spuch::MFC_RD_LIST_STALL, 0));
 	EXPECT_EQ(st.r[12].u32(3), 0u);
 	EXPECT_TRUE(st.mfc_list_stalled);
+	EXPECT_EQ(spu_channel_count(st, spuch::MFC_CMD), 15u);
 
 	// Acknowledging by tag clears the stall for good.
 	spu_write_channel(st, spuch::MFC_WR_LIST_STALL_ACK, 2);

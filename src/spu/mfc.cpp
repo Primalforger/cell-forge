@@ -125,6 +125,70 @@ void publish_list_stall(SpuState& s, const MfcCommand& cmd, u32 ea)
 	set_event(s, spevent::DMA_CMD_STALL_NOTIFY);
 }
 
+void sync_mfc_stall_state(SpuState& s)
+{
+	s.mfc_stall_mask = 0;
+	bool first = true;
+	for (u32 i = 0; i < s.mfc_size; ++i)
+	{
+		const MfcListStall& slot = s.mfc_queue[i];
+		if (!slot.active)
+		{
+			continue;
+		}
+		s.mfc_stall_mask |= 1u << (slot.cmd.tag & 0x1f);
+		if (first)
+		{
+			s.mfc_stall_ea = slot.ea;
+			s.mfc_stall_lsa = slot.lsa;
+			s.mfc_stall_bytes_left = slot.bytes_left;
+			s.mfc_stall_cmd = slot.cmd;
+			first = false;
+		}
+	}
+	s.mfc_list_stalled = s.mfc_stall_mask != 0;
+}
+
+bool enqueue_stalled_list(SpuState& s, const MfcCommand& cmd, u32 ea, u32 lsa, u32 bytes_left)
+{
+	if (s.mfc_size >= s.mfc_queue.size())
+	{
+		return false;
+	}
+	MfcListStall& slot = s.mfc_queue[s.mfc_size++];
+	slot = {};
+	slot.active = true;
+	slot.cmd = cmd;
+	slot.ea = ea;
+	slot.lsa = lsa;
+	slot.bytes_left = bytes_left;
+	sync_mfc_stall_state(s);
+	return true;
+}
+
+void compact_mfc_queue(SpuState& s)
+{
+	u32 dst = 0;
+	for (u32 src = 0; src < s.mfc_size; ++src)
+	{
+		if (!s.mfc_queue[src].active)
+		{
+			continue;
+		}
+		if (dst != src)
+		{
+			s.mfc_queue[dst] = s.mfc_queue[src];
+		}
+		++dst;
+	}
+	for (u32 i = dst; i < s.mfc_size; ++i)
+	{
+		s.mfc_queue[i] = {};
+	}
+	s.mfc_size = dst;
+	sync_mfc_stall_state(s);
+}
+
 void publish_atomic_stat(SpuState& s, u32 value)
 {
 	s.mfc_atomic_stat = value;
@@ -276,7 +340,7 @@ bool spu_dma_zero(SpuState& s, u32 eal, u32 size)
 	return true;
 }
 
-void spu_process_list(SpuState& s, const MfcCommand& cmd, bool is_get, u32 list_ea, u32 cur_lsa, u32 bytes_left)
+bool spu_process_list(SpuState& s, const MfcCommand& cmd, bool is_get, u32 list_ea, u32 cur_lsa, u32 bytes_left)
 {
 	u32 ea = list_ea & ~7u;
 	u32 lsa_cursor = cur_lsa;
@@ -287,7 +351,7 @@ void spu_process_list(SpuState& s, const MfcCommand& cmd, bool is_get, u32 list_
 		if (!spu_read_list_element(s, ea, el))
 		{
 			fault(s);
-			return;
+			return false;
 		}
 
 		if (el.transfer_size != 0)
@@ -295,7 +359,7 @@ void spu_process_list(SpuState& s, const MfcCommand& cmd, bool is_get, u32 list_
 			const u32 dst_lsa = lsa_cursor | (el.ea & 0xf);
 			if (!spu_dma_transfer(s, is_get, dst_lsa, el.ea, el.transfer_size))
 			{
-				return;
+				return false;
 			}
 			lsa_cursor += (el.transfer_size + 15) & ~15u;
 			lsa_cursor &= 0x3fff0;
@@ -316,14 +380,18 @@ void spu_process_list(SpuState& s, const MfcCommand& cmd, bool is_get, u32 list_
 			// Stall-and-notify: the current element's transfer has been issued;
 			// processing pauses before the next element. The resume point is the
 			// following element (mirrors RPCS3's item_ptr advance).
-			s.mfc_list_stalled = true;
+			if (!enqueue_stalled_list(s, cmd, ea, lsa_cursor, bytes_left))
+			{
+				return true;
+			}
 			publish_list_stall(s, cmd, ea);
 			s.mfc_stall_lsa = lsa_cursor;
 			s.mfc_stall_bytes_left = bytes_left;
 			s.mfc_stall_cmd = cmd;
-			return;
+			return true;
 		}
 	}
+	return false;
 }
 
 // Marks a finished command: clears the pending parameter state and folds the
@@ -381,10 +449,10 @@ void spu_execute_mfc(SpuState& s, const MfcCommand& cmd)
 		}
 		const bool is_get = classify(cmd.cmd) == MfcKind::GetList;
 		const u32 lsa_base = cmd.lsa & 0x3fff0;
-		spu_process_list(s, cmd, is_get, cmd.eal, lsa_base, cmd.size);
-		if (s.mfc_list_stalled)
+		const bool stalled = spu_process_list(s, cmd, is_get, cmd.eal, lsa_base, cmd.size);
+		if (stalled)
 		{
-			return; // transfer paused at a stall-and-notify element
+			return;
 		}
 		break;
 	}
@@ -694,17 +762,40 @@ void spu_write_channel(SpuState& s, u32 ch, u32 value)
 	}
 	case spuch::MFC_WR_LIST_STALL_ACK:
 	{
-		if (s.mfc_list_stalled && s.mfc_stall_cmd.tag == (value & 0x1f))
+		if (s.mfc_stall_mask == 0 && s.mfc_list_stalled && s.mfc_size == 0)
 		{
-			const MfcCommand cmd = s.mfc_stall_cmd;
-			s.mfc_list_stalled = false;
-			const bool is_get = classify(cmd.cmd) == MfcKind::GetList;
-			spu_process_list(s, cmd, is_get, s.mfc_stall_ea, s.mfc_stall_lsa, s.mfc_stall_bytes_left);
-			if (!s.mfc_list_stalled)
+			(void)enqueue_stalled_list(s, s.mfc_stall_cmd, s.mfc_stall_ea, s.mfc_stall_lsa, s.mfc_stall_bytes_left);
+		}
+		const u32 tag = value & 0x1f;
+		const u32 tag_mask = 1u << tag;
+		if ((s.mfc_stall_mask & tag_mask) == 0)
+		{
+			break;
+		}
+		s.mfc_stall_mask &= ~tag_mask;
+		for (u32 i = 0; i < s.mfc_size; ++i)
+		{
+			if (s.mfc_queue[i].active && !s.mfc_queue[i].resumed && s.mfc_queue[i].cmd.tag == tag)
 			{
-				complete_command(s, cmd);
+				s.mfc_queue[i].resumed = true;
 			}
 		}
+		for (u32 i = 0; i < s.mfc_size; ++i)
+		{
+			if (!s.mfc_queue[i].resumed)
+			{
+				continue;
+			}
+			const MfcListStall slot = s.mfc_queue[i];
+			s.mfc_queue[i] = {};
+			const bool is_get = classify(slot.cmd.cmd) == MfcKind::GetList;
+			const bool stalled = spu_process_list(s, slot.cmd, is_get, slot.ea, slot.lsa, slot.bytes_left);
+			if (!stalled)
+			{
+				complete_command(s, slot.cmd);
+			}
+		}
+		compact_mfc_queue(s);
 		break;
 	}
 	case spuch::OUT_MAILBOX:
@@ -763,7 +854,7 @@ u32 spu_channel_count(SpuState& s, u32 ch)
 	case spuch::MFC_RD_ATOMIC_STAT:
 		return s.mfc_atomic_stat_valid ? 1u : 0u;
 	case spuch::MFC_CMD:
-		return s.mfc_list_stalled ? 15u : 16u;
+		return 16u - s.mfc_size;
 	case spuch::OUT_MAILBOX:
 		return (s.out_mbox_count == 0) ? 1u : 0u;
 	case spuch::OUT_INTR_MAILBOX:

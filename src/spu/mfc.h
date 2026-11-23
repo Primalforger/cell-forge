@@ -79,7 +79,7 @@ bool spu_dma_zero(SpuState& s, u32 eal, u32 size);
 // list byte budget (cmd.size for a fresh list, the saved resume count when
 // continuing after a stall-and-notify). Stops (returns false with
 // state.mfc_list_stalled set) at stall-and-notify elements.
-void spu_process_list(SpuState& s, const MfcCommand& cmd, bool is_get, u32 list_ea, u32 cur_lsa, u32 bytes_left);
+bool spu_process_list(SpuState& s, const MfcCommand& cmd, bool is_get, u32 list_ea, u32 cur_lsa, u32 bytes_left);
 
 // Execute one MFC command (issued via MFC_Cmd). Updates tags, events, and
 // atomic state. Faults the SPU on unattached memory / bad addresses.

@@ -79,7 +79,7 @@ output now separates normal exit, unsupported import, memory fault, illegal
 instruction, deadlock, and step-limit terminations while retaining the existing
 process exit codes. The suite now exposes unit, component, integration, and
 differential tiers as labeled CTest targets and presets, with counts of 569,
-1,349, 114, and 13 covering all 2,045 existing tests without renaming any of
+1,350, 114, and 13 covering all 2,046 existing tests without renaming any of
 them. Mutation checks sweep PPU/SPU decoder fields, ELF header bounds, 64-bit
 endian round-trips, and SPU status lifecycles. Reusable differential harnesses
 now cover PPU/SPU interpreter-versus-JIT parity and generic CPU-reference frame
@@ -148,7 +148,7 @@ stall status is valid, wakes when a list stall publishes its tag bit as `1u << t
 later stall acknowledge. `RDCH` from `MFC_RD_ATOMIC_STAT` blocks while no atomic status is valid,
 wakes when an atomic command publishes completion, and `RCHCNT` reports validity without blocking.
 `RDCH` from `DEC_R` is non-blocking and `RCHCNT` reports a constant availability of one. `RCHCNT` from
-`MFC_CMD` reports one occupied slot while a list is stalled and sixteen otherwise; other commands
+`MFC_CMD` reports sixteen minus the number of stalled lists held in the bounded 16-entry command queue; other commands
 remain synchronous. `RDCH` from `MFC_RD_TAG_MASK` returns the current mask without consuming it and
 `RCHCNT` reports constant availability. `RCHCNT` reports constant availability for `SPU_SET_BKMK_TAG`,
 `SPU_PM_START_EV`, and `SPU_PM_STOP_EV`; their writes remain no-ops. `RDCH` from `MACH_STAT` returns the
@@ -158,11 +158,23 @@ the local-store word, and sends other EALs through the normal PUT path. Bulk PUT
 reject sizes above 0x4000 before transferring data, `PUTQLLUC` writes without publishing atomic status,
 `MFC_SDCRT` and `MFC_SDCRTST` are accepted as exact no-ops, and `MFC_SDCRZ` zero-fills memory without
 reading the local store. PPU class-2 delivery now posts latched SPU status to the bound tag, invokes the handler with the
-establish arguments, and restores the saved PPU context on EOI. Full asynchronous MFC completion, deeper
-decrementer event fidelity, remaining channel waits, and dedicated parked interrupt-thread loops remain deferred.
+establish arguments, and restores the saved PPU context on EOI. Stalled DMA lists now remain resident in a bounded 16-entry
+command queue, `RCHCNT` reports remaining slots, and a stall ack resumes all queued lists for that tag. Full asynchronous MFC
+completion, queue-full waits, barrier/fence ordering, deeper decrementer event fidelity, remaining channel waits, and dedicated
+parked interrupt-thread loops remain deferred.
 PPU-05 remains open only for deferred broad VMX parity.
 
 ## Last completed slice
+
+### SPU-06 - Stalled-list MFC queue residency.
+
+- [x] Added a bounded 16-entry stalled-list queue with per-command resume state, tag mask, and queue compaction in `src/spu/state.h` and `src/spu/mfc.cpp`.
+- [x] Changed `MFC_Cmd` `RCHCNT` to report `16 - mfc_size` and made a stall ack resume and drain every queued list for the acknowledged tag.
+- [x] Added component coverage for multi-list occupancy, per-tag ack draining, and queue residency across a stall-status read.
+
+**Verification:** focused `SpuMfc.*` and `SpuJit.StateOffsetsAreExact` passed; default full CTest passed 2,046 tests with four Vulkan tests skipped; CPU-only full CTest passed 2,046 tests with four Vulkan tests skipped.
+
+**Acceptance:** met for this queue residency slice. Full asynchronous MFC completion, queue-full waits, barrier/fence ordering, deeper decrementer event fidelity, remaining channel waits, and dedicated parked interrupt-thread loops remain deferred.
 
 ### SPU-06 - PPU class-2 delivery entry points.
 
