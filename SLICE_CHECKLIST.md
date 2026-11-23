@@ -126,8 +126,9 @@ completed tags or an armed `UPDATE_ALL` whose completed tags equal the new mask;
 `MFC_WR_TAG_UPDATE` value leaves the armed mode unchanged. `RDCH` from `MFC_RD_TAG_STAT` blocks
 while no status is valid, `RCHCNT` reports validity without blocking, and `UPDATE_IMMEDIATE`
 publishes zero as a valid status. `RDCH` from `EVENT_STAT` blocks while no masked event is pending;
-`RCHCNT` reports the pending flag without blocking, and a masked event latch, event-mask write, or
-acknowledge that leaves a masked event re-arms it. `RDCH` from `MFC_RD_LIST_STALL` blocks while no
+`RCHCNT` reports the pending flag without blocking, first collects derived lost-reservation and decrementer
+events with an unrestricted mask hint, and a masked event latch, event-mask write, or acknowledge that leaves a
+masked event re-arms it. `RDCH` from `MFC_RD_LIST_STALL` blocks while no
 stall status is valid, wakes when a list stall publishes its tag bit as `1u << tag`, and is not woken by a
 later stall acknowledge. `RDCH` from `MFC_RD_ATOMIC_STAT` blocks while no atomic status is valid,
 wakes when an atomic command publishes completion, and `RCHCNT` reports validity without blocking.
@@ -1975,8 +1976,9 @@ matches the CPU reference within the documented tolerance, and a
   `MACH_STAT` read bits have direct and JIT-parity coverage; SPU-channel `SNDSIG` routing and size
   validation have direct and JIT-parity coverage; bulk PUT/GET and DMA-list commands reject sizes above
   0x4000 with direct and JIT-parity coverage; `PUTQLLUC` writes without publishing atomic status with
-  direct and JIT-parity coverage; `MFC_SDCRT` and `MFC_SDCRTST` no-ops and `MFC_SDCRZ` zero-fill have
-  direct and JIT-parity coverage; full asynchronous MFC completion, deeper decrementer event fidelity,
+direct and JIT-parity coverage; `MFC_SDCRT` and `MFC_SDCRTST` no-ops and `MFC_SDCRZ` zero-fill have
+direct and JIT-parity coverage; `EVENT_STAT` RCHCNT collection of hidden lost-reservation and decrementer
+events has direct and JIT-parity coverage; full asynchronous MFC completion, deeper decrementer event fidelity,
   remaining channel waits, and PPU class-2 routing remain.
 - [ ] SPU-07 — Add a shared SPU IR used by interpreter, CPU JIT, and future CUDA
   translation rather than maintaining separate semantic paths.

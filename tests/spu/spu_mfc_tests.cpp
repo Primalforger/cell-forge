@@ -1905,6 +1905,48 @@ TEST(SpuMfc, EventStatCountIsAvailabilityNotAPopcount)
 	EXPECT_EQ(spu_channel_count(st, spuch::EVENT_STAT), 0u);
 }
 
+TEST(SpuMfc, EventStatCountCollectsHiddenLostReservation)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	const u8 orig[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+	write_ram(mem, 0x00008000, orig, sizeof(orig));
+	spu_write_channel(st, spuch::EVENT_MASK_W, 0);
+	spu_write_channel(st, spuch::MFC_LSA, 0x3000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00008000);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::GETLLAR);
+	ASSERT_TRUE(mem.reservation_valid());
+
+	const u8 changed[16] = {9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9};
+	write_ram(mem, 0x00008000, changed, sizeof(changed));
+
+	EXPECT_EQ(spu_channel_count(st, spuch::EVENT_STAT), 0u);
+	EXPECT_FALSE(mem.reservation_valid());
+	EXPECT_NE(st.event_status & spevent::LLR_LOST, 0u);
+
+	spu_write_channel(st, spuch::EVENT_MASK_W, spevent::LLR_LOST);
+	EXPECT_EQ(spu_channel_count(st, spuch::EVENT_STAT), 1u);
+	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), spevent::LLR_LOST);
+}
+
+TEST(SpuMfc, EventStatCountCollectsHiddenDecrementerUnderflow)
+{
+	SpuState st;
+	spu_write_channel(st, spuch::EVENT_MASK_W, 0);
+	spu_write_channel(st, spuch::DEC_W, 5000);
+	st.dec_now = 6000;
+
+	EXPECT_EQ(spu_channel_count(st, spuch::EVENT_STAT), 0u);
+	EXPECT_NE(st.event_status & spevent::DECREMENTER, 0u);
+	EXPECT_EQ(st.read_dec() >> 32, 0u);
+
+	spu_write_channel(st, spuch::EVENT_MASK_W, spevent::DECREMENTER);
+	EXPECT_EQ(spu_channel_count(st, spuch::EVENT_STAT), 1u);
+	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), spevent::DECREMENTER);
+}
+
 TEST(SpuMfc, ReadingEventStatClearsThePendingFlagButKeepsTheLatch)
 {
 	SpuState st;

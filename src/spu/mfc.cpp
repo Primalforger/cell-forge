@@ -722,6 +722,7 @@ u32 spu_channel_count(SpuState& s, u32 ch)
 		// The reference reports the *pending* flag here, not a popcount of the
 		// latched bits (`count_ch_value`: `return u32(get_events().count)`,
 		// SPUThread.cpp:5367), so two masked events still report a count of one.
+		collect_events(s, ~0u);
 		return s.event_count ? 1u : 0u;
 	}
 	case spuch::EVENT_MASK_W:

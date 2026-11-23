@@ -875,6 +875,42 @@ TEST(SpuJit, EventStatRdchBlockParity)
 	EXPECT_FALSE(b.event_count);
 }
 
+TEST(SpuJit, EventStatCountCollectionParity)
+{
+	const u8 orig[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+	const u8 changed[16] = {9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9};
+	SpuState a;
+	SpuState b;
+	MemorySpace ma;
+	MemorySpace mb;
+	for (SpuState* s : {&a, &b})
+	{
+		MemorySpace& mem = s == &a ? ma : mb;
+		s->attach_memory(&mem);
+		std::memcpy(mem.ptr(0x00008000), orig, sizeof(orig));
+		spu_write_channel(*s, spuch::EVENT_MASK_W, 0);
+		spu_write_channel(*s, spuch::MFC_LSA, 0x3000);
+		spu_write_channel(*s, spuch::MFC_EAL, 0x00008000);
+		spu_write_channel(*s, spuch::MFC_CMD, mfccmd::GETLLAR);
+		write_prog(*s, {enc3(SpuOpcode::RCHCNT, 3, spuch::EVENT_STAT, 0), 6u});
+		s->pc = kProg;
+	}
+	std::memcpy(ma.ptr(0x00008000), changed, sizeof(changed));
+	std::memcpy(mb.ptr(0x00008000), changed, sizeof(changed));
+
+	SpuRunResult ri = spu_run(a, 1);
+	SpuRunResult rj = spu_run_jit(b, 1);
+	expect_same("event-stat-collection", ri, rj, a, b);
+	EXPECT_EQ(a.r[3].u32(3), 0u);
+	EXPECT_EQ(b.r[3].u32(3), 0u);
+	EXPECT_NE(a.event_status & spevent::LLR_LOST, 0u);
+	EXPECT_NE(b.event_status & spevent::LLR_LOST, 0u);
+	EXPECT_FALSE(a.event_count);
+	EXPECT_FALSE(b.event_count);
+	EXPECT_FALSE(ma.reservation_valid());
+	EXPECT_FALSE(mb.reservation_valid());
+}
+
 TEST(SpuJit, ListStallRdchBlockParity)
 {
 	SpuState a;
