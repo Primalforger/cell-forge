@@ -272,35 +272,8 @@ bool spu_read_list_element(SpuState& s, u32 ea, DmaListElement& out)
 	return true;
 }
 
-bool spu_dma_transfer(SpuState& s, bool is_get, u32 lsa, u32 eal, u32 size)
+static void record_dma_transfer(SpuState& s, bool is_get, u32 lsa, u32 eal, u32 size)
 {
-	memory::MemorySpace* mem = s.memory;
-	if (!mem)
-	{
-		++s.dma_counters.faults;
-		fault(s);
-		return false;
-	}
-
-	const u32 ls_base = lsa & 0x3ffff;
-	const u32 ls_end = ls_base + size;
-	if (ls_end > kLsSize || !mem->valid(eal, size))
-	{
-		++s.dma_counters.faults;
-		fault(s);
-		return false;
-	}
-
-	u8* ls = s.ls.data.data() + ls_base;
-	u8* ram = mem->ptr(eal);
-	if (is_get)
-	{
-		std::memcpy(ls, ram, size);
-	}
-	else
-	{
-		std::memcpy(ram, ls, size);
-	}
 	++s.dma_counters.transfers;
 	if (is_get)
 	{
@@ -315,14 +288,157 @@ bool spu_dma_transfer(SpuState& s, bool is_get, u32 lsa, u32 eal, u32 size)
 		s.trace->record(debug::Stream::Dma, is_get ? 1 : 0, eal, lsa, size,
 		                is_get ? "get" : "put");
 	}
-	return true;
 }
 
-bool spu_dma_zero(SpuState& s, u32 eal, u32 size)
+bool spu_dma_transfer(SpuState& s, bool is_get, u32 lsa, u32 eal, u32 size, bool spu_origin)
 {
 	memory::MemorySpace* mem = s.memory;
 	if (!mem)
 	{
+		++s.dma_counters.faults;
+		fault(s);
+		return false;
+	}
+
+	const u32 ls_base = lsa & 0x3ffff;
+	const u32 ls_end = ls_base + size;
+	if (ls_end > kLsSize)
+	{
+		++s.dma_counters.faults;
+		fault(s);
+		return false;
+	}
+	u8* ls = s.ls.data.data() + ls_base;
+
+	if (size == 0)
+	{
+		record_dma_transfer(s, is_get, lsa, eal, size);
+		return true;
+	}
+
+	if (spu_origin && eal >= memory::kRawSpuBase)
+	{
+		const u32 rel = eal - memory::kRawSpuBase;
+		const u32 slot_offset = rel % memory::kRawSpuOffset;
+		if (slot_offset + size - 1 < memory::kSpuLsSize)
+		{
+			if (is_get)
+			{
+				const u8* const target = mem->window_cptr(eal, size);
+				if (target == nullptr)
+				{
+					++s.dma_counters.faults;
+					fault(s);
+					return false;
+				}
+				std::memcpy(ls, target, size);
+			}
+			else
+			{
+				u8* const target = mem->window_ptr(eal, size);
+				if (target == nullptr)
+				{
+					++s.dma_counters.faults;
+					fault(s);
+					return false;
+				}
+				std::memcpy(target, ls, size);
+			}
+			record_dma_transfer(s, is_get, lsa, eal, size);
+			return true;
+		}
+		if (size == 4)
+		{
+			u32 value = 0;
+			if (is_get)
+			{
+				if (mem->read_u32(eal, value) != memory::AccessResult::ok)
+				{
+					++s.dma_counters.faults;
+					fault(s);
+					return false;
+				}
+				s.ls.write_word(ls_base, value);
+			}
+			else
+			{
+				value = s.ls.read_word(ls_base);
+				if (mem->write_u32(eal, value) != memory::AccessResult::ok)
+				{
+					++s.dma_counters.faults;
+					fault(s);
+					return false;
+				}
+			}
+			record_dma_transfer(s, is_get, lsa, eal, size);
+			return true;
+		}
+		++s.dma_counters.faults;
+		fault(s);
+		return false;
+	}
+
+	if (!mem->valid(eal, size))
+	{
+		++s.dma_counters.faults;
+		fault(s);
+		return false;
+	}
+
+	u8* ram = mem->ptr(eal);
+	if (is_get)
+	{
+		std::memcpy(ls, ram, size);
+	}
+	else
+	{
+		std::memcpy(ram, ls, size);
+	}
+	record_dma_transfer(s, is_get, lsa, eal, size);
+	return true;
+}
+
+bool spu_dma_zero(SpuState& s, u32 eal, u32 size, bool spu_origin)
+{
+	memory::MemorySpace* mem = s.memory;
+	if (!mem)
+	{
+		++s.dma_counters.faults;
+		fault(s);
+		return false;
+	}
+
+	if (size == 0)
+	{
+		++s.dma_counters.transfers;
+		s.dma_counters.zero_bytes += size;
+		return true;
+	}
+
+	if (spu_origin && eal >= memory::kRawSpuBase)
+	{
+		const u32 rel = eal - memory::kRawSpuBase;
+		const u32 slot_offset = rel % memory::kRawSpuOffset;
+		if (slot_offset + size - 1 < memory::kSpuLsSize)
+		{
+			u8* const target = mem->window_ptr(eal, size);
+			if (target == nullptr)
+			{
+				++s.dma_counters.faults;
+				fault(s);
+				return false;
+			}
+			std::memset(target, 0, size);
+			++s.dma_counters.transfers;
+			s.dma_counters.zero_bytes += size;
+			return true;
+		}
+		if (size == 4 && mem->write_u32(eal, 0) == memory::AccessResult::ok)
+		{
+			++s.dma_counters.transfers;
+			s.dma_counters.zero_bytes += size;
+			return true;
+		}
 		++s.dma_counters.faults;
 		fault(s);
 		return false;

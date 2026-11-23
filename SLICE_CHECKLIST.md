@@ -79,7 +79,7 @@ output now separates normal exit, unsupported import, memory fault, illegal
 instruction, deadlock, and step-limit terminations while retaining the existing
 process exit codes. The suite now exposes unit, component, integration, and
 differential tiers as labeled CTest targets and presets, with counts of 569,
-1,353, 114, and 13 covering all 2,049 existing tests without renaming any of
+1,360, 114, and 13 covering all 2,056 existing tests without renaming any of
 them. Mutation checks sweep PPU/SPU decoder fields, ELF header bounds, 64-bit
 endian round-trips, and SPU status lifecycles. Reusable differential harnesses
 now cover PPU/SPU interpreter-versus-JIT parity and generic CPU-reference frame
@@ -160,12 +160,24 @@ reject sizes above 0x4000 before transferring data, `PUTQLLUC` writes without pu
 reading the local store. PPU class-2 delivery now posts latched SPU status to the bound tag, invokes the handler with the
 establish arguments, and restores the saved PPU context on EOI. Stalled DMA lists now remain resident in a bounded 16-entry
 command queue, `RCHCNT` reports remaining slots, and a stall ack resumes all queued lists for that tag. `WRCH MFC_CMD` blocks
-without committing while all slots are occupied and resumes the same instruction when an acknowledged stall frees a slot. Full
-asynchronous MFC completion, barrier/fence ordering, deeper decrementer event fidelity, remaining channel waits, and dedicated
-parked interrupt-thread loops remain deferred.
+without committing while all slots are occupied and resumes the same instruction when an acknowledged stall frees a slot. SPU-origin
+MFC transfers to the RawSPU window now address the target slot's local store for the whole extent or dispatch 4-byte register
+accesses; PPU proxy transfers remain on the RAM/RSX path. Full asynchronous MFC completion, barrier/fence ordering, deeper
+decrementer event fidelity, remaining channel waits, and dedicated parked interrupt-thread loops remain deferred.
 PPU-05 remains open only for deferred broad VMX parity.
 
 ## Last completed slice
+
+### SPU-06 - MFC transfers through RawSPU windows.
+
+- [x] Added an explicit SPU-origin flag to the shared DMA helpers so PPU proxy transfers keep the RAM/RSX path.
+- [x] Routed SPU-origin MFC PUT/GET and SDCRZ EALs in the RawSPU window to the target slot's local store for the whole access.
+- [x] Dispatched 4-byte SPU-origin RawSPU register transfers through `MemorySpace::read_u32`/`write_u32` and faulted other register widths.
+- [x] Added component coverage for target-slot PUT/GET, full-extent local-store bounds, mailbox wake, status read, invalid register width, and SDCRZ zero-fill.
+
+**Verification:** focused `SpuMfc.*`, `SpuMmio.*`, and `SpuJit.StateOffsetsAreExact` passed; default full CTest passed 2,056 tests with four Vulkan tests skipped; CPU-only full CTest passed 2,056 tests with four Vulkan tests skipped.
+
+**Acceptance:** met for this RawSPU-window transfer slice. Full asynchronous MFC completion, barrier/fence ordering, deeper decrementer event fidelity, remaining channel waits, and dedicated parked interrupt-thread loops remain deferred.
 
 ### SPU-06 - Deterministic `MFC_Cmd` queue-full wait.
 

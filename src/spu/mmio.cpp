@@ -319,7 +319,7 @@ bool SpuControlRegisters::commit_mfc_command(std::uint32_t& out)
 		}
 		else
 		{
-			spu_dma_transfer(*state_, false, cmd.lsa, cmd.eal, cmd.size);
+			spu_dma_transfer(*state_, false, cmd.lsa, cmd.eal, cmd.size, false);
 		}
 		if (cmd.cmd & mfccmd::START_MASK)
 		{
@@ -364,11 +364,11 @@ bool SpuControlRegisters::commit_mfc_command(std::uint32_t& out)
 				// SDCRZ substitutes a static zero buffer for the transfer source
 				// (`SPUThread.cpp:2144`), so it writes zeros and never reads the local
 				// store -- not even the `lsa` it carries.
-				spu_dma_zero(*state_, cmd.eal, cmd.size);
+				spu_dma_zero(*state_, cmd.eal, cmd.size, false);
 			}
 			else
 			{
-				spu_dma_transfer(*state_, is_get, cmd.lsa, cmd.eal, cmd.size);
+				spu_dma_transfer(*state_, is_get, cmd.lsa, cmd.eal, cmd.size, false);
 			}
 		}
 

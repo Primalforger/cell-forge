@@ -4,11 +4,14 @@
 
 #include "../../src/memory/memory_space.h"
 #include "../../src/spu/mfc.h"
+#include "../../src/spu/mmio.h"
 #include "test_helpers.h"
 
 using namespace cellforge::spu;
 using namespace cellforge::spu::testutil;
+using namespace cellforge::memory;
 using cellforge::memory::MemorySpace;
+namespace memory = cellforge::memory;
 
 namespace {
 
@@ -66,6 +69,38 @@ void stage_pending_mfc_cmd_write(SpuState& st)
 	spu_write_channel(st, spuch::MFC_TAGID, 20);
 	st.ls.write_word(0x100, enc3(SpuOpcode::WRCH, 3, spuch::MFC_CMD, 0));
 	st.pc = 0x100;
+}
+
+struct RawSpuWindow
+{
+	SpuState target;
+	SpuControlRegisters device{target, 1};
+	MemorySpace mem;
+
+	RawSpuWindow()
+	{
+		mem.attach_mmio(1, &device);
+		mem.attach_local_store(1, target.ls.data.data());
+	}
+
+	u32 ls_ea(u32 offset) const
+	{
+		return memory::kRawSpuBase + memory::kRawSpuOffset + offset;
+	}
+
+	u32 reg_ea(u32 offset) const
+	{
+		return ls_ea(memory::kSpuLsSize + offset);
+	}
+};
+
+void issue_mfc_transfer(SpuState& st, u32 lsa, u32 eal, u32 size, u8 cmd)
+{
+	spu_write_channel(st, spuch::MFC_LSA, lsa);
+	spu_write_channel(st, spuch::MFC_EAL, eal);
+	spu_write_channel(st, spuch::MFC_SIZE, size);
+	spu_write_channel(st, spuch::MFC_TAGID, 9);
+	spu_write_channel(st, spuch::MFC_CMD, cmd);
 }
 
 bool ls_bytes_equal(const LocalStore& ls, u32 off, const u8* p, u32 n)
@@ -504,6 +539,111 @@ TEST(SpuMfc, MfcCmdWrchWaitIgnoresWrongTagAck)
 	EXPECT_EQ(spu_channel_count(st, spuch::MFC_CMD), 0u);
 	EXPECT_TRUE(st.channel_waiting(SpuChannelWaitKind::MfcCmd));
 	EXPECT_EQ(spu_run(st, 8).steps, 0u);
+}
+
+TEST(SpuMfc, MfcPutToRawSpuLocalStoreWritesTargetSlot)
+{
+	RawSpuWindow window;
+	SpuState st;
+	st.attach_memory(&window.mem);
+	const u8 pattern[16] = {0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87,
+	                        0x98, 0xA9, 0xBA, 0xCB, 0xDC, 0xED, 0xFE, 0x0F};
+	for (u32 i = 0; i < 16; ++i)
+	{
+		st.ls.data[0x200 + i] = pattern[i];
+	}
+	window.mem.raw()[0x1000] = 0x5A;
+
+	issue_mfc_transfer(st, 0x200, window.ls_ea(0x1000), 16, mfccmd::PUT);
+	EXPECT_FALSE(st.halted);
+	EXPECT_EQ(std::memcmp(window.target.ls.data.data() + 0x1000, pattern, 16), 0);
+	EXPECT_EQ(window.mem.raw()[0x1000], 0x5A);
+	EXPECT_EQ(st.dma_counters.put_bytes, 16u);
+}
+
+TEST(SpuMfc, MfcGetFromRawSpuLocalStoreReadsTargetSlot)
+{
+	RawSpuWindow window;
+	SpuState st;
+	st.attach_memory(&window.mem);
+	const u8 pattern[16] = {0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF,
+	                        0xFE, 0xDC, 0xBA, 0x98, 0x76, 0x54, 0x32, 0x10};
+	std::memcpy(window.target.ls.data.data() + 0x1800, pattern, 16);
+
+	issue_mfc_transfer(st, 0x300, window.ls_ea(0x1800), 16, mfccmd::GET);
+	EXPECT_FALSE(st.halted);
+	EXPECT_TRUE(ls_bytes_equal(st.ls, 0x300, pattern, 16));
+	EXPECT_EQ(st.dma_counters.get_bytes, 16u);
+}
+
+TEST(SpuMfc, MfcTransferCrossingRawSpuLsBoundaryFaults)
+{
+	RawSpuWindow window;
+	SpuState st;
+	st.attach_memory(&window.mem);
+
+	issue_mfc_transfer(st, 0x200, window.ls_ea(memory::kSpuLsSize - 2), 4, mfccmd::PUT);
+	EXPECT_TRUE(st.halted);
+	EXPECT_TRUE(st.memory_fault);
+	EXPECT_EQ(st.dma_counters.faults, 1u);
+}
+
+TEST(SpuMfc, MfcPutFourBytesToRawSpuInboundMailboxWakesTargetWait)
+{
+	RawSpuWindow window;
+	SpuState st;
+	st.attach_memory(&window.mem);
+	window.target.set_channel_wait(SpuChannelWaitKind::InMailbox);
+	st.ls.write_word(0x200, 0xAABBCCDDu);
+
+	issue_mfc_transfer(st, 0x200, window.reg_ea(reg::kSpuInMbox), 4, mfccmd::PUT);
+	EXPECT_FALSE(st.halted);
+	EXPECT_EQ(window.target.in_mbox_count, 1u);
+	EXPECT_EQ(window.target.in_mbox[0], 0xAABBCCDDu);
+	EXPECT_FALSE(window.target.channel_waiting(SpuChannelWaitKind::InMailbox));
+}
+
+TEST(SpuMfc, MfcGetFourBytesFromRawSpuStatusUsesMmioRead)
+{
+	RawSpuWindow window;
+	SpuState st;
+	st.attach_memory(&window.mem);
+	window.target.status = kSpuStatusRunning;
+
+	issue_mfc_transfer(st, 0x300, window.reg_ea(reg::kSpuStatus), 4, mfccmd::GET);
+	EXPECT_FALSE(st.halted);
+	EXPECT_EQ(st.ls.read_word(0x300), kSpuStatusRunning);
+}
+
+TEST(SpuMfc, MfcPutNonFourByteToRawSpuRegisterFaults)
+{
+	RawSpuWindow window;
+	SpuState st;
+	st.attach_memory(&window.mem);
+
+	issue_mfc_transfer(st, 0x200, window.reg_ea(reg::kSpuInMbox), 8, mfccmd::PUT);
+	EXPECT_TRUE(st.halted);
+	EXPECT_TRUE(st.memory_fault);
+	EXPECT_EQ(st.dma_counters.faults, 1u);
+	EXPECT_EQ(window.target.in_mbox_count, 0u);
+}
+
+TEST(SpuMfc, SdcrzZeroesRawSpuLocalStoreWindow)
+{
+	RawSpuWindow window;
+	SpuState st;
+	st.attach_memory(&window.mem);
+	std::memset(window.target.ls.data.data() + 0x2000, 0xA5, 8);
+
+	spu_write_channel(st, spuch::MFC_EAL, window.ls_ea(0x2000));
+	spu_write_channel(st, spuch::MFC_SIZE, 8);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::SDCRZ);
+	EXPECT_FALSE(st.halted);
+	for (u32 i = 0; i < 8; ++i)
+	{
+		EXPECT_EQ(window.target.ls.data[0x2000 + i], 0u);
+	}
+	EXPECT_EQ(st.dma_counters.zero_bytes, 8u);
 }
 
 TEST(SpuMfc, SizeRegisterClamped)
