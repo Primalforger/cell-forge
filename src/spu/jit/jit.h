@@ -18,6 +18,7 @@ inline constexpr u32 r = 0x40000;
 inline constexpr u32 pc = 0x40800;
 inline constexpr u32 halted = 0x40804;
 inline constexpr u32 illegal = 0x40805;
+inline constexpr u32 halted_by_halt = 0x40806;
 inline constexpr u32 illegal_pc = 0x40808;
 inline constexpr u32 signal_code = 0x4080C;
 inline constexpr u32 interrupt_enabled = 0x40810;

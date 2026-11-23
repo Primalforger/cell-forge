@@ -224,6 +224,8 @@ TEST(SpuJit, StateOffsetsAreExact)
 	EXPECT_EQ(jit_off::pc, static_cast<u32>(reinterpret_cast<const u8*>(&s.pc) - base));
 	EXPECT_EQ(jit_off::halted, static_cast<u32>(reinterpret_cast<const u8*>(&s.halted) - base));
 	EXPECT_EQ(jit_off::illegal, static_cast<u32>(reinterpret_cast<const u8*>(&s.illegal) - base));
+	EXPECT_EQ(jit_off::halted_by_halt,
+	          static_cast<u32>(reinterpret_cast<const u8*>(&s.halted_by_halt) - base));
 	EXPECT_EQ(jit_off::illegal_pc, static_cast<u32>(reinterpret_cast<const u8*>(&s.illegal_pc) - base));
 	EXPECT_EQ(jit_off::signal_code, static_cast<u32>(reinterpret_cast<const u8*>(&s.signal_code) - base));
 	EXPECT_EQ(jit_off::interrupt_enabled,

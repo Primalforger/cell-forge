@@ -161,6 +161,7 @@ bool op_system_stop(SpuState& s, const SpuInstruction& op)
 	// STOP: signal code in bits 13..0 of the instruction.
 	s.halted = true;
 	s.signal_code = op.raw & 0x3fff;
+	s.set_class_int_stat(1, int2::kStopAndSignal);
 	return false;
 }
 
@@ -168,6 +169,7 @@ bool op_system_stopd(SpuState& s, const SpuInstruction&)
 {
 	s.halted = true;
 	s.signal_code = 0x3fff;
+	s.set_class_int_stat(1, int2::kStopAndSignal);
 	return false;
 }
 
@@ -200,6 +202,7 @@ void set_interrupt_status(SpuState& s, const SpuInstruction& op)
 			s.illegal = true;
 			s.illegal_pc = s.pc;
 			s.halted = true;
+			s.halted_by_halt = true;
 			return;
 		}
 		s.interrupt_enabled = true;
@@ -1148,6 +1151,7 @@ bool op_halt_hgt(SpuState& s, const SpuInstruction& op)
 	if (reg(s, op.ra).s32(3) > reg(s, op.rb).s32(3))
 	{
 		s.halted = true;
+		s.halted_by_halt = true;
 	}
 	return true;
 }
@@ -1157,6 +1161,7 @@ bool op_halt_hgti(SpuState& s, const SpuInstruction& op)
 	if (reg(s, op.ra).s32(3) > op.si10)
 	{
 		s.halted = true;
+		s.halted_by_halt = true;
 	}
 	return true;
 }
@@ -1166,6 +1171,7 @@ bool op_halt_hlgt(SpuState& s, const SpuInstruction& op)
 	if (reg(s, op.ra).u32(3) > reg(s, op.rb).u32(3))
 	{
 		s.halted = true;
+		s.halted_by_halt = true;
 	}
 	return true;
 }
@@ -1175,6 +1181,7 @@ bool op_halt_hlgti(SpuState& s, const SpuInstruction& op)
 	if (reg(s, op.ra).u32(3) > static_cast<u32>(op.si10))
 	{
 		s.halted = true;
+		s.halted_by_halt = true;
 	}
 	return true;
 }
@@ -1184,6 +1191,7 @@ bool op_halt_heq(SpuState& s, const SpuInstruction& op)
 	if (reg(s, op.ra).s32(3) == reg(s, op.rb).s32(3))
 	{
 		s.halted = true;
+		s.halted_by_halt = true;
 	}
 	return true;
 }
@@ -1193,6 +1201,7 @@ bool op_halt_heqi(SpuState& s, const SpuInstruction& op)
 	if (reg(s, op.ra).s32(3) == op.si10)
 	{
 		s.halted = true;
+		s.halted_by_halt = true;
 	}
 	return true;
 }
@@ -2408,6 +2417,7 @@ bool invalid(SpuState& s, const SpuInstruction& op)
 	s.illegal = true;
 	s.illegal_pc = s.pc;
 	s.halted = true;
+	s.halted_by_halt = true;
 	return false;
 }
 
@@ -2546,6 +2556,7 @@ bool spu_try_start(SpuState& state)
 	// the stop flag a RunCntl stop left behind. This is what makes a stopped SPU
 	// restartable at all -- the stop arm does not clear it.
 	state.stop_requested = false;
+	state.halted_by_halt = false;
 	return true;
 }
 
@@ -2606,6 +2617,7 @@ bool spu_step(SpuState& state, debug::TraceRecorder* trace, u32 slot)
 		state.memory_fault = true;
 		state.illegal_pc = state.pc;
 		state.halted = true;
+		state.halted_by_halt = true;
 		return false;
 	}
 	if (state.pc >= spu_ls_size)
@@ -2614,6 +2626,7 @@ bool spu_step(SpuState& state, debug::TraceRecorder* trace, u32 slot)
 		state.memory_fault = true;
 		state.illegal_pc = state.pc;
 		state.halted = true;
+		state.halted_by_halt = true;
 		return false;
 	}
 
@@ -2674,6 +2687,10 @@ SpuRunResult spu_run(SpuState& state, u64 max_steps, debug::TraceRecorder* trace
 			state.status |= kSpuStatusStoppedByHalt;
 			state.status &= ~kSpuStatusRunning;
 			state.npc = publish_npc(state);
+			if (state.halted_by_halt)
+			{
+				state.set_class_int_stat(1, int2::kHaltOrStep);
+			}
 			break;
 		}
 		if (state.channel_waiting())

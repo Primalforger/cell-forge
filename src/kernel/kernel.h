@@ -156,14 +156,22 @@ enum SyscallId : u32
 	kSysTimeGetTimebaseFrequency  = 147,
 	kSysRawSpuCreateInterruptTag  = 150,
 	kSysRawSpuSetIntMask          = 151,
+	kSysRawSpuGetIntMask          = 152,
+	kSysRawSpuSetIntStat          = 153,
+	kSysRawSpuGetIntStat          = 154,
 	kSysRawSpuCreate              = 160,
 	kSysRawSpuDestroy             = 161,
+	kSysRawSpuReadPuintMb         = 163,
 	kSysSpuThreadSetArgument      = 166,
 	kSysSpuThreadGroupStartOnExit = 167,
 	kSysSpu168                    = 168,
 	kSysSpuInitialize             = 169,
 	kSysIsolatedSpuCreateInterruptTag = 233,
 	kSysIsolatedSpuSetIntMask     = 234,
+	kSysIsolatedSpuGetIntMask     = 235,
+	kSysIsolatedSpuSetIntStat     = 236,
+	kSysIsolatedSpuGetIntStat     = 237,
+	kSysIsolatedSpuReadPuintMb    = 240,
 	kSysVmMemoryMap               = 300,
 	kSysVmUnmap                   = 301,
 	kSysVmAppendMemory            = 302,
@@ -1958,6 +1966,10 @@ private:
 	DispatchResult handle_raw_spu_destroy(ppu::PpuState& s);
 	DispatchResult handle_raw_spu_create_interrupt_tag(ppu::PpuState& s);
 	DispatchResult handle_raw_spu_set_int_mask(ppu::PpuState& s);
+	DispatchResult handle_raw_spu_get_int_mask(ppu::PpuState& s);
+	DispatchResult handle_raw_spu_set_int_stat(ppu::PpuState& s);
+	DispatchResult handle_raw_spu_get_int_stat(ppu::PpuState& s);
+	DispatchResult handle_raw_spu_read_puint_mb(ppu::PpuState& s);
 	DispatchResult handle_spu_thread_set_argument(ppu::PpuState& s);
 	DispatchResult handle_spu_thread_group_start_on_exit(ppu::PpuState& s);
 	DispatchResult handle_spu_unsupported(ppu::PpuState& s);
@@ -1965,6 +1977,10 @@ private:
 	DispatchResult handle_dbg_stub(ppu::PpuState& s);
 	DispatchResult handle_isolated_spu_create_interrupt_tag(ppu::PpuState& s);
 	DispatchResult handle_isolated_spu_set_int_mask(ppu::PpuState& s);
+	DispatchResult handle_isolated_spu_get_int_mask(ppu::PpuState& s);
+	DispatchResult handle_isolated_spu_set_int_stat(ppu::PpuState& s);
+	DispatchResult handle_isolated_spu_get_int_stat(ppu::PpuState& s);
+	DispatchResult handle_isolated_spu_read_puint_mb(ppu::PpuState& s);
 	DispatchResult handle_vm_memory_map(ppu::PpuState& s);
 	DispatchResult handle_vm_unmap(ppu::PpuState& s);
 	DispatchResult handle_vm_append_memory(ppu::PpuState& s);

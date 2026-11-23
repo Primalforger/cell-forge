@@ -79,7 +79,7 @@ output now separates normal exit, unsupported import, memory fault, illegal
 instruction, deadlock, and step-limit terminations while retaining the existing
 process exit codes. The suite now exposes unit, component, integration, and
 differential tiers as labeled CTest targets and presets, with counts of 569,
-1,347, 114, and 13 covering all 2,043 existing tests without renaming any of
+1,348, 114, and 13 covering all 2,044 existing tests without renaming any of
 them. Mutation checks sweep PPU/SPU decoder fields, ELF header bounds, 64-bit
 endian round-trips, and SPU status lifecycles. Reusable differential harnesses
 now cover PPU/SPU interpreter-versus-JIT parity and generic CPU-reference frame
@@ -128,7 +128,10 @@ Only `LLR_LOST`, `DECREMENTER`, `DMA_CMD_STALL_NOTIFY`, `SIGNAL_1`, and `SIGNAL_
 `event_mask` starts at zero, `EVENT_MASK_R` returns the raw stored value, `EVENT_STAT` exposes only
 implemented bits, unsupported masks reject on collection, e-bit enable rejects non-`SN`
 busy-check masks, and mailbox/tag-status publication no longer synthesizes unimplemented events.
-`WRCH` to `MFC_CMD` also redispatches events raised by the synchronous command model,
+Raw SPU class-2 status now mirrors the reference's mask-gated INT2 latch: syscalls 152/153/154/163
+(and isolated 235/236/237/240) read masks/status, clear status, and pop the interrupt mailbox, while
+interrupt-mailbox writes, full inbound-mailbox reads, `Prxy_QueryType`, `STOP`, and halt conditions
+raise their matching bits. `WRCH` to `MFC_CMD` also redispatches events raised by the synchronous command model,
 including list stalls and `SNDSIG`, while guarding faulted commands from vectoring.
 `WRCH` to `MFC_WR_LIST_STALL_ACK` redispatches a completion-raised signal event when an
 acknowledged list completes and does not vector when the list stalls again. `RDCH` from signal-notification channels blocks

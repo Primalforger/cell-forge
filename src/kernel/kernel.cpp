@@ -547,14 +547,22 @@ const SyscallEntry kSyscallTable[] = {
 	{147, "sys_time_get_timebase_frequency", 0, true, "returns the PPE timebase frequency (79.8 MHz)"},
 	{150, "sys_raw_spu_create_interrupt_tag", 4, true, "creates an interrupt tag on a raw spu class"},
 	{151, "sys_raw_spu_set_int_mask", 3, true, "sets a raw spu interrupt class mask"},
+	{152, "sys_raw_spu_get_int_mask", 3, true, "reads a raw spu interrupt class mask"},
+	{153, "sys_raw_spu_set_int_stat", 3, true, "clears raw spu interrupt class status"},
+	{154, "sys_raw_spu_get_int_stat", 3, true, "reads raw spu interrupt class status"},
 	{160, "sys_raw_spu_create", 2, true, "creates a raw spu (id = slot index)"},
 	{161, "sys_raw_spu_destroy", 1, true, "destroys a raw spu and its class tags"},
+	{163, "sys_raw_spu_read_puint_mb", 2, true, "pops the raw spu interrupt mailbox"},
 	{166, "sys_spu_thread_set_argument", 2, true, "sets spu thread args (ESRCH: no spu threads exist)"},
 	{167, "sys_spu_thread_group_start_on_exit", 1, true, "null_func: returns OK, no-op"},
 	{168, "sys_spu_168", 0, true, "unused syscall (uns_func: returns ENOSYS)"},
 	{169, "sys_spu_initialize", 2, true, "initializes the spu subsystem limits"},
 	{233, "sys_isolated_spu_create_interrupt_tag", 4, true, "interrupt tag for an isolated spu (ROOT context)"},
 	{234, "sys_isolated_spu_set_int_mask", 3, true, "sets an isolated spu interrupt class mask (ROOT context)"},
+	{235, "sys_isolated_spu_get_int_mask", 3, true, "reads an isolated spu interrupt class mask (ROOT context)"},
+	{236, "sys_isolated_spu_set_int_stat", 3, true, "clears isolated spu interrupt class status (ROOT context)"},
+	{237, "sys_isolated_spu_get_int_stat", 3, true, "reads isolated spu interrupt class status (ROOT context)"},
+	{240, "sys_isolated_spu_read_puint_mb", 2, true, "pops an isolated spu interrupt mailbox (ROOT context)"},
 	{300, "sys_vm_memory_map",       6, true, "maps a virtual memory region (vsize, psize, cid, flag, policy, addr*)"},
 	{301, "sys_vm_unmap",            1, true, "unmaps a virtual memory region (addr)"},
 	{302, "sys_vm_append_memory",    2, true, "appends memory to a mapped region (addr, size)"},
@@ -1131,14 +1139,22 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysInterruptThreadDisestablish: return {true, handle_interrupt_thread_disestablish(state)};
 	case kSysRawSpuCreateInterruptTag: return {true, handle_raw_spu_create_interrupt_tag(state)};
 	case kSysRawSpuSetIntMask: return {true, handle_raw_spu_set_int_mask(state)};
+	case kSysRawSpuGetIntMask: return {true, handle_raw_spu_get_int_mask(state)};
+	case kSysRawSpuSetIntStat: return {true, handle_raw_spu_set_int_stat(state)};
+	case kSysRawSpuGetIntStat: return {true, handle_raw_spu_get_int_stat(state)};
 	case kSysRawSpuCreate: return {true, handle_raw_spu_create(state)};
 	case kSysRawSpuDestroy: return {true, handle_raw_spu_destroy(state)};
+	case kSysRawSpuReadPuintMb: return {true, handle_raw_spu_read_puint_mb(state)};
 	case kSysSpuThreadSetArgument: return {true, handle_spu_thread_set_argument(state)};
 	case kSysSpuThreadGroupStartOnExit: return {true, handle_spu_thread_group_start_on_exit(state)};
 	case kSysSpu168: return {true, handle_spu_unsupported(state)};
 	case kSysSpuInitialize: return {true, handle_spu_initialize(state)};
 	case kSysIsolatedSpuCreateInterruptTag: return {true, handle_isolated_spu_create_interrupt_tag(state)};
 	case kSysIsolatedSpuSetIntMask: return {true, handle_isolated_spu_set_int_mask(state)};
+	case kSysIsolatedSpuGetIntMask: return {true, handle_isolated_spu_get_int_mask(state)};
+	case kSysIsolatedSpuSetIntStat: return {true, handle_isolated_spu_set_int_stat(state)};
+	case kSysIsolatedSpuGetIntStat: return {true, handle_isolated_spu_get_int_stat(state)};
+	case kSysIsolatedSpuReadPuintMb: return {true, handle_isolated_spu_read_puint_mb(state)};
 	case kSysVmMemoryMap:               return {true, handle_vm_memory_map(state)};
 	case kSysVmUnmap:                   return {true, handle_vm_unmap(state)};
 	case kSysVmAppendMemory:            return {true, handle_vm_append_memory(state)};
@@ -4746,7 +4762,109 @@ DispatchResult PpuKernel::handle_raw_spu_set_int_mask(ppu::PpuState& s)
 		s.gpr[3] = kCellEsrch;
 		return DispatchResult::Continue;
 	}
-	spus_[static_cast<std::size_t>(i)].mask[static_cast<std::size_t>(ci)] = s.gpr[5];
+	KernelSpu& spu = spus_[static_cast<std::size_t>(i)];
+	spu.mask[static_cast<std::size_t>(ci)] = s.gpr[5];
+	if (spu.state)
+	{
+		spu.state->int_mask[static_cast<std::size_t>(ci)] = s.gpr[5];
+	}
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_raw_spu_get_int_mask(ppu::PpuState& s)
+{
+	const s32 ci = spu_class_slot(static_cast<u32>(s.gpr[4]));
+	if (ci < 0)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	const s32 i = find_raw_spu(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	const u32 out = static_cast<u32>(s.gpr[5]);
+	if (!write_be_u64(s, out, spus_[static_cast<std::size_t>(i)].mask[static_cast<std::size_t>(ci)]))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_raw_spu_set_int_stat(ppu::PpuState& s)
+{
+	const s32 ci = spu_class_slot(static_cast<u32>(s.gpr[4]));
+	if (ci < 0)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	const s32 i = find_raw_spu(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelSpu& spu = spus_[static_cast<std::size_t>(i)];
+	if (spu.state)
+	{
+		spu.state->clear_class_int_stat(static_cast<u32>(ci), s.gpr[5]);
+	}
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_raw_spu_get_int_stat(ppu::PpuState& s)
+{
+	const s32 ci = spu_class_slot(static_cast<u32>(s.gpr[4]));
+	if (ci < 0)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	const s32 i = find_raw_spu(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	const KernelSpu& spu = spus_[static_cast<std::size_t>(i)];
+	const u64 stat = spu.state ? spu.state->int_stat[static_cast<std::size_t>(ci)] : 0;
+	const u32 out = static_cast<u32>(s.gpr[5]);
+	if (!write_be_u64(s, out, stat))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_raw_spu_read_puint_mb(ppu::PpuState& s)
+{
+	const s32 i = find_raw_spu(static_cast<u32>(s.gpr[3]));
+	if (i < 0)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	KernelSpu& spu = spus_[static_cast<std::size_t>(i)];
+	u32 value = 0;
+	if (spu.state)
+	{
+		spu.state->pop_out_intr_mailbox(value);
+	}
+	const u32 out = static_cast<u32>(s.gpr[4]);
+	if (!write_be_u32(s, out, value))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
 	s.gpr[3] = kCellOk;
 	return DispatchResult::Continue;
 }
@@ -4818,6 +4936,33 @@ DispatchResult PpuKernel::handle_isolated_spu_set_int_mask(ppu::PpuState& s)
 		s.gpr[3] = kCellEinval;
 		return DispatchResult::Continue;
 	}
+	s.gpr[3] = kCellEsrch;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_isolated_spu_get_int_mask(ppu::PpuState& s)
+{
+	const s32 ci = spu_class_slot(static_cast<u32>(s.gpr[4]));
+	s.gpr[3] = ci < 0 ? kCellEinval : kCellEsrch;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_isolated_spu_set_int_stat(ppu::PpuState& s)
+{
+	const s32 ci = spu_class_slot(static_cast<u32>(s.gpr[4]));
+	s.gpr[3] = ci < 0 ? kCellEinval : kCellEsrch;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_isolated_spu_get_int_stat(ppu::PpuState& s)
+{
+	const s32 ci = spu_class_slot(static_cast<u32>(s.gpr[4]));
+	s.gpr[3] = ci < 0 ? kCellEinval : kCellEsrch;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_isolated_spu_read_puint_mb(ppu::PpuState& s)
+{
 	s.gpr[3] = kCellEsrch;
 	return DispatchResult::Continue;
 }

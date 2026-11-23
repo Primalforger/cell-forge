@@ -10,6 +10,7 @@
 #include "../../src/ppu/state.h"
 #include "../../src/spu/mmio.h"
 #include "../../src/spu/interpreter.h"
+#include "../spu/test_helpers.h"
 
 using namespace cellforge::kernel;
 using cellforge::ppu::PpuState;
@@ -184,7 +185,8 @@ void destroy_raw_spu(PpuKernel& k, MemorySpace& mem, std::uint32_t id)
 
 TEST(SyscallTable, SpuSyscallsRegisteredAndImplemented)
 {
-	for (const u32 id : {150u, 151u, 160u, 161u, 166u, 167u, 168u, 169u, 233u, 234u})
+	for (const u32 id : {150u, 151u, 152u, 153u, 154u, 160u, 161u, 163u, 166u, 167u, 168u,
+	                     169u, 233u, 234u, 235u, 236u, 237u, 240u})
 	{
 		const SyscallEntry* e = syscall_lookup(id);
 		ASSERT_TRUE(e != nullptr) << "missing entry for id " << id;
@@ -192,14 +194,22 @@ TEST(SyscallTable, SpuSyscallsRegisteredAndImplemented)
 	}
 	EXPECT_EQ(syscall_lookup(150)->name, "sys_raw_spu_create_interrupt_tag");
 	EXPECT_EQ(syscall_lookup(151)->name, "sys_raw_spu_set_int_mask");
+	EXPECT_EQ(syscall_lookup(152)->name, "sys_raw_spu_get_int_mask");
+	EXPECT_EQ(syscall_lookup(153)->name, "sys_raw_spu_set_int_stat");
+	EXPECT_EQ(syscall_lookup(154)->name, "sys_raw_spu_get_int_stat");
 	EXPECT_EQ(syscall_lookup(160)->name, "sys_raw_spu_create");
 	EXPECT_EQ(syscall_lookup(161)->name, "sys_raw_spu_destroy");
+	EXPECT_EQ(syscall_lookup(163)->name, "sys_raw_spu_read_puint_mb");
 	EXPECT_EQ(syscall_lookup(166)->name, "sys_spu_thread_set_argument");
 	EXPECT_EQ(syscall_lookup(167)->name, "sys_spu_thread_group_start_on_exit");
 	EXPECT_EQ(syscall_lookup(168)->name, "sys_spu_168");
 	EXPECT_EQ(syscall_lookup(169)->name, "sys_spu_initialize");
 	EXPECT_EQ(syscall_lookup(233)->name, "sys_isolated_spu_create_interrupt_tag");
 	EXPECT_EQ(syscall_lookup(234)->name, "sys_isolated_spu_set_int_mask");
+	EXPECT_EQ(syscall_lookup(235)->name, "sys_isolated_spu_get_int_mask");
+	EXPECT_EQ(syscall_lookup(236)->name, "sys_isolated_spu_set_int_stat");
+	EXPECT_EQ(syscall_lookup(237)->name, "sys_isolated_spu_get_int_stat");
+	EXPECT_EQ(syscall_lookup(240)->name, "sys_isolated_spu_read_puint_mb");
 }
 
 // ---------------------------------------------------------------------------
@@ -485,6 +495,51 @@ TEST(DispatchSpu, CreateInterruptTagAndSetMask) {
 	}
 }
 
+TEST(DispatchSpu, RawSpuClass2InterruptStatusAndMailbox)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	init_raw_limit(k, mem, 5);
+	const u32 id = create_raw_spu(k, mem, 0x2000);
+
+	auto syscall = [&](u32 number, u64 a, u64 b, u64 c, u64 d) {
+		PpuState cstate{mem};
+		cstate.gpr[3] = a;
+		cstate.gpr[4] = b;
+		cstate.gpr[5] = c;
+		cstate.gpr[6] = d;
+		setup_syscall(cstate, number);
+		EXPECT_TRUE(k.dispatch(cstate).handled);
+		return cstate.gpr[3];
+	};
+
+	EXPECT_EQ(syscall(kSysRawSpuSetIntMask, id, 2, 0x1f, 0), kCellOk);
+	EXPECT_EQ(mem.write_u32(reg_ea(id, reg::kPrxyQueryType), 1), AccessResult::ok);
+	for (u32 i = 0; i < 4; i++)
+	{
+		EXPECT_EQ(mem.write_u32(reg_ea(id, reg::kSpuInMbox), i + 1), AccessResult::ok);
+	}
+
+	EXPECT_EQ(mem.write_u32(slot_ea(id, 0), spu::testutil::enc3(spu::SpuOpcode::RDCH, 3, spu::spuch::IN_MAILBOX, 0)), AccessResult::ok);
+	EXPECT_EQ(mem.write_u32(slot_ea(id, 4), spu::testutil::enc3(spu::SpuOpcode::WRCH, 3, spu::spuch::OUT_INTR_MAILBOX, 0)), AccessResult::ok);
+	EXPECT_EQ(mem.write_u32(slot_ea(id, 8), 0), AccessResult::ok);
+	EXPECT_TRUE(spu::spu_run(*k.spu_at(id).state).halted);
+
+	const u64 expected = spu::int2::kMailbox | spu::int2::kStopAndSignal |
+	                     spu::int2::kTagGroupCompletion | spu::int2::kInMailboxThreshold;
+	EXPECT_EQ(k.spu_at(id).state->int_stat[1] & expected, expected);
+	EXPECT_EQ(syscall(kSysRawSpuGetIntMask, id, 2, 0x2100, 0), kCellOk);
+	EXPECT_EQ(rdu64(mem.raw() + 0x2100), 0x1fu);
+	EXPECT_EQ(syscall(kSysRawSpuGetIntStat, id, 2, 0x2108, 0), kCellOk);
+	EXPECT_EQ(rdu64(mem.raw() + 0x2108), expected);
+	EXPECT_EQ(syscall(kSysRawSpuReadPuintMb, id, 0x2200, 0, 0), kCellOk);
+	EXPECT_EQ(rd32(mem.raw() + 0x2200), 1u);
+	EXPECT_EQ(k.spu_at(id).state->out_intr_mbox_count, 0u);
+	EXPECT_EQ(syscall(kSysRawSpuSetIntStat, id, 2, expected, 0), kCellOk);
+	EXPECT_EQ(syscall(kSysRawSpuGetIntStat, id, 2, 0x2108, 0), kCellOk);
+	EXPECT_EQ(rdu64(mem.raw() + 0x2108), 0u);
+}
+
 TEST(DispatchSpu, StubAndIsolatedSyscalls) {
 	MemorySpace mem;
 	PpuKernel k;
@@ -551,6 +606,28 @@ TEST(DispatchSpu, StubAndIsolatedSyscalls) {
 		setup_syscall(c, kSysIsolatedSpuSetIntMask);
 		ASSERT_TRUE(k.dispatch(c).handled);
 		EXPECT_EQ(c.gpr[3], kCellEsrch);
+	}
+	for (const u32 id : {kSysIsolatedSpuGetIntMask, kSysIsolatedSpuSetIntStat,
+	                     kSysIsolatedSpuGetIntStat, kSysIsolatedSpuReadPuintMb})
+	{
+		PpuState c{mem};
+		c.gpr[3] = 0;
+		c.gpr[4] = 2;
+		c.gpr[5] = 0x2100;
+		setup_syscall(c, id);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		EXPECT_EQ(c.gpr[3], kCellEsrch);
+	}
+	for (const u32 id : {kSysIsolatedSpuGetIntMask, kSysIsolatedSpuSetIntStat,
+	                     kSysIsolatedSpuGetIntStat})
+	{
+		PpuState c{mem};
+		c.gpr[3] = 0;
+		c.gpr[4] = 1;
+		c.gpr[5] = 0x2100;
+		setup_syscall(c, id);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		EXPECT_EQ(c.gpr[3], kCellEinval);
 	}
 }
 

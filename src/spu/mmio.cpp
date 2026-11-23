@@ -213,9 +213,10 @@ bool SpuControlRegisters::write_reg(std::uint32_t ea, std::uint32_t value)
 		{
 			return false;
 		}
-		// A non-zero type would set an interrupt status bit in the reference. Not
-		// modelled, so there is nothing to do -- but the value is still accepted,
-		// because upstream accepts it too.
+		if (value != 0)
+		{
+			state_->set_class_int_stat(1, int2::kTagGroupCompletion);
+		}
 		return true;
 
 	case reg::kPrxyQueryMask:

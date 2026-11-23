@@ -148,6 +148,7 @@ void collect_events(SpuState& s, u32 mask_hint)
 		s.illegal = true;
 		s.illegal_pc = s.pc;
 		s.halted = true;
+		s.halted_by_halt = true;
 		return;
 	}
 	if ((mask_hint & spevent::LLR_LOST) && s.memory && s.memory->reservation_valid() &&
@@ -177,6 +178,7 @@ void fault(SpuState& s, bool memory_fault = true)
 	s.memory_fault = memory_fault;
 	s.illegal_pc = s.pc;
 	s.halted = true;
+	s.halted_by_halt = true;
 }
 
 } // namespace
@@ -566,11 +568,16 @@ u32 spu_read_channel(SpuState& s, u32 ch)
 			return 0;
 		}
 		const u32 v = s.in_mbox[0];
+		const u32 old_count = s.in_mbox_count;
 		for (u32 i = 1; i < s.in_mbox_count; i++)
 		{
 			s.in_mbox[i - 1] = s.in_mbox[i];
 		}
 		s.in_mbox_count--;
+		if (old_count == 4)
+		{
+			s.set_class_int_stat(1, int2::kInMailboxThreshold);
+		}
 		if (s.trace != nullptr)
 		{
 			s.trace->record(debug::Stream::Mailbox, 5, v, s.trace_slot, 1, "pop");

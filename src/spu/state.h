@@ -26,6 +26,14 @@ inline constexpr u32 kSpuStatusWaitingForChannel = 0x8;
 inline constexpr u32 kSpuStatusSingleStep = 0x10;
 inline constexpr u32 kSpuStatusIsIsolated = 0x80;
 
+namespace int2 {
+inline constexpr u64 kMailbox = 1ull << 0;
+inline constexpr u64 kStopAndSignal = 1ull << 1;
+inline constexpr u64 kHaltOrStep = 1ull << 2;
+inline constexpr u64 kTagGroupCompletion = 1ull << 3;
+inline constexpr u64 kInMailboxThreshold = 1ull << 4;
+}
+
 enum class SpuChannelWaitKind
 {
 	None,
@@ -162,6 +170,7 @@ struct SpuState
 
 	bool halted = false;
 	bool illegal = false;
+	bool halted_by_halt = false;
 	u32 illegal_pc = 0;
 	u32 signal_code = 0;
 
@@ -257,6 +266,8 @@ struct SpuState
 	// a derived one.
 	u32 status = 0;
 	SpuChannelWaitKind channel_wait_kind = SpuChannelWaitKind::None;
+	u64 int_mask[2] = {0, 0};
+	u64 int_stat[2] = {0, 0};
 
 	// `SPU_NPC_offs`. Reads back as 0 while `status` says RUNNING, so a guest that
 	// polls NPC to wait for the SPU to stop sees zero rather than a stale address.
@@ -377,6 +388,22 @@ struct SpuState
 		}
 	}
 
+	void set_class_int_stat(u32 slot, u64 bits)
+	{
+		if (slot < 2)
+		{
+			int_stat[slot] |= bits & int_mask[slot];
+		}
+	}
+
+	void clear_class_int_stat(u32 slot, u64 bits)
+	{
+		if (slot < 2)
+		{
+			int_stat[slot] &= ~bits;
+		}
+	}
+
 	// Host (PPU-side) mailbox access. The SPU reads the inbound mailbox and
 	// writes the outbound ones; these helpers push/pop from the opposite side.
 	bool push_in_mailbox(u32 value)
@@ -434,6 +461,7 @@ struct SpuState
 		}
 		out_intr_mbox[0] = value;
 		out_intr_mbox_count = 1;
+		set_class_int_stat(1, int2::kMailbox);
 		if (trace != nullptr)
 		{
 			trace->record(debug::Stream::Mailbox, 2, value, trace_slot, 1, "push");

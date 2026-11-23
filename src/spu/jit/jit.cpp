@@ -166,6 +166,7 @@ void emit_halt_exit(Emitter& e, u32 cur_ea, u16 exit_steps, std::vector<CondExit
 	e.load8zx(kScrC, jit_off::halted);
 	e.or32(kScrD, kScrC);
 	e.store8(kScrD, jit_off::halted);
+	e.store8(kScrD, jit_off::halted_by_halt);
 	e.test32(kScrD);
 	CondExitStub stub;
 	stub.taken_ea = cur_ea + 4;
@@ -860,6 +861,10 @@ SpuRunResult spu_run_jit(SpuState& state, u64 max_steps)
 			state.status |= kSpuStatusStoppedByHalt;
 			state.status &= ~kSpuStatusRunning;
 			state.npc = state.pc | (state.interrupt_enabled ? 1u : 0u);
+			if (state.halted_by_halt)
+			{
+				state.set_class_int_stat(1, int2::kHaltOrStep);
+			}
 			break;
 		}
 		if (state.channel_waiting())
@@ -879,6 +884,7 @@ SpuRunResult spu_run_jit(SpuState& state, u64 max_steps)
 			state.memory_fault = true;
 			state.illegal_pc = state.pc;
 			state.halted = true;
+			state.halted_by_halt = true;
 			result.halted = true;
 			state.status |= kSpuStatusStoppedByHalt;
 			state.status &= ~kSpuStatusRunning;
@@ -891,6 +897,7 @@ SpuRunResult spu_run_jit(SpuState& state, u64 max_steps)
 			state.memory_fault = true;
 			state.illegal_pc = state.pc;
 			state.halted = true;
+			state.halted_by_halt = true;
 			result.halted = true;
 			state.status |= kSpuStatusStoppedByHalt;
 			state.status &= ~kSpuStatusRunning;
