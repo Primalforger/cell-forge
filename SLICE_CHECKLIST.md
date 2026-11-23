@@ -79,7 +79,7 @@ output now separates normal exit, unsupported import, memory fault, illegal
 instruction, deadlock, and step-limit terminations while retaining the existing
 process exit codes. The suite now exposes unit, component, integration, and
 differential tiers as labeled CTest targets and presets, with counts of 569,
-1,350, 114, and 13 covering all 2,046 existing tests without renaming any of
+1,353, 114, and 13 covering all 2,049 existing tests without renaming any of
 them. Mutation checks sweep PPU/SPU decoder fields, ELF header bounds, 64-bit
 endian round-trips, and SPU status lifecycles. Reusable differential harnesses
 now cover PPU/SPU interpreter-versus-JIT parity and generic CPU-reference frame
@@ -159,12 +159,24 @@ reject sizes above 0x4000 before transferring data, `PUTQLLUC` writes without pu
 `MFC_SDCRT` and `MFC_SDCRTST` are accepted as exact no-ops, and `MFC_SDCRZ` zero-fills memory without
 reading the local store. PPU class-2 delivery now posts latched SPU status to the bound tag, invokes the handler with the
 establish arguments, and restores the saved PPU context on EOI. Stalled DMA lists now remain resident in a bounded 16-entry
-command queue, `RCHCNT` reports remaining slots, and a stall ack resumes all queued lists for that tag. Full asynchronous MFC
-completion, queue-full waits, barrier/fence ordering, deeper decrementer event fidelity, remaining channel waits, and dedicated
+command queue, `RCHCNT` reports remaining slots, and a stall ack resumes all queued lists for that tag. `WRCH MFC_CMD` blocks
+without committing while all slots are occupied and resumes the same instruction when an acknowledged stall frees a slot. Full
+asynchronous MFC completion, barrier/fence ordering, deeper decrementer event fidelity, remaining channel waits, and dedicated
 parked interrupt-thread loops remain deferred.
 PPU-05 remains open only for deferred broad VMX parity.
 
 ## Last completed slice
+
+### SPU-06 - Deterministic `MFC_Cmd` queue-full wait.
+
+- [x] Added `SpuChannelWaitKind::MfcCmd` and traced channel-wait/wake with `MFC_CMD` as the channel.
+- [x] Made `WRCH MFC_CMD` block without consuming the pending parameter set when all 16 queue slots are occupied; the same instruction resumes after wake.
+- [x] Woke the wait only when a valid stall ack frees queue space; wrong-tag acks leave the wait intact.
+- [x] Added component coverage for blocked commit, wake-and-retry, and wrong-tag ack behavior.
+
+**Verification:** focused `SpuMfc.MfcCmdWrch*` and `SpuJit.StateOffsetsAreExact` passed; default full CTest passed 2,049 tests with four Vulkan tests skipped; CPU-only full CTest passed 2,049 tests with four Vulkan tests skipped.
+
+**Acceptance:** met for this queue-full wait slice. Full asynchronous MFC completion, barrier/fence ordering, deeper decrementer event fidelity, remaining channel waits, and dedicated parked interrupt-thread loops remain deferred.
 
 ### SPU-06 - Stalled-list MFC queue residency.
 

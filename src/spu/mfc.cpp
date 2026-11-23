@@ -187,6 +187,10 @@ void compact_mfc_queue(SpuState& s)
 	}
 	s.mfc_size = dst;
 	sync_mfc_stall_state(s);
+	if (s.mfc_size < s.mfc_queue.size())
+	{
+		s.clear_channel_wait(SpuChannelWaitKind::MfcCmd);
+	}
 }
 
 void publish_atomic_stat(SpuState& s, u32 value)
@@ -719,6 +723,12 @@ void spu_write_channel(SpuState& s, u32 ch, u32 value)
 		break;
 	case spuch::MFC_CMD:
 	{
+		if (s.mfc_size >= s.mfc_queue.size())
+		{
+			s.set_channel_wait(SpuChannelWaitKind::MfcCmd);
+			return;
+		}
+		s.clear_channel_wait(SpuChannelWaitKind::MfcCmd);
 		MfcCommand cmd = s.mfc_param;
 		cmd.cmd = static_cast<u8>(value & 0xff);
 		s.mfc_param_valid = false;

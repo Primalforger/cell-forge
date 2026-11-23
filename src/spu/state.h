@@ -46,6 +46,7 @@ enum class SpuChannelWaitKind
 	EventStat,
 	ListStall,
 	AtomicStat,
+	MfcCmd,
 };
 
 // `SPU_RunCntl_offs` request values (`SPUThread.h:121-122`).
@@ -389,6 +390,7 @@ struct SpuState
 		case SpuChannelWaitKind::EventStat: return spuch::EVENT_STAT;
 		case SpuChannelWaitKind::ListStall: return spuch::MFC_RD_LIST_STALL;
 		case SpuChannelWaitKind::AtomicStat: return spuch::MFC_RD_ATOMIC_STAT;
+		case SpuChannelWaitKind::MfcCmd: return spuch::MFC_CMD;
 		default: return 0;
 		}
 	}

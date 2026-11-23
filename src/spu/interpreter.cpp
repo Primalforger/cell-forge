@@ -1288,6 +1288,11 @@ bool op_chan_rdch(SpuState& s, const SpuInstruction& op)
 
 bool op_chan_wrch(SpuState& s, const SpuInstruction& op)
 {
+	if (op.ra == spuch::MFC_CMD && s.mfc_size >= s.mfc_queue.size())
+	{
+		s.set_channel_wait(SpuChannelWaitKind::MfcCmd);
+		return false;
+	}
 	if (op.ra == spuch::OUT_MAILBOX)
 	{
 		if (s.out_mbox_count != 0)

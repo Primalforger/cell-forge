@@ -41,6 +41,33 @@ void stage_list_element(MemorySpace& mem, u32 ea, u8 stall, u32 size_bytes, u32 
 	write_be32(mem, ea + 4, ea_value);
 }
 
+void stage_full_stalled_list_queue(SpuState& st, MemorySpace& mem)
+{
+	for (u32 tag = 0; tag < 16; ++tag)
+	{
+		const u32 list_ea = 0x5000 + tag * 0x100;
+		const u32 target_ea = 0x00100000 + tag * 0x100;
+		stage_list_element(mem, list_ea, 0x80, 16, target_ea);
+		stage_list_element(mem, list_ea + 8, 0, 16, target_ea + 0x10);
+		spu_write_channel(st, spuch::MFC_LSA, 0x3000);
+		spu_write_channel(st, spuch::MFC_EAL, list_ea);
+		spu_write_channel(st, spuch::MFC_SIZE, 16);
+		spu_write_channel(st, spuch::MFC_TAGID, tag);
+		spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTL);
+	}
+}
+
+void stage_pending_mfc_cmd_write(SpuState& st)
+{
+	st.r[3] = VRegBuilder().w3(mfccmd::PUT);
+	spu_write_channel(st, spuch::MFC_LSA, 0x3100);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00300000);
+	spu_write_channel(st, spuch::MFC_SIZE, 16);
+	spu_write_channel(st, spuch::MFC_TAGID, 20);
+	st.ls.write_word(0x100, enc3(SpuOpcode::WRCH, 3, spuch::MFC_CMD, 0));
+	st.pc = 0x100;
+}
+
 bool ls_bytes_equal(const LocalStore& ls, u32 off, const u8* p, u32 n)
 {
 	for (u32 i = 0; i < n; i++)
@@ -417,6 +444,66 @@ TEST(SpuMfc, MfcCommandCountReflectsQueuedStalledLists)
 	EXPECT_EQ(st.mfc_stall_mask, 0u);
 	EXPECT_FALSE(st.mfc_list_stalled);
 	EXPECT_NE(st.mfc_tag_completed & (1u << 4), 0u);
+}
+
+TEST(SpuMfc, MfcCmdWrchBlocksWhenQueueFull)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+	stage_full_stalled_list_queue(st, mem);
+	stage_pending_mfc_cmd_write(st);
+	ASSERT_EQ(st.mfc_size, 16u);
+	ASSERT_EQ(spu_channel_count(st, spuch::MFC_CMD), 0u);
+
+	const SpuRunResult result = spu_run(st, 8);
+	EXPECT_TRUE(result.channel_wait);
+	EXPECT_EQ(result.steps, 0u);
+	EXPECT_EQ(st.pc, 0x100u);
+	EXPECT_TRUE(st.channel_waiting(SpuChannelWaitKind::MfcCmd));
+	EXPECT_EQ(st.mfc_size, 16u);
+	EXPECT_TRUE(st.mfc_param_valid);
+	EXPECT_EQ(st.mfc_tag_completed & (1u << 20), 0u);
+}
+
+TEST(SpuMfc, MfcCmdWrchWaitClearsOnStallAckVacancy)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+	stage_full_stalled_list_queue(st, mem);
+	stage_pending_mfc_cmd_write(st);
+	ASSERT_EQ(spu_run(st, 8).steps, 0u);
+	ASSERT_TRUE(st.channel_waiting(SpuChannelWaitKind::MfcCmd));
+
+	spu_write_channel(st, spuch::MFC_WR_LIST_STALL_ACK, 5);
+	EXPECT_EQ(st.mfc_size, 15u);
+	EXPECT_EQ(spu_channel_count(st, spuch::MFC_CMD), 1u);
+	EXPECT_FALSE(st.channel_waiting(SpuChannelWaitKind::MfcCmd));
+
+	const SpuRunResult result = spu_run(st, 1);
+	EXPECT_FALSE(result.channel_wait);
+	EXPECT_EQ(result.steps, 1u);
+	EXPECT_EQ(st.pc, 0x104u);
+	EXPECT_FALSE(st.mfc_param_valid);
+	EXPECT_NE(st.mfc_tag_completed & (1u << 20), 0u);
+}
+
+TEST(SpuMfc, MfcCmdWrchWaitIgnoresWrongTagAck)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+	stage_full_stalled_list_queue(st, mem);
+	stage_pending_mfc_cmd_write(st);
+	ASSERT_EQ(spu_run(st, 8).steps, 0u);
+	ASSERT_TRUE(st.channel_waiting(SpuChannelWaitKind::MfcCmd));
+
+	spu_write_channel(st, spuch::MFC_WR_LIST_STALL_ACK, 31);
+	EXPECT_EQ(st.mfc_size, 16u);
+	EXPECT_EQ(spu_channel_count(st, spuch::MFC_CMD), 0u);
+	EXPECT_TRUE(st.channel_waiting(SpuChannelWaitKind::MfcCmd));
+	EXPECT_EQ(spu_run(st, 8).steps, 0u);
 }
 
 TEST(SpuMfc, SizeRegisterClamped)
