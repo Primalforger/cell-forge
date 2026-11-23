@@ -1257,6 +1257,7 @@ bool op_chan_rdch(SpuState& s, const SpuInstruction& op)
 	}
 	else if (op.ra == spuch::MFC_RD_TAG_STAT)
 	{
+		spu_progress_mfc(s);
 		if (!s.mfc_tag_stat_valid)
 		{
 			s.set_channel_wait(SpuChannelWaitKind::TagStat);

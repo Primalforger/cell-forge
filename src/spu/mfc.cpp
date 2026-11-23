@@ -780,6 +780,7 @@ u32 spu_read_channel(SpuState& s, u32 ch)
 		return s.mfc_tag_mask;
 	case spuch::MFC_RD_TAG_STAT:
 	{
+		spu_progress_mfc(s);
 		const u32 v = s.mfc_tag_stat_valid ? s.mfc_tag_stat : 0;
 		s.mfc_tag_stat_valid = false;
 		return v;

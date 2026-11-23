@@ -845,6 +845,53 @@ TEST(SpuJit, TagStatRdchBlockParity)
 	EXPECT_FALSE(b.mfc_tag_stat_valid);
 }
 
+TEST(SpuJit, DifferentialAsyncTagStatRdchDrain)
+{
+	const u8 pat[16] = {0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+	                    0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F};
+	SpuState a;
+	SpuState b;
+	MemorySpace ma;
+	MemorySpace mb;
+	for (SpuState* s : {&a, &b})
+	{
+		MemorySpace& mem = s == &a ? ma : mb;
+		s->attach_memory(&mem);
+		s->ls.copy_in(0x1000, pat, sizeof(pat));
+		write_prog(*s, {enc3(SpuOpcode::WRCH, 3, spuch::MFC_WR_TAG_UPDATE, 0),
+		                enc3(SpuOpcode::WRCH, 4, spuch::MFC_LSA, 0),
+		                enc3(SpuOpcode::WRCH, 5, spuch::MFC_EAL, 0),
+		                enc3(SpuOpcode::WRCH, 6, spuch::MFC_SIZE, 0),
+		                enc3(SpuOpcode::WRCH, 7, spuch::MFC_TAGID, 0),
+		                enc3(SpuOpcode::WRCH, 8, spuch::MFC_CMD, 0),
+		                enc3(SpuOpcode::RDCH, 9, spuch::MFC_RD_TAG_STAT, 0), 6u});
+		s->mfc_async_enabled = true;
+		s->r[3] = VRegBuilder().w3(mfctag::UPDATE_ANY);
+		s->r[4] = VRegBuilder().w3(0x1000);
+		s->r[5] = VRegBuilder().w3(0x00100000);
+		s->r[6] = VRegBuilder().w3(16);
+		s->r[7] = VRegBuilder().w3(3);
+		s->r[8] = VRegBuilder().w3(mfccmd::PUT);
+		s->pc = kProg;
+	}
+
+	const SpuRunResult ri = spu_run(a, 16);
+	const SpuRunResult rj = spu_run_jit(b, 16);
+	expect_same("async-tag-stat-drain", ri, rj, a, b);
+	EXPECT_TRUE(ri.halted);
+	EXPECT_FALSE(ri.channel_wait);
+	EXPECT_EQ(8u, ri.steps);
+	EXPECT_EQ(1u << 3, a.r[9].u32(3));
+	EXPECT_EQ(1u << 3, b.r[9].u32(3));
+	EXPECT_EQ(spu_pending_mfc_count(a), 0u);
+	EXPECT_EQ(spu_pending_mfc_count(b), 0u);
+	EXPECT_FALSE(a.mfc_tag_stat_valid);
+	EXPECT_FALSE(b.mfc_tag_stat_valid);
+	EXPECT_EQ(std::memcmp(ma.cptr(0x00100000), pat, sizeof(pat)), 0);
+	EXPECT_EQ(std::memcmp(mb.cptr(0x00100000), pat, sizeof(pat)), 0);
+	EXPECT_EQ(std::memcmp(ma.cptr(0x00100000), mb.cptr(0x00100000), sizeof(pat)), 0);
+}
+
 TEST(SpuJit, EventStatRdchBlockParity)
 {
 	SpuState a;
