@@ -33,15 +33,17 @@ interpreter at `src/ppu/jit/jit.cpp:41-77`.
 Current SPU source-name counts are 200 decoder names including `UNK` (199 real opcodes),
 199 interpreter dispatch names, and 199 instruction names in the RPCS3 SPU header used as
 a reference inventory. Excluding `UNK`, the decoder names, interpreter dispatch names,
-and RPCS3 instruction names match. These counts are not a compatibility measure; SPU
-channel/mailbox/event behavior is supported by static inventory and synthetic tests, not
-a stored real-program trace.
+and RPCS3 instruction names match. These counts are not a compatibility measure. SPU
+channel/mailbox/event behavior is being completed against the local RPCS3 `Emu/Cell`
+reference; accepted evidence includes deterministic emulator-generated golden traces
+under `tests/` from hand-encoded SPU machine code, with provenance recorded as
+emulator-generated synthetic guest traces rather than hardware traces.
 
 | Priority | Area | Evidence | Conservative status |
 | --- | --- | --- | --- |
 | 1 | SPU channel/event core | `src/spu/mfc.cpp` channel reads/writes and counts; `src/spu/state.h` event bits, channel constants, mailbox helpers, and signal/event setters; synthetic `tests/spu/spu_mfc_tests.cpp` | `RDCH`/`WRCH`/`RCHCNT`, event mask/ack/status, signal notification, and mailbox counts are modeled synchronously. `RDCH` on `IN_MAILBOX` and signal-notification channels and `WRCH` on `OUT_MAILBOX`/`OUT_INTR_MAILBOX` block and wake on successful host-side access; PPU proxy `SNDSIG` to a signal-notification EAL delivers the local-store word through the same setter; pending-event `BISLED`/branch-status/event-mask/event-ack/MFC-command/stall-ack dispatch and `IRET` resume are modeled; `BISLED` now collects derived lost-reservation and decrementer events before testing event availability. `RDCH` from `EVENT_STAT` blocks while no masked event is pending and wakes when a masked event becomes pending. `RCHCNT` from `EVENT_STAT` first collects derived lost-reservation and decrementer events with an unrestricted mask hint, without consuming a pending masked event. `RDCH` from `MFC_RD_LIST_STALL` blocks while no stall status is valid, wakes when a list stall publishes its tag bit as `1u << tag`, and returns that bit before consuming the value-present count; a later stall acknowledge does not wake it. `RDCH` from `MFC_RD_ATOMIC_STAT` blocks while no atomic status is valid and wakes when an atomic command publishes completion; `RCHCNT` reports validity without blocking. `RDCH` from `DEC_R` is non-blocking, with `RCHCNT` reporting constant availability. `RCHCNT` reports constant availability for `SPU_SET_BKMK_TAG`, `SPU_PM_START_EV`, and `SPU_PM_STOP_EV`; their writes remain no-ops and no performance-monitor state is modeled. `RDCH` from `MACH_STAT` reports the interrupt-enabled bit and the isolated-status bit when present, with constant `RCHCNT`; isolation lifecycle remains unmodeled. Asynchronous MFC completion, deeper decrementer event fidelity, PPU class-2 routing, and other blocking paths remain absent, with no real-program trace evidence. |
 | 2 | MFC commands, lists, tags, atomics | `src/spu/mfc.cpp` command classification, list processing, completion, and execution; `src/spu/mmio.cpp` proxy command commit; synthetic `tests/spu/spu_mfc_tests.cpp` | Command classification, synchronous DMA bounded to 0x4000 bytes, list stalls, tag updates, and LLAR/LLC/LLUC/QLLUC are implemented; `MFC_SDCRT` and `MFC_SDCRTST` are accepted as exact no-op commands, and `MFC_SDCRZ` zero-fills memory without reading the local store. Armed tag updates can also be published by `MFC_WR_TAG_MASK` when the reference conditions are met, and out-of-range `MFC_WR_TAG_UPDATE` writes leave the armed mode unchanged. `RDCH` from `MFC_RD_TAG_STAT` blocks while no status is valid; `RCHCNT` reports validity without blocking, and `UPDATE_IMMEDIATE` publishes zero as a valid status. `RDCH` from `MFC_RD_LIST_STALL` blocks while no status is valid, wakes on stall publication, and returns the tag bit `1u << tag`; `RCHCNT` reports validity without blocking. `RDCH` from `MFC_RD_ATOMIC_STAT` blocks while no status is valid and wakes on atomic command completion; `PUTQLLUC` writes without publishing atomic status, and `RCHCNT` reports validity without blocking. `RCHCNT` from `MFC_CMD` reports one occupied slot while a list is stalled and sixteen otherwise; `RCHCNT` from `MFC_QStatus` remains constant. `RDCH` from `MFC_RD_TAG_MASK` returns the current mask without consuming it, with constant `RCHCNT`. Other commands complete synchronously and barrier/fence/start bits have no ordering effect. `SNDSIG` from both SPU-channel and proxy paths requires size 4; exact signal-notification EALs route to `set_signal_notify` with the local-store word, and other EALs use the normal PUT path. |
-| 3 | System and synchronization instructions | `src/spu/interpreter.cpp` `STOP`, `RDCH`, `WRCH`, `BISLED`, `IRET`, `SYNC`, `DSYNC`, and `HBR*` handlers; local `resources/rpcs3/rpcs3/Emu/Cell/SPUInterpreter.cpp` comparison | Decoded and dispatched; mailbox and signal-notification wait/wake, pending-event `BISLED`/branch-status/event-channel/MFC-command/stall-ack vectoring, and `IRET` resume are modeled, but PPU class-2 routing, asynchronous MFC completion, deeper decrementer event fidelity, other waits, and fences are simplified. Defer deeper work until a concrete failing workload or stored trace requires it. |
+| 3 | System and synchronization instructions | `src/spu/interpreter.cpp` `STOP`, `RDCH`, `WRCH`, `BISLED`, `IRET`, `SYNC`, `DSYNC`, and `HBR*` handlers; local `resources/rpcs3/rpcs3/Emu/Cell/SPUInterpreter.cpp` comparison | Decoded and dispatched; mailbox and signal-notification wait/wake, pending-event `BISLED`/branch-status/event-channel/MFC-command/stall-ack vectoring, and `IRET` resume are modeled, but PPU class-2 routing, asynchronous MFC completion, deeper decrementer event fidelity, other waits, and fences remain targets of the active full-faithful SPU-06 work. |
 | 4 | FP status and double-compare gaps | `src/spu/interpreter.cpp` documented simplifications and `DFCEQ`/`DFCMEQ`/`DFCGT`/`DFCMGT`/`DFTSV` dispatch; local RPCS3 `SPUInterpreter.cpp` comparison | FPSCR latch/enable and double-precision flag behavior are not modeled; these double compares are invalid in CellForge and fatal in the RPCS3 interpreter. Name-level parity exists; semantic parity is narrower. |
 
 Direct SPU trace evidence is narrow: `tools/gen-homebrew-elf.py` emits only PPU `LI`,
@@ -51,6 +53,19 @@ DMA, and mailbox events; and CLI trace flags in `src/emulator/main.cpp` expose t
 streams. Untracked `captures/rsx/` JSON files contain RSX register traces, not SPU
 runtime traces. The reference inventory comes from
 `resources/rpcs3/rpcs3/Emu/Cell/SPUOpcodes.h`; no broad compatibility claim is made.
+
+SPU-06 completion evidence matrix:
+
+| Area | Blocking/wakeup | Status/count | Interrupt interaction | Accepted evidence |
+| --- | --- | --- | --- | --- |
+| Mailboxes and signal notification | `SPUThread.cpp:6232-6251`, `:7310-7361`, `:7438-7493` | `SPUThread.cpp:5352-5368`, `RawSPUThread.cpp:208-234` | `SPUThread.cpp:6033-6058`, `sys_interrupt.cpp:257-280` | Focused interpreter, JIT, MMIO tests and golden trace assertions |
+| Event mask/status/ack | `SPUThread.cpp:5251-5325`, `:5549-5558` | `SPUThread.h:80-99`, `SPUThread.cpp:5352-5368` | `SPUThread.cpp:5327-5349`, `:3893-3906` | Focused state tests, migrated mask tests, and golden trace assertions |
+| MFC queue/tag/list/atomic | `SPUThread.cpp:4217-4246`, `:5475-5527` | `SPUThread.cpp:3734-3891`, `:5352-5397` | `SPUThread.cpp:3871-3874`, `:4948-4952` | Interpreter/JIT parity, MMIO proxy tests, and golden trace assertions |
+| Decrementer and STOP/HALT | `SPUThread.cpp:5530-5542` | `SPUThread.cpp:5245-5249`, `:6370-6445` | `SPUThread.cpp:6495-6520`, `:6960-6975` | Focused direct and golden trace assertions |
+| PPU class-2 routing | `sys_interrupt.cpp:250-302` | `SPUThread.h:109-117`, `:460-480`, `SPUThread.cpp:721-740` | `sys_spu.cpp:2664-2884`, `sys_interrupt.cpp:132-199`, `:237-248` | Kernel dispatch tests and golden syscall/trace assertions |
+
+Evidence provenance for the golden traces is emulator-generated synthetic guest behavior
+from hand-encoded SPU machine code; hardware traces are not claimed.
 
 ## Subsystem ownership
 

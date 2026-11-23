@@ -78,8 +78,8 @@ relevant-memory, thread, illegal-context, and unresolved-import evidence. CLI
 output now separates normal exit, unsupported import, memory fault, illegal
 instruction, deadlock, and step-limit terminations while retaining the existing
 process exit codes. The suite now exposes unit, component, integration, and
-differential tiers as labeled CTest targets and presets, with counts of 506,
-1,087, 97, and 13 covering all 1,703 existing tests without renaming any of
+differential tiers as labeled CTest targets and presets, with counts of 569,
+1,343, 114, and 13 covering all 2,039 existing tests without renaming any of
 them. Mutation checks sweep PPU/SPU decoder fields, ELF header bounds, 64-bit
 endian round-trips, and SPU status lifecycles. Reusable differential harnesses
 now cover PPU/SPU interpreter-versus-JIT parity and generic CPU-reference frame
@@ -96,11 +96,17 @@ exposing host sockets. This snapshot follows the repository state on
 
 SPU-06 - Complete channel/mailbox semantics, including blocking, wakeup, status, and interrupt interactions.
 
-Conservative acceptance recorded before implementation: implement one narrow channel
-behavior at a time, with focused interpreter, JIT-parity, MMIO, and trace tests where
-applicable. The slice must not add broad compatibility claims, performance claims, new
-dependencies, runtime coupling, capture artifacts, benchmark TSV schema changes, or
-speculative behavior.
+Full-faithful acceptance recorded before implementation: close blocking, wakeup,
+status, and interrupt interaction gaps against the local RPCS3 `Emu/Cell` reference,
+using focused interpreter, JIT-parity, MMIO, and trace tests for each channel family.
+RPCS3 interpreter semantics are the decoder target, including unrestricted BISLED event
+collection hints; recompiler-only busy-check divergence is documented rather than
+introduced. Completion evidence may include deterministic emulator-generated golden
+traces under `tests/` from hand-encoded SPU machine code, with provenance recorded as
+emulator-generated synthetic guest traces; `captures/` artifacts remain forbidden. The
+slice must not add broad compatibility claims, performance claims, new dependencies,
+runtime coupling beyond the kernel scheduler already under test, capture artifacts,
+benchmark TSV schema changes, or speculative behavior.
 
 Current partial progress: `RDCH` on `IN_MAILBOX` and `WRCH` on `OUT_MAILBOX` now leave
 `rt`/`pc` unchanged and set `kSpuStatusWaitingForChannel` when the mailbox cannot be
@@ -1978,8 +1984,9 @@ matches the CPU reference within the documented tolerance, and a
   0x4000 with direct and JIT-parity coverage; `PUTQLLUC` writes without publishing atomic status with
 direct and JIT-parity coverage; `MFC_SDCRT` and `MFC_SDCRTST` no-ops and `MFC_SDCRZ` zero-fill have
 direct and JIT-parity coverage; `EVENT_STAT` RCHCNT collection of hidden lost-reservation and decrementer
-events and `BISLED` collection of those events have direct and JIT-parity coverage; full asynchronous MFC completion, deeper decrementer event fidelity,
-  remaining channel waits, and PPU class-2 routing remain.
+events and `BISLED` collection of those events have direct and JIT-parity coverage. Full-faithful completion still requires event-mask fidelity, real MFC queue
+  occupancy/completion/stall state, remaining mailbox/event/wait semantics, live decrementer timebase, class-2 SPU status with PPU interrupt-thread dispatch,
+  mid-batch status publication, and emulator-generated golden trace evidence.
 - [ ] SPU-07 — Add a shared SPU IR used by interpreter, CPU JIT, and future CUDA
   translation rather than maintaining separate semantic paths.
 - [ ] SPU-08 — Add full-state differential comparisons covering registers,
