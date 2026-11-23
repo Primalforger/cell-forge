@@ -661,6 +661,196 @@ TEST(SpuMfc, AsyncTagStatWaitWakesOnRunDrain)
 	EXPECT_EQ(std::memcmp(got, pat, 16), 0);
 }
 
+TEST(SpuMfc, StalledListTagHidesCompletedTagFromUpdateAny)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	u8 pat[16];
+	for (u32 i = 0; i < 16; i++)
+	{
+		pat[i] = static_cast<u8>(0x70 + i);
+	}
+	st.ls.copy_in(0x1000, pat, 16);
+	spu_write_channel(st, spuch::MFC_LSA, 0x1000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00100000);
+	spu_write_channel(st, spuch::MFC_SIZE, 16);
+	spu_write_channel(st, spuch::MFC_TAGID, 2);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUT);
+	ASSERT_NE(st.mfc_tag_completed & (1u << 2), 0u);
+
+	stage_list_element(mem, 0x5000, 0x80, 16, 0x00100020);
+	stage_list_element(mem, 0x5008, 0, 16, 0x00100030);
+	st.ls.copy_in(0x3000, pat, 16);
+	spu_write_channel(st, spuch::MFC_LSA, 0x3000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
+	spu_write_channel(st, spuch::MFC_SIZE, 16);
+	spu_write_channel(st, spuch::MFC_TAGID, 2);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTL);
+	ASSERT_TRUE(st.mfc_list_stalled);
+
+	spu_write_channel(st, spuch::MFC_WR_TAG_UPDATE, mfctag::UPDATE_ANY);
+	EXPECT_FALSE(st.mfc_tag_stat_valid);
+	EXPECT_EQ(spu_channel_count(st, spuch::MFC_RD_TAG_STAT), 0u);
+
+	spu_write_channel(st, spuch::MFC_WR_LIST_STALL_ACK, 2);
+	EXPECT_TRUE(st.mfc_tag_stat_valid);
+	EXPECT_EQ(st.mfc_tag_stat, 1u << 2);
+}
+
+TEST(SpuMfc, StalledListTagHidesCompletedTagFromUpdateAll)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	u8 pat[16];
+	for (u32 i = 0; i < 16; i++)
+	{
+		pat[i] = static_cast<u8>(0x80 + i);
+	}
+	st.ls.copy_in(0x1000, pat, 16);
+	spu_write_channel(st, spuch::MFC_LSA, 0x1000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00100000);
+	spu_write_channel(st, spuch::MFC_SIZE, 16);
+	spu_write_channel(st, spuch::MFC_TAGID, 1);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUT);
+	spu_write_channel(st, spuch::MFC_LSA, 0x1000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00100010);
+	spu_write_channel(st, spuch::MFC_SIZE, 16);
+	spu_write_channel(st, spuch::MFC_TAGID, 2);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUT);
+
+	stage_list_element(mem, 0x5000, 0x80, 16, 0x00100020);
+	stage_list_element(mem, 0x5008, 0, 16, 0x00100030);
+	spu_write_channel(st, spuch::MFC_LSA, 0x3000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
+	spu_write_channel(st, spuch::MFC_SIZE, 16);
+	spu_write_channel(st, spuch::MFC_TAGID, 1);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTL);
+	ASSERT_TRUE(st.mfc_list_stalled);
+
+	spu_write_channel(st, spuch::MFC_WR_TAG_MASK, (1u << 1) | (1u << 2));
+	spu_write_channel(st, spuch::MFC_WR_TAG_UPDATE, mfctag::UPDATE_ALL);
+	EXPECT_FALSE(st.mfc_tag_stat_valid);
+	EXPECT_EQ(st.mfc_tag_update, mfctag::UPDATE_ALL);
+	EXPECT_EQ(st.mfc_tag_completed, (1u << 1) | (1u << 2));
+
+	spu_write_channel(st, spuch::MFC_WR_LIST_STALL_ACK, 1);
+	EXPECT_TRUE(st.mfc_tag_stat_valid);
+	EXPECT_EQ(st.mfc_tag_stat, (1u << 1) | (1u << 2));
+}
+
+TEST(SpuMfc, AsyncPendingPutHidesCompletedTagFromImmediateUpdate)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	u8 pat[16];
+	for (u32 i = 0; i < 16; i++)
+	{
+		pat[i] = static_cast<u8>(0x90 + i);
+	}
+	st.ls.copy_in(0x1000, pat, 16);
+	spu_write_channel(st, spuch::MFC_LSA, 0x1000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00100000);
+	spu_write_channel(st, spuch::MFC_SIZE, 16);
+	spu_write_channel(st, spuch::MFC_TAGID, 3);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUT);
+	ASSERT_NE(st.mfc_tag_completed & (1u << 3), 0u);
+
+	st.mfc_async_enabled = true;
+	st.ls.copy_in(0x1100, pat, 16);
+	spu_write_channel(st, spuch::MFC_LSA, 0x1100);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00100010);
+	spu_write_channel(st, spuch::MFC_SIZE, 16);
+	spu_write_channel(st, spuch::MFC_TAGID, 3);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUT);
+	ASSERT_EQ(spu_pending_mfc_count(st), 1u);
+
+	spu_write_channel(st, spuch::MFC_WR_TAG_UPDATE, mfctag::UPDATE_IMMEDIATE);
+	EXPECT_TRUE(st.mfc_tag_stat_valid);
+	EXPECT_EQ(st.mfc_tag_stat, 0u);
+	EXPECT_EQ(spu_pending_mfc_count(st), 1u);
+
+	EXPECT_EQ(spu_progress_mfc(st), 1u);
+	EXPECT_EQ(spu_pending_mfc_count(st), 0u);
+	EXPECT_EQ(st.mfc_tag_stat, 0u);
+	EXPECT_NE(st.mfc_tag_completed & (1u << 3), 0u);
+
+	u8 got[16]{};
+	read_ram(mem, 0x00100010, got, 16);
+	EXPECT_EQ(std::memcmp(got, pat, 16), 0);
+}
+
+TEST(SpuMfc, ArmedMaskWriteWithPendingPutDoesNotFireUntilDrain)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+
+	u8 pat[16];
+	for (u32 i = 0; i < 16; i++)
+	{
+		pat[i] = static_cast<u8>(0xA0 + i);
+	}
+	st.ls.copy_in(0x1000, pat, 16);
+	spu_write_channel(st, spuch::MFC_LSA, 0x1000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00100000);
+	spu_write_channel(st, spuch::MFC_SIZE, 16);
+	spu_write_channel(st, spuch::MFC_TAGID, 4);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUT);
+
+	st.mfc_async_enabled = true;
+	st.ls.copy_in(0x1100, pat, 16);
+	spu_write_channel(st, spuch::MFC_LSA, 0x1100);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00100010);
+	spu_write_channel(st, spuch::MFC_SIZE, 16);
+	spu_write_channel(st, spuch::MFC_TAGID, 4);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUT);
+	ASSERT_EQ(spu_pending_mfc_count(st), 1u);
+
+	spu_write_channel(st, spuch::MFC_WR_TAG_UPDATE, mfctag::UPDATE_ANY);
+	spu_write_channel(st, spuch::MFC_WR_TAG_MASK, 1u << 4);
+	EXPECT_FALSE(st.mfc_tag_stat_valid);
+	EXPECT_EQ(st.mfc_tag_update, mfctag::UPDATE_ANY);
+
+	spu_progress_mfc(st);
+	EXPECT_TRUE(st.mfc_tag_stat_valid);
+	EXPECT_EQ(st.mfc_tag_stat, 1u << 4);
+}
+
+TEST(SpuMfc, RchcntTagStatStillNonDrainingWithPendingPut)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+	st.mfc_async_enabled = true;
+
+	u8 pat[16];
+	for (u32 i = 0; i < 16; i++)
+	{
+		pat[i] = static_cast<u8>(0xB0 + i);
+	}
+	st.ls.copy_in(0x1000, pat, 16);
+	spu_write_channel(st, spuch::MFC_LSA, 0x1000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00100000);
+	spu_write_channel(st, spuch::MFC_SIZE, 16);
+	spu_write_channel(st, spuch::MFC_TAGID, 5);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUT);
+	ASSERT_EQ(spu_pending_mfc_count(st), 1u);
+
+	st.ls.write_word(0, enc3(SpuOpcode::RCHCNT, 12, spuch::MFC_RD_TAG_STAT, 0));
+	st.pc = 0;
+	EXPECT_TRUE(spu_step(st));
+	EXPECT_EQ(st.r[12].u32(3), 0u);
+	EXPECT_EQ(st.pc, 4u);
+	EXPECT_EQ(spu_pending_mfc_count(st), 1u);
+	EXPECT_FALSE(st.mfc_tag_stat_valid);
+}
+
 TEST(SpuMfc, DmaCountersRecordBytesTransfersAndFaults)
 {
 	SpuState st;

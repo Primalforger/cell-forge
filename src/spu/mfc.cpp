@@ -115,6 +115,24 @@ void publish_tag_stat(SpuState& s, u32 value)
 	s.clear_channel_wait(SpuChannelWaitKind::TagStat);
 }
 
+u32 visible_mfc_completed(const SpuState& s)
+{
+	u32 fenced = 0;
+	for (u32 i = 0; i < s.mfc_size; ++i)
+	{
+		if (s.mfc_queue[i].active)
+		{
+			fenced |= 1u << (s.mfc_queue[i].cmd.tag & 0x1f);
+		}
+	}
+	for (u32 i = 0; i < s.mfc_pending_count; ++i)
+	{
+		const MfcPendingCommand& pending = s.mfc_pending[(s.mfc_pending_head + i) % s.mfc_pending.size()];
+		fenced |= 1u << (pending.cmd.tag & 0x1f);
+	}
+	return s.mfc_tag_completed & ~fenced;
+}
+
 void publish_list_stall(SpuState& s, const MfcCommand& cmd, u32 ea)
 {
 	s.mfc_stall_stat |= 1u << (cmd.tag & 0x1f);
@@ -528,13 +546,14 @@ void complete_command(SpuState& s, const MfcCommand& cmd, bool clear_mfc_param)
 		s.mfc_tag_completed |= (1u << cmd.tag);
 	}
 
-	if (s.mfc_tag_update == mfctag::UPDATE_ANY && s.mfc_tag_completed != 0)
+	const u32 completed = visible_mfc_completed(s);
+	if (s.mfc_tag_update == mfctag::UPDATE_ANY && completed != 0)
 	{
-		publish_tag_stat(s, s.mfc_tag_completed);
+		publish_tag_stat(s, completed);
 	}
-	else if (s.mfc_tag_update == mfctag::UPDATE_ALL && s.mfc_tag_completed == s.mfc_tag_mask)
+	else if (s.mfc_tag_update == mfctag::UPDATE_ALL && completed == s.mfc_tag_mask)
 	{
-		publish_tag_stat(s, s.mfc_tag_completed);
+		publish_tag_stat(s, completed);
 	}
 }
 
@@ -906,13 +925,16 @@ void spu_write_channel(SpuState& s, u32 ch, u32 value)
 	}
 	case spuch::MFC_WR_TAG_MASK:
 		s.mfc_tag_mask = value;
-		if (s.mfc_tag_update == mfctag::UPDATE_ANY && s.mfc_tag_completed != 0)
 		{
-			publish_tag_stat(s, s.mfc_tag_completed);
-		}
-		else if (s.mfc_tag_update == mfctag::UPDATE_ALL && s.mfc_tag_completed == value)
-		{
-			publish_tag_stat(s, s.mfc_tag_completed);
+			const u32 completed = visible_mfc_completed(s);
+			if (s.mfc_tag_update == mfctag::UPDATE_ANY && completed != 0)
+			{
+				publish_tag_stat(s, completed);
+			}
+			else if (s.mfc_tag_update == mfctag::UPDATE_ALL && completed == value)
+			{
+				publish_tag_stat(s, completed);
+			}
 		}
 		break;
 	case spuch::MFC_WR_TAG_UPDATE:
@@ -921,17 +943,18 @@ void spu_write_channel(SpuState& s, u32 ch, u32 value)
 		{
 			break;
 		}
+		const u32 completed = visible_mfc_completed(s);
 		if (value == mfctag::UPDATE_IMMEDIATE)
 		{
-			publish_tag_stat(s, s.mfc_tag_completed);
+			publish_tag_stat(s, completed);
 		}
-		else if (value == mfctag::UPDATE_ANY && s.mfc_tag_completed != 0)
+		else if (value == mfctag::UPDATE_ANY && completed != 0)
 		{
-			publish_tag_stat(s, s.mfc_tag_completed);
+			publish_tag_stat(s, completed);
 		}
-		else if (value == mfctag::UPDATE_ALL && s.mfc_tag_completed == s.mfc_tag_mask)
+		else if (value == mfctag::UPDATE_ALL && completed == s.mfc_tag_mask)
 		{
-			publish_tag_stat(s, s.mfc_tag_completed);
+			publish_tag_stat(s, completed);
 		}
 		else
 		{
