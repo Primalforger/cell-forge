@@ -2765,6 +2765,61 @@ TEST(SpuMfc, InvalidTagUpdateWithNothingCompletedDoesNotArm)
 	EXPECT_EQ(st.event_status, 0u);
 }
 
+TEST(SpuMfc, TagStatReadPreservesCompletedForUpdateAny)
+{
+	SpuState st;
+	st.mfc_tag_update = mfctag::UPDATE_ANY;
+	st.mfc_tag_completed = 0x1u;
+	spu_write_channel(st, spuch::MFC_WR_TAG_UPDATE, mfctag::UPDATE_ANY);
+	EXPECT_TRUE(st.mfc_tag_stat_valid);
+	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_TAG_STAT), 0x1u);
+	EXPECT_EQ(st.mfc_tag_completed, 0x1u);
+
+	spu_write_channel(st, spuch::MFC_WR_TAG_UPDATE, mfctag::UPDATE_ANY);
+	EXPECT_TRUE(st.mfc_tag_stat_valid);
+	EXPECT_EQ(st.mfc_tag_stat, 0x1u);
+	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_TAG_STAT), 0x1u);
+	EXPECT_EQ(st.mfc_tag_completed, 0x1u);
+}
+
+TEST(SpuMfc, TagStatReadPreservesCompletedForUpdateAll)
+{
+	SpuState st;
+	st.mfc_tag_update = mfctag::UPDATE_ALL;
+	st.mfc_tag_completed = 0x3u;
+	st.mfc_tag_mask = 0x3u;
+	spu_write_channel(st, spuch::MFC_WR_TAG_UPDATE, mfctag::UPDATE_ALL);
+	EXPECT_TRUE(st.mfc_tag_stat_valid);
+	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_TAG_STAT), 0x3u);
+	EXPECT_EQ(st.mfc_tag_completed, 0x3u);
+
+	spu_write_channel(st, spuch::MFC_WR_TAG_UPDATE, mfctag::UPDATE_ALL);
+	EXPECT_TRUE(st.mfc_tag_stat_valid);
+	EXPECT_EQ(st.mfc_tag_stat, 0x3u);
+	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_TAG_STAT), 0x3u);
+	EXPECT_EQ(st.mfc_tag_update, mfctag::UPDATE_IMMEDIATE);
+	EXPECT_EQ(st.mfc_tag_completed, 0x3u);
+}
+
+TEST(SpuMfc, TagMaskWriteAfterTagStatReadRepublishesCompleted)
+{
+	SpuState st;
+	st.mfc_tag_update = mfctag::UPDATE_ANY;
+	st.mfc_tag_completed = 0x8u;
+	st.mfc_tag_mask = 0x10u;
+	spu_write_channel(st, spuch::MFC_WR_TAG_MASK, 0x10u);
+	EXPECT_TRUE(st.mfc_tag_stat_valid);
+	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_TAG_STAT), 0x8u);
+	EXPECT_EQ(st.mfc_tag_completed, 0x8u);
+
+	st.mfc_tag_update = mfctag::UPDATE_ANY;
+	spu_write_channel(st, spuch::MFC_WR_TAG_MASK, 0x10u);
+	EXPECT_TRUE(st.mfc_tag_stat_valid);
+	EXPECT_EQ(st.mfc_tag_stat, 0x8u);
+	EXPECT_EQ(st.mfc_tag_completed, 0x8u);
+	EXPECT_EQ(st.mfc_tag_update, mfctag::UPDATE_IMMEDIATE);
+}
+
 TEST(SpuMfc, TagMaskWriteFiresArmedUpdateAny)
 {
 	SpuState st;
@@ -2775,7 +2830,7 @@ TEST(SpuMfc, TagMaskWriteFiresArmedUpdateAny)
 	EXPECT_EQ(st.mfc_tag_mask, 0x10u);
 	EXPECT_TRUE(st.mfc_tag_stat_valid);
 	EXPECT_EQ(st.mfc_tag_stat, 0x8u);
-	EXPECT_EQ(st.mfc_tag_completed, 0u);
+	EXPECT_EQ(st.mfc_tag_completed, 0x8u);
 	EXPECT_EQ(st.mfc_tag_update, mfctag::UPDATE_IMMEDIATE);
 	EXPECT_EQ(st.event_status, 0u);
 }

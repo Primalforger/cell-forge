@@ -782,8 +782,8 @@ TEST(SpuJit, TagMaskWriteParity)
 	EXPECT_TRUE(b.mfc_tag_stat_valid);
 	EXPECT_EQ(a.mfc_tag_stat, 0x3u);
 	EXPECT_EQ(b.mfc_tag_stat, 0x3u);
-	EXPECT_EQ(a.mfc_tag_completed, 0u);
-	EXPECT_EQ(b.mfc_tag_completed, 0u);
+	EXPECT_EQ(a.mfc_tag_completed, 0x3u);
+	EXPECT_EQ(b.mfc_tag_completed, 0x3u);
 	EXPECT_EQ(a.mfc_tag_update, mfctag::UPDATE_IMMEDIATE);
 	EXPECT_EQ(b.mfc_tag_update, mfctag::UPDATE_IMMEDIATE);
 	EXPECT_EQ(a.event_status, 0u);

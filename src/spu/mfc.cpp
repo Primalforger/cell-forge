@@ -110,7 +110,6 @@ void set_event(SpuState& s, u32 bit)
 void publish_tag_stat(SpuState& s, u32 value)
 {
 	s.mfc_tag_stat = value;
-	s.mfc_tag_completed = 0;
 	s.mfc_tag_stat_valid = true;
 	s.mfc_tag_update = mfctag::UPDATE_IMMEDIATE;
 	s.clear_channel_wait(SpuChannelWaitKind::TagStat);

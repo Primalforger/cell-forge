@@ -79,7 +79,7 @@ output now separates normal exit, unsupported import, memory fault, illegal
 instruction, deadlock, and step-limit terminations while retaining the existing
 process exit codes. The suite now exposes unit, component, integration, and
 differential tiers as labeled CTest targets and presets, with counts of 569,
-1,360, 114, and 13 covering all 2,056 existing tests without renaming any of
+1,363, 114, and 13 covering all 2,059 existing tests without renaming any of
 them. Mutation checks sweep PPU/SPU decoder fields, ELF header bounds, 64-bit
 endian round-trips, and SPU status lifecycles. Reusable differential harnesses
 now cover PPU/SPU interpreter-versus-JIT parity and generic CPU-reference frame
@@ -168,6 +168,16 @@ PPU-05 remains open only for deferred broad VMX parity.
 
 ## Last completed slice
 
+### SPU-06 - Retained MFC tag completion across status publication.
+
+- [x] Kept completed tag bits intact when `MFC_WR_TAG_UPDATE` or `MFC_WR_TAG_MASK` publishes `MFC_RD_TAG_STAT`.
+- [x] Preserved completion across `MFC_RD_TAG_STAT` consumption so later `UPDATE_ANY`/`UPDATE_ALL` requests can republish the same completed tags.
+- [x] Added component coverage for republishing after a tag-stat read through immediate update, all-update, and mask-write paths.
+
+**Verification:** focused MFC tag/status tests plus SPU JIT parity tests passed; default full CTest passed 2,059 tests; CPU-only full CTest passed 2,059 tests with four Vulkan tests skipped.
+
+**Acceptance:** met for tag-completion retention. Full fence-derived completion, asynchronous MFC timing, barrier semantics, deeper decrementer fidelity, remaining channel waits, and dedicated parked interrupt-thread loops remain deferred.
+
 ### SPU-06 - MFC transfers through RawSPU windows.
 
 - [x] Added an explicit SPU-origin flag to the shared DMA helpers so PPU proxy transfers keep the RAM/RSX path.
@@ -175,7 +185,7 @@ PPU-05 remains open only for deferred broad VMX parity.
 - [x] Dispatched 4-byte SPU-origin RawSPU register transfers through `MemorySpace::read_u32`/`write_u32` and faulted other register widths.
 - [x] Added component coverage for target-slot PUT/GET, full-extent local-store bounds, mailbox wake, status read, invalid register width, and SDCRZ zero-fill.
 
-**Verification:** focused `SpuMfc.*`, `SpuMmio.*`, and `SpuJit.StateOffsetsAreExact` passed; default full CTest passed 2,056 tests with four Vulkan tests skipped; CPU-only full CTest passed 2,056 tests with four Vulkan tests skipped.
+**Verification:** focused `SpuMfc.*`, `SpuMmio.*`, and `SpuJit.StateOffsetsAreExact` passed; default full CTest passed 2,056 tests; CPU-only full CTest passed 2,056 tests with four Vulkan tests skipped.
 
 **Acceptance:** met for this RawSPU-window transfer slice. Full asynchronous MFC completion, barrier/fence ordering, deeper decrementer event fidelity, remaining channel waits, and dedicated parked interrupt-thread loops remain deferred.
 
@@ -186,7 +196,7 @@ PPU-05 remains open only for deferred broad VMX parity.
 - [x] Woke the wait only when a valid stall ack frees queue space; wrong-tag acks leave the wait intact.
 - [x] Added component coverage for blocked commit, wake-and-retry, and wrong-tag ack behavior.
 
-**Verification:** focused `SpuMfc.MfcCmdWrch*` and `SpuJit.StateOffsetsAreExact` passed; default full CTest passed 2,049 tests with four Vulkan tests skipped; CPU-only full CTest passed 2,049 tests with four Vulkan tests skipped.
+**Verification:** focused `SpuMfc.MfcCmdWrch*` and `SpuJit.StateOffsetsAreExact` passed; default full CTest passed 2,049 tests; CPU-only full CTest passed 2,049 tests with four Vulkan tests skipped.
 
 **Acceptance:** met for this queue-full wait slice. Full asynchronous MFC completion, barrier/fence ordering, deeper decrementer event fidelity, remaining channel waits, and dedicated parked interrupt-thread loops remain deferred.
 
@@ -196,7 +206,7 @@ PPU-05 remains open only for deferred broad VMX parity.
 - [x] Changed `MFC_Cmd` `RCHCNT` to report `16 - mfc_size` and made a stall ack resume and drain every queued list for the acknowledged tag.
 - [x] Added component coverage for multi-list occupancy, per-tag ack draining, and queue residency across a stall-status read.
 
-**Verification:** focused `SpuMfc.*` and `SpuJit.StateOffsetsAreExact` passed; default full CTest passed 2,046 tests with four Vulkan tests skipped; CPU-only full CTest passed 2,046 tests with four Vulkan tests skipped.
+**Verification:** focused `SpuMfc.*` and `SpuJit.StateOffsetsAreExact` passed; default full CTest passed 2,046 tests; CPU-only full CTest passed 2,046 tests with four Vulkan tests skipped.
 
 **Acceptance:** met for this queue residency slice. Full asynchronous MFC completion, queue-full waits, barrier/fence ordering, deeper decrementer event fidelity, remaining channel waits, and dedicated parked interrupt-thread loops remain deferred.
 
