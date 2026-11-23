@@ -79,7 +79,7 @@ output now separates normal exit, unsupported import, memory fault, illegal
 instruction, deadlock, and step-limit terminations while retaining the existing
 process exit codes. The suite now exposes unit, component, integration, and
 differential tiers as labeled CTest targets and presets, with counts of 569,
-1,343, 114, and 13 covering all 2,039 existing tests without renaming any of
+1,344, 114, and 13 covering all 2,040 existing tests without renaming any of
 them. Mutation checks sweep PPU/SPU decoder fields, ELF header bounds, 64-bit
 endian round-trips, and SPU status lifecycles. Reusable differential harnesses
 now cover PPU/SPU interpreter-versus-JIT parity and generic CPU-reference frame
@@ -118,6 +118,8 @@ waking each other; `SpuRunResult::channel_wait` distinguishes waiting from halt/
 the LS:0 `BR`/`BRA` vector, saving the resume address in `srr0` and clearing
 `interrupt_enabled`; `IRET` resumes from `srr0` with e/d applied. JIT coverage falls back
 to the interpreter for `BI`, `BISL`, `IRET`, and `BISLED` so delivery stays identical.
+Trace records now cover channel wait/wake, event set/mask/ack/read, interrupt vectoring, and
+`IRET`, with a hand-encoded SPU golden trace test under `tests/debug/debug_trace_tests.cpp`.
 `WRCH` on `OUT_INTR_MAILBOX` now blocks on a full interrupt mailbox and wakes only when a
 successful host-side pop drains it; the wake is traced on the SPU-side interrupt-mailbox
 stream. `WRCH` to `EVENT_MASK_W` or `EVENT_ACK` now redispatches a pending masked event

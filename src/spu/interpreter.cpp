@@ -181,6 +181,7 @@ bool try_deliver_interrupt(SpuState& s, u32 next_pc)
 	s.interrupt_enabled = false;
 	s.srr0 = next_pc;
 	const u32 vector = s.ls.read_word(0);
+	s.trace_spu("interrupt-vector", vector, next_pc, 1u);
 	s.pc = ((vector & 0xfd80007f) == 0x30000000) ? ((vector >> 5) & 0x3fffc) : 0u;
 	return true;
 }
@@ -1442,6 +1443,7 @@ bool op_flow_bisled(SpuState& s, const SpuInstruction& op)
 		return true;
 	}
 	s.pc = target;
+	s.trace_spu("event-branch", spuch::EVENT_STAT, target, 1u);
 	set_interrupt_status(s, op);
 	return false;
 }
@@ -1449,6 +1451,7 @@ bool op_flow_bisled(SpuState& s, const SpuInstruction& op)
 bool op_flow_iret(SpuState& s, const SpuInstruction& op)
 {
 	s.pc = s.srr0;
+	s.trace_spu("interrupt-return", 0u, s.srr0, 1u);
 	set_interrupt_status(s, op);
 	return false;
 }

@@ -505,6 +505,7 @@ u32 spu_read_channel(SpuState& s, u32 ch)
 		// arrives, even though this read may have returned a bit.
 		const u32 v = s.event_status & s.event_mask;
 		s.event_count = false;
+		s.trace_spu("event-read", v, s.event_status, 0u);
 		return v;
 	}
 	case spuch::EVENT_MASK_R:
@@ -585,6 +586,7 @@ void spu_write_channel(SpuState& s, u32 ch, u32 value)
 		collect_events(s, value | s.event_mask);
 		s.event_mask = value;
 		s.refresh_event_count();
+		s.trace_spu("event-mask", value, s.event_status, s.event_count ? 1u : 0u);
 		break;
 	case spuch::EVENT_ACK:
 	{
@@ -600,6 +602,7 @@ void spu_write_channel(SpuState& s, u32 ch, u32 value)
 			s.dec_value = static_cast<u32>(s.read_dec());
 			s.dec_frozen = true;
 		}
+		s.trace_spu("event-ack", value, s.event_status, s.dec_frozen ? 1u : 0u);
 		break;
 	}
 	case spuch::DEC_W:

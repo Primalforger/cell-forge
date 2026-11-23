@@ -321,12 +321,14 @@ struct SpuState
 	{
 		status |= kSpuStatusWaitingForChannel;
 		channel_wait_kind = kind;
+		trace_spu("channel-wait", channel_wait_channel(kind), static_cast<u32>(kind), 0);
 	}
 
 	void clear_channel_wait(SpuChannelWaitKind kind)
 	{
 		if (channel_wait_kind == kind)
 		{
+			trace_spu("channel-wake", channel_wait_channel(kind), static_cast<u32>(kind), 1);
 			clear_channel_wait();
 		}
 	}
@@ -345,6 +347,31 @@ struct SpuState
 	bool channel_waiting(SpuChannelWaitKind kind) const
 	{
 		return channel_waiting() && channel_wait_kind == kind;
+	}
+
+	u32 channel_wait_channel(SpuChannelWaitKind kind) const
+	{
+		switch (kind)
+		{
+		case SpuChannelWaitKind::InMailbox: return spuch::IN_MAILBOX;
+		case SpuChannelWaitKind::OutMailbox: return spuch::OUT_MAILBOX;
+		case SpuChannelWaitKind::OutIntrMailbox: return spuch::OUT_INTR_MAILBOX;
+		case SpuChannelWaitKind::SigNotify1: return spuch::SIG_NOTIFY_1;
+		case SpuChannelWaitKind::SigNotify2: return spuch::SIG_NOTIFY_2;
+		case SpuChannelWaitKind::TagStat: return spuch::MFC_RD_TAG_STAT;
+		case SpuChannelWaitKind::EventStat: return spuch::EVENT_STAT;
+		case SpuChannelWaitKind::ListStall: return spuch::MFC_RD_LIST_STALL;
+		case SpuChannelWaitKind::AtomicStat: return spuch::MFC_RD_ATOMIC_STAT;
+		default: return 0;
+		}
+	}
+
+	void trace_spu(const char* detail, u32 b, u32 c, u32 d) const
+	{
+		if (trace != nullptr)
+		{
+			trace->record(debug::Stream::Spu, pc, b, c, d, detail);
+		}
 	}
 
 	// Host (PPU-side) mailbox access. The SPU reads the inbound mailbox and
@@ -531,6 +558,7 @@ struct SpuState
 			event_count = true;
 			clear_channel_wait(SpuChannelWaitKind::EventStat);
 		}
+		trace_spu("event-set", bit, event_mask, event_count ? 1u : 0u);
 	}
 
 	// Re-evaluates the pending flag after the mask or the latched status changes. An
@@ -543,6 +571,7 @@ struct SpuState
 		{
 			event_count = true;
 			clear_channel_wait(SpuChannelWaitKind::EventStat);
+			trace_spu("event-ready", event_status, event_mask, 1u);
 		}
 	}
 

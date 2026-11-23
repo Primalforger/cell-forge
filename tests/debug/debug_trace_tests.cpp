@@ -173,6 +173,60 @@ TEST(DebugTrace, SpuInstructionRecordsPcWordAndSlot)
 	EXPECT_EQ(entries[1].a, 4u);
 }
 
+TEST(DebugTrace, HandEncodedSpuChannelWaitGoldenTrace)
+{
+	using namespace cellforge::spu;
+	using cellforge::spu::testutil::enc3;
+	using cellforge::spu::testutil::enc_ri16;
+	using cellforge::spu::testutil::opcode_field;
+
+	SpuState state;
+	const u32 load_mask = enc_ri16(SpuOpcode::IL, 3, spevent::SIGNAL_1);
+	const u32 write_mask = enc3(SpuOpcode::WRCH, 3, spuch::EVENT_MASK_W, 0);
+	const u32 read_event = enc3(SpuOpcode::RDCH, 4, spuch::EVENT_STAT, 0);
+	const u32 nop = opcode_field(SpuOpcode::NOP) << 21;
+	state.ls.write_word(0, load_mask);
+	state.ls.write_word(4, write_mask);
+	state.ls.write_word(8, read_event);
+	state.ls.write_word(12, nop);
+
+	TraceConfig config;
+	config.spu = true;
+	TraceRecorder trace(config);
+	state.trace = &trace;
+	state.trace_slot = 11;
+
+	spu_run(state, 4, &trace, 11);
+	ASSERT_TRUE(state.channel_waiting(SpuChannelWaitKind::EventStat));
+	state.set_event(spevent::SIGNAL_1);
+	spu_run(state, 2, &trace, 11);
+
+	const auto& entries = trace.buffer(Stream::Spu).entries();
+	ASSERT_EQ(entries.size(), 10u);
+	EXPECT_EQ(entries[0].a, 0u);
+	EXPECT_EQ(entries[0].b, load_mask);
+	EXPECT_EQ(entries[1].a, 4u);
+	EXPECT_EQ(entries[1].b, write_mask);
+	EXPECT_EQ(entries[2].detail, "event-mask");
+	EXPECT_EQ(entries[2].b, spevent::SIGNAL_1);
+	EXPECT_EQ(entries[2].d, 0u);
+	EXPECT_EQ(entries[3].a, 8u);
+	EXPECT_EQ(entries[3].b, read_event);
+	EXPECT_EQ(entries[4].detail, "channel-wait");
+	EXPECT_EQ(entries[4].b, spuch::EVENT_STAT);
+	EXPECT_EQ(entries[4].d, 0u);
+	EXPECT_EQ(entries[5].detail, "channel-wake");
+	EXPECT_EQ(entries[5].b, spuch::EVENT_STAT);
+	EXPECT_EQ(entries[5].d, 1u);
+	EXPECT_EQ(entries[6].detail, "event-set");
+	EXPECT_EQ(entries[6].b, spevent::SIGNAL_1);
+	EXPECT_EQ(entries[7].a, 8u);
+	EXPECT_EQ(entries[7].b, read_event);
+	EXPECT_EQ(entries[8].detail, "event-read");
+	EXPECT_EQ(entries[8].b, spevent::SIGNAL_1);
+	EXPECT_EQ(entries[9].a, 12u);
+}
+
 TEST(DebugTrace, DmaIssueAndTransferAreRecorded)
 {
 	using namespace cellforge::spu;

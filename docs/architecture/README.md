@@ -49,7 +49,8 @@ emulator-generated synthetic guest traces rather than hardware traces.
 Direct SPU trace evidence is narrow: `tools/gen-homebrew-elf.py` emits only PPU `LI`,
 `MULLW`, and `SC`; `tests/spu/spu_loader_tests.cpp` exercises `prog1.elf` and `prog2.elf`
 without channel instructions; `tests/debug/debug_trace_tests.cpp` records synthetic SPU,
-DMA, and mailbox events; and CLI trace flags in `src/emulator/main.cpp` expose those
+DMA, and mailbox events and now asserts a hand-encoded channel-wait/wake/event golden
+trace; and CLI trace flags in `src/emulator/main.cpp` expose those
 streams. Untracked `captures/rsx/` JSON files contain RSX register traces, not SPU
 runtime traces. The reference inventory comes from
 `resources/rpcs3/rpcs3/Emu/Cell/SPUOpcodes.h`; no broad compatibility claim is made.
@@ -125,7 +126,7 @@ Only currently backed RawSPU slots are served. The broader decoded slot space re
 
 Default features remain `host-interface` and `vulkan`; the CPU-only preset sets
 `VCPKG_MANIFEST_NO_DEFAULT_FEATURES=ON`. Both configurations run the full
-2,039-test suite. No timing or throughput claims are made here.
+2,040-test suite. No timing or throughput claims are made here.
 
 ## Evidence anchors
 
