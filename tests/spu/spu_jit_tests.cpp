@@ -1248,6 +1248,59 @@ TEST(SpuJit, SdcrCommandParity)
 	EXPECT_EQ(std::memcmp(mb.ptr(0x00100000), ram_before, sizeof(ram_before)), 0);
 }
 
+TEST(SpuJit, SdcrzCommandParity)
+{
+	const u8 ram_before[16] = {0xD0, 0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7,
+	                           0xD8, 0xD9, 0xDA, 0xDB, 0xDC, 0xDD, 0xDE, 0xDF};
+	const u8 ls_before[16] = {0xE0, 0xE1, 0xE2, 0xE3, 0xE4, 0xE5, 0xE6, 0xE7,
+	                          0xE8, 0xE9, 0xEA, 0xEB, 0xEC, 0xED, 0xEE, 0xEF};
+	const u8 zero[16]{};
+	SpuState a;
+	SpuState b;
+	MemorySpace ma;
+	MemorySpace mb;
+	for (SpuState* s : {&a, &b})
+	{
+		MemorySpace& mem = s == &a ? ma : mb;
+		s->attach_memory(&mem);
+		std::memcpy(mem.ptr(0x00100000), ram_before, sizeof(ram_before));
+		s->ls.copy_in(0x1000, ls_before, sizeof(ls_before));
+		write_prog(*s, {enc3(SpuOpcode::WRCH, 3, spuch::MFC_LSA, 0),
+		                enc3(SpuOpcode::WRCH, 4, spuch::MFC_EAL, 0),
+		                enc3(SpuOpcode::WRCH, 5, spuch::MFC_SIZE, 0),
+		                enc3(SpuOpcode::WRCH, 6, spuch::MFC_TAGID, 0),
+		                enc3(SpuOpcode::WRCH, 7, spuch::MFC_CMD, 0), 6u});
+		s->r[3] = VRegBuilder().w3(0x1000);
+		s->r[4] = VRegBuilder().w3(0x00100000);
+		s->r[5] = VRegBuilder().w3(16);
+		s->r[6] = VRegBuilder().w3(3);
+		s->r[7] = VRegBuilder().w3(mfccmd::SDCRZ);
+		s->pc = kProg;
+	}
+
+	SpuRunResult ri = spu_run(a, 6);
+	SpuRunResult rj = spu_run_jit(b, 6);
+	expect_same("sdcrz-command", ri, rj, a, b);
+	EXPECT_FALSE(a.illegal);
+	EXPECT_FALSE(b.illegal);
+	EXPECT_FALSE(a.memory_fault);
+	EXPECT_FALSE(b.memory_fault);
+	EXPECT_FALSE(a.mfc_param_valid);
+	EXPECT_FALSE(b.mfc_param_valid);
+	EXPECT_EQ(a.mfc_tag_completed, 1u << 3);
+	EXPECT_EQ(b.mfc_tag_completed, 1u << 3);
+	EXPECT_FALSE(a.mfc_atomic_stat_valid);
+	EXPECT_FALSE(b.mfc_atomic_stat_valid);
+	EXPECT_EQ(a.dma_counters.transfers, 1u);
+	EXPECT_EQ(b.dma_counters.transfers, 1u);
+	EXPECT_EQ(a.dma_counters.zero_bytes, 16u);
+	EXPECT_EQ(b.dma_counters.zero_bytes, 16u);
+	EXPECT_EQ(std::memcmp(ma.ptr(0x00100000), zero, sizeof(zero)), 0);
+	EXPECT_EQ(std::memcmp(mb.ptr(0x00100000), zero, sizeof(zero)), 0);
+	EXPECT_EQ(std::memcmp(a.ls.data.data() + 0x1000, ls_before, sizeof(ls_before)), 0);
+	EXPECT_EQ(std::memcmp(b.ls.data.data() + 0x1000, ls_before, sizeof(ls_before)), 0);
+}
+
 TEST(SpuJit, MfcCommandCountStalledListParity)
 {
 	SpuState a;

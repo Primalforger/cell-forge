@@ -1129,6 +1129,62 @@ TEST(SpuMfc, SdcrCommandsAreAcceptedNoOps)
 	}
 }
 
+TEST(SpuMfc, SdcrzZeroFillsMemory)
+{
+	const u8 ram_before[32] = {0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7,
+	                           0xA8, 0xA9, 0xAA, 0xAB, 0xAC, 0xAD, 0xAE, 0xAF,
+	                           0xB0, 0xB1, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6, 0xB7,
+	                           0xB8, 0xB9, 0xBA, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF};
+	const u8 ls_before[16] = {0xC0, 0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7,
+	                          0xC8, 0xC9, 0xCA, 0xCB, 0xCC, 0xCD, 0xCE, 0xCF};
+	const u8 zero[16]{};
+
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+	write_ram(mem, 0x00100000, ram_before, sizeof(ram_before));
+	st.ls.copy_in(0x1000, ls_before, sizeof(ls_before));
+
+	spu_write_channel(st, spuch::MFC_LSA, 0x1000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00100000);
+	spu_write_channel(st, spuch::MFC_SIZE, 16);
+	spu_write_channel(st, spuch::MFC_TAGID, 3);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::SDCRZ);
+
+	EXPECT_FALSE(st.illegal);
+	EXPECT_FALSE(st.memory_fault);
+	EXPECT_FALSE(st.mfc_param_valid);
+	EXPECT_EQ(st.mfc_tag_completed, 1u << 3);
+	EXPECT_FALSE(st.mfc_atomic_stat_valid);
+	EXPECT_EQ(st.dma_counters.transfers, 1u);
+	EXPECT_EQ(st.dma_counters.zero_bytes, 16u);
+
+	u8 got[16]{};
+	u8 tail[16]{};
+	read_ram(mem, 0x00100000, got, sizeof(got));
+	read_ram(mem, 0x00100010, tail, sizeof(tail));
+	EXPECT_EQ(std::memcmp(got, zero, sizeof(got)), 0);
+	EXPECT_EQ(std::memcmp(tail, ram_before + 16, sizeof(tail)), 0);
+	EXPECT_TRUE(ls_bytes_equal(st.ls, 0x1000, ls_before, sizeof(ls_before)));
+
+	SpuState big;
+	MemorySpace bigmem;
+	big.attach_memory(&bigmem);
+	write_ram(bigmem, 0, ram_before, 16);
+	spu_write_channel(big, spuch::MFC_LSA, 0x1000);
+	spu_write_channel(big, spuch::MFC_EAL, 0);
+	spu_write_channel(big, spuch::MFC_SIZE, 0x4001);
+	spu_write_channel(big, spuch::MFC_CMD, mfccmd::SDCRZ);
+
+	EXPECT_TRUE(big.illegal);
+	EXPECT_FALSE(big.memory_fault);
+	EXPECT_FALSE(big.mfc_param_valid);
+	EXPECT_EQ(big.dma_counters.transfers, 0u);
+	u8 big_after[16]{};
+	read_ram(bigmem, 0, big_after, sizeof(big_after));
+	EXPECT_EQ(std::memcmp(big_after, ram_before, sizeof(big_after)), 0);
+}
+
 TEST(SpuMfc, DmaWithoutMemoryFaults)
 {
 	SpuState st; // memory not attached

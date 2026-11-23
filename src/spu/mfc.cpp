@@ -49,6 +49,7 @@ enum class MfcKind
 	AtomicPutQlluc,
 	Barrier,
 	Sdcr,
+	Sdcrz,
 	Invalid,
 };
 
@@ -89,6 +90,8 @@ MfcKind classify(u8 cmd)
 	case mfccmd::SDCRT:
 	case mfccmd::SDCRTST:
 		return MfcKind::Sdcr;
+	case mfccmd::SDCRZ:
+		return MfcKind::Sdcrz;
 	default:
 		break;
 	}
@@ -461,6 +464,19 @@ void spu_execute_mfc(SpuState& s, const MfcCommand& cmd)
 	}
 	case MfcKind::Sdcr:
 	{
+		break;
+	}
+	case MfcKind::Sdcrz:
+	{
+		if (cmd.size > kMaxDmaSize)
+		{
+			fault(s, false);
+			return;
+		}
+		if (cmd.size != 0 && !spu_dma_zero(s, cmd.eal, cmd.size))
+		{
+			return;
+		}
 		break;
 	}
 	case MfcKind::Invalid:

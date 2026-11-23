@@ -42,6 +42,7 @@ inline constexpr u8 EIEIO_CMD = 0xC8;
 inline constexpr u8 SYNC_CMD = 0xCC;
 inline constexpr u8 SDCRT = 0x80;
 inline constexpr u8 SDCRTST = 0x81;
+inline constexpr u8 SDCRZ = 0x89;
 
 inline constexpr u8 BARRIER_MASK = 0x01;
 inline constexpr u8 FENCE_MASK = 0x02;
