@@ -2699,6 +2699,10 @@ SpuRunResult spu_run(SpuState& state, u64 max_steps, debug::TraceRecorder* trace
 			}
 			break;
 		}
+		if (result.steps < max_steps || state.channel_waiting())
+		{
+			spu_progress_mfc(state);
+		}
 		if (state.channel_waiting())
 		{
 			result.channel_wait = true;

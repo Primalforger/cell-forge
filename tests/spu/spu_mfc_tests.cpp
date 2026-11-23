@@ -437,9 +437,9 @@ TEST(SpuMfc, AsyncPendingCommandsShareMfcCmdQueueSpace)
 	EXPECT_EQ(spu_channel_count(st, spuch::MFC_CMD), 0u);
 
 	stage_pending_mfc_cmd_write(st);
-	const SpuRunResult result = spu_run(st, 8);
-	EXPECT_TRUE(result.channel_wait);
-	EXPECT_EQ(result.steps, 0u);
+	EXPECT_FALSE(spu_step(st));
+	EXPECT_TRUE(st.channel_waiting());
+	EXPECT_EQ(st.pc, 0x100u);
 	EXPECT_TRUE(st.channel_waiting(SpuChannelWaitKind::MfcCmd));
 	EXPECT_TRUE(st.mfc_param_valid);
 	EXPECT_EQ(spu_pending_mfc_count(st), 1u);
@@ -542,7 +542,7 @@ TEST(SpuMfc, AsyncRchcntDoesNotDrainPendingPut)
 
 	st.ls.write_word(0, enc3(SpuOpcode::RCHCNT, 12, spuch::MFC_RD_TAG_STAT, 0));
 	st.pc = 0;
-	spu_run(st, 1);
+	EXPECT_TRUE(spu_step(st));
 	EXPECT_EQ(st.r[12].u32(3), 0u);
 	EXPECT_EQ(spu_channel_count(st, spuch::MFC_RD_TAG_STAT), 0u);
 	EXPECT_EQ(spu_pending_mfc_count(st), 1u);
@@ -552,6 +552,113 @@ TEST(SpuMfc, AsyncRchcntDoesNotDrainPendingPut)
 	read_ram(mem, 0x00100000, got, 16);
 	u8 zero[16]{};
 	EXPECT_EQ(std::memcmp(got, zero, 16), 0);
+}
+
+TEST(SpuMfc, AsyncRunDrainsPendingPut)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+	st.mfc_async_enabled = true;
+
+	u8 pat[16];
+	for (u32 i = 0; i < 16; i++)
+	{
+		pat[i] = static_cast<u8>(0x40 + i);
+	}
+	st.ls.copy_in(0x1000, pat, 16);
+
+	spu_write_channel(st, spuch::MFC_WR_TAG_UPDATE, mfctag::UPDATE_ANY);
+	spu_write_channel(st, spuch::MFC_LSA, 0x1000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00100000);
+	spu_write_channel(st, spuch::MFC_SIZE, 16);
+	spu_write_channel(st, spuch::MFC_TAGID, 3);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUT);
+
+	st.ls.write_word(0, 0u);
+	st.pc = 0;
+	const SpuRunResult result = spu_run(st, 1);
+	EXPECT_EQ(result.steps, 1u);
+	EXPECT_FALSE(result.channel_wait);
+	EXPECT_EQ(spu_pending_mfc_count(st), 0u);
+	EXPECT_TRUE(st.mfc_tag_stat_valid);
+	EXPECT_EQ(st.mfc_tag_stat, 1u << 3);
+
+	u8 got[16]{};
+	read_ram(mem, 0x00100000, got, 16);
+	EXPECT_EQ(std::memcmp(got, pat, 16), 0);
+}
+
+TEST(SpuMfc, AsyncRunDrainsPendingGet)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+	st.mfc_async_enabled = true;
+
+	u8 pat[16];
+	for (u32 i = 0; i < 16; i++)
+	{
+		pat[i] = static_cast<u8>(0x50 + i);
+	}
+	write_ram(mem, 0x00100000, pat, 16);
+
+	spu_write_channel(st, spuch::MFC_WR_TAG_UPDATE, mfctag::UPDATE_ANY);
+	spu_write_channel(st, spuch::MFC_LSA, 0x1100);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00100000);
+	spu_write_channel(st, spuch::MFC_SIZE, 16);
+	spu_write_channel(st, spuch::MFC_TAGID, 6);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::GET);
+
+	st.ls.write_word(0, 0u);
+	st.pc = 0;
+	const SpuRunResult result = spu_run(st, 1);
+	EXPECT_EQ(result.steps, 1u);
+	EXPECT_FALSE(result.channel_wait);
+	EXPECT_EQ(spu_pending_mfc_count(st), 0u);
+	EXPECT_TRUE(st.mfc_tag_stat_valid);
+	EXPECT_EQ(st.mfc_tag_stat, 1u << 6);
+	EXPECT_TRUE(ls_bytes_equal(st.ls, 0x1100, pat, 16));
+}
+
+TEST(SpuMfc, AsyncTagStatWaitWakesOnRunDrain)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+	st.mfc_async_enabled = true;
+
+	st.ls.write_word(0, enc3(SpuOpcode::RDCH, 11, spuch::MFC_RD_TAG_STAT, 0));
+	st.pc = 0;
+	spu_run(st, 1);
+	EXPECT_TRUE(st.channel_waiting(SpuChannelWaitKind::TagStat));
+	EXPECT_EQ(st.pc, 0u);
+
+	u8 pat[16];
+	for (u32 i = 0; i < 16; i++)
+	{
+		pat[i] = static_cast<u8>(0x60 + i);
+	}
+	st.ls.copy_in(0x1000, pat, 16);
+
+	spu_write_channel(st, spuch::MFC_WR_TAG_UPDATE, mfctag::UPDATE_ANY);
+	spu_write_channel(st, spuch::MFC_LSA, 0x1000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00100000);
+	spu_write_channel(st, spuch::MFC_SIZE, 16);
+	spu_write_channel(st, spuch::MFC_TAGID, 7);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUT);
+
+	const SpuRunResult result = spu_run(st, 1);
+	EXPECT_FALSE(result.channel_wait);
+	EXPECT_EQ(result.steps, 1u);
+	EXPECT_EQ(st.r[11].u32(3), 1u << 7);
+	EXPECT_EQ(st.pc, 4u);
+	EXPECT_EQ(spu_pending_mfc_count(st), 0u);
+	EXPECT_FALSE(st.channel_waiting(SpuChannelWaitKind::TagStat));
+
+	u8 got[16]{};
+	read_ram(mem, 0x00100000, got, 16);
+	EXPECT_EQ(std::memcmp(got, pat, 16), 0);
 }
 
 TEST(SpuMfc, DmaCountersRecordBytesTransfersAndFaults)

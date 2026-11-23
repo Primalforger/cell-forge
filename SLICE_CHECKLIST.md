@@ -79,7 +79,7 @@ output now separates normal exit, unsupported import, memory fault, illegal
 instruction, deadlock, and step-limit terminations while retaining the existing
 process exit codes. The suite now exposes unit, component, integration, and
 differential tiers as labeled CTest targets and presets, with counts of 569,
-1,373, 114, and 14 covering all 2,070 existing tests without renaming any of
+1,376, 114, and 15 covering all 2,074 existing tests without renaming any of
 them. Mutation checks sweep PPU/SPU decoder fields, ELF header bounds, 64-bit
 endian round-trips, and SPU status lifecycles. Reusable differential harnesses
 now cover PPU/SPU interpreter-versus-JIT parity and generic CPU-reference frame
@@ -167,6 +167,16 @@ decrementer event fidelity, remaining channel waits, and dedicated parked interr
 PPU-05 remains open only for deferred broad VMX parity.
 
 ## Last completed slice
+
+### SPU-06 - Drain the async MFC queue from the SPU run loops.
+
+- [x] Drained pending bulk PUT/GET commands once per active `spu_run`/`spu_run_jit` loop iteration before channel-wait and step handling.
+- [x] Preserved the opt-in/default-synchronous contract, left `RCHCNT` non-draining, and added no new state or public API.
+- [x] Added component coverage for PUT/GET progress and tag-stat wait wakeups plus interpreter/JIT differential coverage.
+
+**Verification:** focused MFC/JIT tests passed; default full CTest passed 2,074 tests; CPU-only full CTest passed 2,074 tests with four Vulkan tests skipped.
+
+**Acceptance:** met for bounded run-loop progress. Proxy async submission, barrier/fence ordering, scheduler timing, other channel-read drains, full asynchronous MFC behavior, and dedicated parked interrupt-thread loops remain deferred.
 
 ### SPU-06 - Drain the async MFC queue on tag-status reads.
 

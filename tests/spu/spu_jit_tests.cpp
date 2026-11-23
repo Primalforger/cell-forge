@@ -892,6 +892,53 @@ TEST(SpuJit, DifferentialAsyncTagStatRdchDrain)
 	EXPECT_EQ(std::memcmp(ma.cptr(0x00100000), mb.cptr(0x00100000), sizeof(pat)), 0);
 }
 
+TEST(SpuJit, DifferentialAsyncRunDrain)
+{
+	const u8 pat[16] = {0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27,
+	                    0x28, 0x29, 0x2A, 0x2B, 0x2C, 0x2D, 0x2E, 0x2F};
+	SpuState a;
+	SpuState b;
+	MemorySpace ma;
+	MemorySpace mb;
+	for (SpuState* s : {&a, &b})
+	{
+		MemorySpace& mem = s == &a ? ma : mb;
+		s->attach_memory(&mem);
+		s->ls.copy_in(0x1000, pat, sizeof(pat));
+		write_prog(*s, {enc3(SpuOpcode::WRCH, 3, spuch::MFC_WR_TAG_UPDATE, 0),
+		                enc3(SpuOpcode::WRCH, 4, spuch::MFC_LSA, 0),
+		                enc3(SpuOpcode::WRCH, 5, spuch::MFC_EAL, 0),
+		                enc3(SpuOpcode::WRCH, 6, spuch::MFC_SIZE, 0),
+		                enc3(SpuOpcode::WRCH, 7, spuch::MFC_TAGID, 0),
+		                enc3(SpuOpcode::WRCH, 8, spuch::MFC_CMD, 0),
+		                opcode_field(SpuOpcode::NOP) << 21, 6u});
+		s->mfc_async_enabled = true;
+		s->r[3] = VRegBuilder().w3(mfctag::UPDATE_ANY);
+		s->r[4] = VRegBuilder().w3(0x1000);
+		s->r[5] = VRegBuilder().w3(0x00100000);
+		s->r[6] = VRegBuilder().w3(16);
+		s->r[7] = VRegBuilder().w3(3);
+		s->r[8] = VRegBuilder().w3(mfccmd::PUT);
+		s->pc = kProg;
+	}
+
+	const SpuRunResult ri = spu_run(a, 16);
+	const SpuRunResult rj = spu_run_jit(b, 16);
+	expect_same("async-run-drain", ri, rj, a, b);
+	EXPECT_TRUE(ri.halted);
+	EXPECT_FALSE(ri.channel_wait);
+	EXPECT_EQ(8u, ri.steps);
+	EXPECT_EQ(spu_pending_mfc_count(a), 0u);
+	EXPECT_EQ(spu_pending_mfc_count(b), 0u);
+	EXPECT_TRUE(a.mfc_tag_stat_valid);
+	EXPECT_TRUE(b.mfc_tag_stat_valid);
+	EXPECT_EQ(1u << 3, a.mfc_tag_stat);
+	EXPECT_EQ(1u << 3, b.mfc_tag_stat);
+	EXPECT_EQ(std::memcmp(ma.cptr(0x00100000), pat, sizeof(pat)), 0);
+	EXPECT_EQ(std::memcmp(mb.cptr(0x00100000), pat, sizeof(pat)), 0);
+	EXPECT_EQ(std::memcmp(ma.cptr(0x00100000), mb.cptr(0x00100000), sizeof(pat)), 0);
+}
+
 TEST(SpuJit, EventStatRdchBlockParity)
 {
 	SpuState a;

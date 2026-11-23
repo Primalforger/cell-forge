@@ -1,6 +1,7 @@
 #include "jit.h"
 
 #include "../../ppu/jit/emitter.h"
+#include "../mfc.h"
 
 #include <cstdio>
 #include <cstring>
@@ -866,6 +867,10 @@ SpuRunResult spu_run_jit(SpuState& state, u64 max_steps)
 				state.set_class_int_stat(1, int2::kHaltOrStep);
 			}
 			break;
+		}
+		if (result.steps < max_steps || state.channel_waiting())
+		{
+			spu_progress_mfc(state);
 		}
 		if (state.channel_waiting())
 		{
