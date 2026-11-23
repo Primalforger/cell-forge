@@ -734,19 +734,16 @@ TEST(SpuJit, MfcCommandRedispatchParity)
 		s->attach_memory(s == &a ? &ma : &mb);
 		s->ls.copy_in(0x1000, pat, 16);
 		s->ls.write_word(0x00, enc_ri16(SpuOpcode::BRA, 0, vector >> 2));
-		write_prog(*s, {enc3(SpuOpcode::WRCH, 3, spuch::MFC_WR_TAG_UPDATE, 0),
-		                enc3(SpuOpcode::WRCH, 4, spuch::MFC_LSA, 0),
-		                enc3(SpuOpcode::WRCH, 5, spuch::MFC_EAL, 0),
-		                enc3(SpuOpcode::WRCH, 6, spuch::MFC_SIZE, 0),
-		                enc3(SpuOpcode::WRCH, 7, spuch::MFC_TAGID, 0),
-		                enc3(SpuOpcode::WRCH, 8, spuch::MFC_CMD, 0), 6u});
+		write_prog(*s, {enc3(SpuOpcode::WRCH, 3, spuch::MFC_LSA, 0),
+		                enc3(SpuOpcode::WRCH, 4, spuch::MFC_EAL, 0),
+		                enc3(SpuOpcode::WRCH, 5, spuch::MFC_SIZE, 0),
+		                enc3(SpuOpcode::WRCH, 6, spuch::MFC_CMD, 0), 6u});
 		s->ls.write_word(vector, 8u);
-		s->r[3] = VRegBuilder().w3(mfctag::UPDATE_ANY);
-		s->r[4] = VRegBuilder().w3(0x1000);
-		s->r[5] = VRegBuilder().w3(0x00100000);
-		s->r[6] = VRegBuilder().w3(16);
-		s->r[7] = VRegBuilder().w3(3);
-		s->r[8] = VRegBuilder().w3(mfccmd::PUT);
+		s->r[3] = VRegBuilder().w3(0x1000);
+		s->r[4] = VRegBuilder().w3(0xE005400Cu);
+		s->r[5] = VRegBuilder().w3(4);
+		s->r[6] = VRegBuilder().w3(mfccmd::SNDSIG);
+		s->event_mask = spevent::SIGNAL_1;
 		s->interrupt_enabled = true;
 		s->pc = kProg;
 	}
@@ -755,10 +752,12 @@ TEST(SpuJit, MfcCommandRedispatchParity)
 	const SpuRunResult rj = spu_run_jit(b, 16);
 	expect_same("mfc-redispatch", ri, rj, a, b);
 	EXPECT_EQ(8u, ri.signal);
-	EXPECT_EQ(kProg + 0x18, a.srr0);
+	EXPECT_EQ(kProg + 0x10, a.srr0);
 	EXPECT_EQ(vector, a.pc);
 	EXPECT_FALSE(a.interrupt_enabled);
-	EXPECT_NE(a.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+	EXPECT_NE(a.event_status & spevent::SIGNAL_1, 0u);
+	EXPECT_TRUE(a.sig_notify_1_ready);
+	EXPECT_EQ(a.sig_notify_1, 0xA0A1A2A3u);
 }
 
 TEST(SpuJit, TagMaskWriteParity)
@@ -771,7 +770,6 @@ TEST(SpuJit, TagMaskWriteParity)
 		s->r[3] = VRegBuilder().w3(0x3u);
 		s->mfc_tag_update = mfctag::UPDATE_ALL;
 		s->mfc_tag_completed = 0x3u;
-		s->event_mask = 0xFFFFFFFFu;
 		s->pc = kProg;
 	}
 
@@ -786,8 +784,8 @@ TEST(SpuJit, TagMaskWriteParity)
 	EXPECT_EQ(b.mfc_tag_completed, 0u);
 	EXPECT_EQ(a.mfc_tag_update, mfctag::UPDATE_IMMEDIATE);
 	EXPECT_EQ(b.mfc_tag_update, mfctag::UPDATE_IMMEDIATE);
-	EXPECT_NE(a.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
-	EXPECT_NE(b.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+	EXPECT_EQ(a.event_status, 0u);
+	EXPECT_EQ(b.event_status, 0u);
 }
 
 TEST(SpuJit, InvalidTagUpdateParity)
@@ -802,7 +800,6 @@ TEST(SpuJit, InvalidTagUpdateParity)
 		s->r[4] = VRegBuilder().w3(0x10u);
 		s->mfc_tag_update = mfctag::UPDATE_ANY;
 		s->mfc_tag_completed = 0x8u;
-		s->event_mask = 0xFFFFFFFFu;
 		s->pc = kProg;
 	}
 
@@ -853,6 +850,7 @@ TEST(SpuJit, EventStatRdchBlockParity)
 	for (SpuState* s : {&a, &b})
 	{
 		write_prog(*s, {enc3(SpuOpcode::RDCH, 3, spuch::EVENT_STAT, 0), 6u});
+		s->event_mask = spevent::SIGNAL_1;
 		s->pc = kProg;
 	}
 
@@ -864,13 +862,13 @@ TEST(SpuJit, EventStatRdchBlockParity)
 	EXPECT_TRUE(a.channel_waiting(SpuChannelWaitKind::EventStat));
 	EXPECT_TRUE(b.channel_waiting(SpuChannelWaitKind::EventStat));
 
-	spu_write_channel(a, spuch::OUT_MAILBOX, 0x12345678u);
-	spu_write_channel(b, spuch::OUT_MAILBOX, 0x12345678u);
+	a.set_event(spevent::SIGNAL_1);
+	b.set_event(spevent::SIGNAL_1);
 	ri = spu_run(a, 4);
 	rj = spu_run_jit(b, 4);
 	expect_same("event-stat-wake", ri, rj, a, b);
-	EXPECT_EQ(a.r[3].u32(3), spevent::SPU_MAILBOX_WRITTEN);
-	EXPECT_EQ(b.r[3].u32(3), spevent::SPU_MAILBOX_WRITTEN);
+	EXPECT_EQ(a.r[3].u32(3), spevent::SIGNAL_1);
+	EXPECT_EQ(b.r[3].u32(3), spevent::SIGNAL_1);
 	EXPECT_FALSE(a.event_count);
 	EXPECT_FALSE(b.event_count);
 }
@@ -1427,19 +1425,26 @@ TEST(SpuJit, ListStallAckRedispatchParity)
 		s->r[7] = VRegBuilder().w3(4);
 		s->r[8] = VRegBuilder().w3(mfccmd::GETL);
 		s->r[9] = VRegBuilder().w3(4);
-		s->event_mask = spevent::DMA_TAG_STATUS_UPDATE;
-		s->interrupt_enabled = true;
+		s->event_mask = spevent::DMA_CMD_STALL_NOTIFY;
+		s->interrupt_enabled = false;
 		s->pc = kProg;
 	}
+
+	const SpuRunResult ri_first = spu_run(a, 6);
+	const SpuRunResult rj_first = spu_run_jit(b, 6);
+	expect_same("stall-ack-first", ri_first, rj_first, a, b);
+	a.interrupt_enabled = true;
+	b.interrupt_enabled = true;
 
 	const SpuRunResult ri = spu_run(a, 16);
 	const SpuRunResult rj = spu_run_jit(b, 16);
 	expect_same("stall-ack-redispatch", ri, rj, a, b);
 	EXPECT_EQ(8u, ri.signal);
+	EXPECT_EQ(8u, ri_first.steps + ri.steps);
 	EXPECT_EQ(kProg + 0x1c, a.srr0);
 	EXPECT_EQ(vector, a.pc);
 	EXPECT_FALSE(a.interrupt_enabled);
-	EXPECT_NE(a.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+	EXPECT_NE(a.event_status & spevent::DMA_CMD_STALL_NOTIFY, 0u);
 }
 
 TEST(SpuJit, OutboundInterruptChannelWaitParity)
@@ -1495,7 +1500,8 @@ TEST(SpuJit, InterruptDeliveryParity)
 			s->ls.write_word(handler, 7u);
 			s->ls.write_word(vector, 8u);
 			s->r[10] = VRegBuilder().w3(handler);
-			s->set_event(spevent::SIGNAL_1);
+			s->event_mask = spevent::DMA_CMD_STALL_NOTIFY;
+			s->set_event(spevent::DMA_CMD_STALL_NOTIFY);
 			s->pc = kProg;
 		}
 
@@ -1519,7 +1525,8 @@ TEST(SpuJit, InterruptDeliveryParity)
 			s->ls.write_word(handler, 7u);
 			s->ls.write_word(vector, 8u);
 			s->srr0 = handler;
-			s->set_event(spevent::SIGNAL_1);
+			s->event_mask = spevent::DMA_CMD_STALL_NOTIFY;
+			s->set_event(spevent::DMA_CMD_STALL_NOTIFY);
 			s->pc = kProg;
 		}
 
@@ -1552,7 +1559,7 @@ TEST(SpuJit, BisledDerivedEventCollectionParity)
 			MemorySpace& mem = s == &a ? ma : mb;
 			s->attach_memory(&mem);
 			std::memcpy(mem.ptr(0x00008000), orig, sizeof(orig));
-			spu_write_channel(*s, spuch::EVENT_MASK_W, spevent::LLR_LOST);
+			spu_write_channel(*s, spuch::EVENT_MASK_W, spevent::DMA_CMD_STALL_NOTIFY);
 			spu_write_channel(*s, spuch::MFC_LSA, 0x3000);
 			spu_write_channel(*s, spuch::MFC_EAL, 0x00008000);
 			spu_write_channel(*s, spuch::MFC_CMD, mfccmd::GETLLAR);
@@ -1561,6 +1568,7 @@ TEST(SpuJit, BisledDerivedEventCollectionParity)
 			s->ls.write_word(handler, 7u);
 			s->ls.write_word(vector, 8u);
 			s->r[10] = VRegBuilder().w3(handler);
+			s->set_event(spevent::DMA_CMD_STALL_NOTIFY);
 			s->pc = kProg;
 		}
 		std::memcpy(ma.ptr(0x00008000), changed, sizeof(changed));
@@ -1583,9 +1591,10 @@ TEST(SpuJit, BisledDerivedEventCollectionParity)
 		SpuState b;
 		for (SpuState* s : {&a, &b})
 		{
-			spu_write_channel(*s, spuch::EVENT_MASK_W, spevent::DECREMENTER);
+			spu_write_channel(*s, spuch::EVENT_MASK_W, spevent::DMA_CMD_STALL_NOTIFY);
 			spu_write_channel(*s, spuch::DEC_W, 5000);
 			s->dec_now = 6000;
+			s->set_event(spevent::DMA_CMD_STALL_NOTIFY);
 			s->ls.write_word(0, enc_ri16(SpuOpcode::BRA, 0, vector >> 2));
 			write_prog(*s, {enc3(SpuOpcode::BISLED, 11, 10, 0) | kEnableInterrupts, 6u});
 			s->ls.write_word(handler, 7u);

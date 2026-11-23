@@ -236,18 +236,18 @@ TEST(SpuLoadStore, ChannelsFollowRealSemantics)
 	// Event mask determines the masked view of the latched event status. The
 	// latched status is set *before* the mask so the mask write refreshes the
 	// pending flag `rchcnt` reports (`set_events`/mask path, SPUThread.cpp:6387).
-	st.event_status = 0x00000201; // signal-1 event + tag-status-update event
-	st.r[10] = VRegBuilder().w3(0x000000FF);
+	st.event_status = spevent::SIGNAL_1 | spevent::SIGNAL_2;
+	st.r[10] = VRegBuilder().w3(spevent::SIGNAL_1);
 	run_inst(st, enc3(SpuOpcode::WRCH, 10, spuch::EVENT_MASK_W, 0));
 
 	run_inst(st, enc3(SpuOpcode::RCHCNT, 12, spuch::EVENT_STAT, 0));
 	EXPECT_EQ(st.r[12].u32(3), 1u);
 	run_inst(st, enc3(SpuOpcode::RDCH, 11, spuch::EVENT_STAT, 0));
-	EXPECT_EQ(st.r[11].u32(3), 0x00000001u); // only the masked bit is visible
+	EXPECT_EQ(st.r[11].u32(3), spevent::SIGNAL_1);
 
-	st.r[10] = VRegBuilder().w3(0x00000001);
+	st.r[10] = VRegBuilder().w3(spevent::SIGNAL_1);
 	run_inst(st, enc3(SpuOpcode::WRCH, 10, spuch::EVENT_ACK, 0));
-	EXPECT_EQ(st.event_status, 0x00000200u); // masked-out event stays latched
+	EXPECT_EQ(st.event_status, spevent::SIGNAL_2);
 
 	// Outbound mailbox: writable while empty, not while holding a word.
 	EXPECT_EQ(spu_channel_count(st, spuch::OUT_MAILBOX), 1u);
@@ -265,7 +265,7 @@ TEST(SpuLoadStore, ChannelsFollowRealSemantics)
 	run_inst(st, enc3(SpuOpcode::WRCH, 10, spuch::OUT_MAILBOX, 0));
 	EXPECT_EQ(st.out_mbox[0], 0x1111FFFFu);
 
-	st.r[10] = VRegBuilder().w3(0x00000200 | spevent::SPU_MAILBOX_WRITTEN);
+	st.r[10] = VRegBuilder().w3(spevent::SIGNAL_1 | spevent::SIGNAL_2);
 	run_inst(st, enc3(SpuOpcode::WRCH, 10, spuch::EVENT_ACK, 0));
 	EXPECT_EQ(st.event_status, 0u);
 
@@ -420,7 +420,7 @@ TEST(SpuLoadStore, WrchOutIntrMboxBlocksUntilInterruptMailboxRead)
 	EXPECT_TRUE(resumed.halted);
 	EXPECT_EQ(resumed.steps, 3u);
 	EXPECT_EQ(st.out_intr_mbox[0], 0x11111111u);
-	EXPECT_EQ(st.event_status, spevent::PU_INT_MAILBOX_AVAIL);
+	EXPECT_EQ(st.event_status, 0u);
 	EXPECT_EQ(st.pc, 8u);
 }
 

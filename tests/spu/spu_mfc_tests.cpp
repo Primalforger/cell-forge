@@ -77,6 +77,20 @@ void stage_tag_put_program(SpuState& st)
 	st.pc = 0x100;
 }
 
+void stage_signal_put_program(SpuState& st)
+{
+	st.r[3] = VRegBuilder().w3(0x1000);
+	st.r[4] = VRegBuilder().w3(4);
+	st.r[5] = VRegBuilder().w3(0xE005400Cu);
+	st.r[6] = VRegBuilder().w3(mfccmd::SNDSIG);
+	st.ls.write_word(0x100, enc3(SpuOpcode::WRCH, 3, spuch::MFC_LSA, 0));
+	st.ls.write_word(0x104, enc3(SpuOpcode::WRCH, 4, spuch::MFC_SIZE, 0));
+	st.ls.write_word(0x108, enc3(SpuOpcode::WRCH, 5, spuch::MFC_EAL, 0));
+	st.ls.write_word(0x10c, enc3(SpuOpcode::WRCH, 6, spuch::MFC_CMD, 0));
+	st.ls.write_word(0x110, 6u);
+	st.pc = 0x100;
+}
+
 void stage_list_ack_program(SpuState& st, u32 size, u32 tag)
 {
 	st.r[3] = VRegBuilder().w3(mfctag::UPDATE_ANY);
@@ -654,7 +668,7 @@ TEST(SpuMfc, TagUpdateAnyFillsTagStat)
 
 	EXPECT_TRUE(st.mfc_tag_stat_valid);
 	EXPECT_EQ(st.mfc_tag_stat, 1u << 6);
-	EXPECT_NE(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+	EXPECT_EQ(st.event_status, 0u);
 	EXPECT_EQ(spu_channel_count(st, spuch::MFC_RD_TAG_STAT), 1u);
 
 	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_TAG_STAT), 1u << 6);
@@ -1424,7 +1438,7 @@ TEST(SpuMfc, OutMailboxWriteSetsEventAndPushes)
 {
 	SpuState st;
 	spu_write_channel(st, spuch::OUT_MAILBOX, 0xDEADBEEF);
-	EXPECT_NE(st.event_status & spevent::SPU_MAILBOX_WRITTEN, 0u);
+	EXPECT_EQ(st.event_status, 0u);
 	EXPECT_EQ(st.out_mbox_count, 1u);
 	EXPECT_EQ(st.out_mbox[0], 0xDEADBEEF);
 }
@@ -1432,13 +1446,13 @@ TEST(SpuMfc, OutMailboxWriteSetsEventAndPushes)
 TEST(SpuMfc, EventMaskFiltersEventStat)
 {
 	SpuState st;
-	st.event_status = spevent::SPU_MAILBOX_WRITTEN | spevent::DMA_TAG_STATUS_UPDATE;
-	st.event_mask = spevent::SPU_MAILBOX_WRITTEN;
-	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), spevent::SPU_MAILBOX_WRITTEN);
+	st.event_status = spevent::SIGNAL_1 | spevent::SIGNAL_2;
+	st.event_mask = spevent::SIGNAL_1;
+	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), spevent::SIGNAL_1);
 	st.event_mask = 0;
 	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), 0u);
-	st.event_mask = 0xFFFFFFFFu;
-	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), spevent::SPU_MAILBOX_WRITTEN | spevent::DMA_TAG_STATUS_UPDATE);
+	st.event_mask = spevent::IMPLEMENTED;
+	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), spevent::SIGNAL_1 | spevent::SIGNAL_2);
 }
 
 TEST(SpuMfc, OutMailboxFullBehavior)
@@ -1463,23 +1477,23 @@ TEST(SpuMfc, Srr0ReadWrite)
 TEST(SpuMfc, TagStatusUpdateOnAny)
 {
 	SpuState st;
-	st.event_mask = 0xFFFFFFFFu;
 	st.mfc_tag_update = cellforge::spu::mfctag::UPDATE_ANY;
 	st.mfc_tag_completed = 0x3;
 	spu_write_channel(st, spuch::MFC_WR_TAG_UPDATE, cellforge::spu::mfctag::UPDATE_ANY);
-	EXPECT_NE(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+	EXPECT_TRUE(st.mfc_tag_stat_valid);
+	EXPECT_EQ(st.mfc_tag_stat, 0x3u);
 }
 
 
 TEST(SpuMfc, TagStatusUpdateOnAll)
 {
 	SpuState st;
-	st.event_mask = 0xFFFFFFFFu;
 	st.mfc_tag_update = cellforge::spu::mfctag::UPDATE_ALL;
 	st.mfc_tag_completed = 0x1 | 0x2;
 	st.mfc_tag_mask = 0x3;
 	spu_write_channel(st, spuch::MFC_WR_TAG_UPDATE, cellforge::spu::mfctag::UPDATE_ALL);
-	EXPECT_NE(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+	EXPECT_TRUE(st.mfc_tag_stat_valid);
+	EXPECT_EQ(st.mfc_tag_stat, 0x3u);
 }
 
 TEST(SpuMfc, RdTagStatReturnsValidValue)
@@ -1516,7 +1530,6 @@ TEST(SpuMfc, TagStatRdchBlocksUntilPublished)
 TEST(SpuMfc, ImmediateTagUpdatePublishesZero)
 {
 	SpuState st;
-	st.event_mask = 0xFFFFFFFFu;
 	spu_write_channel(st, spuch::MFC_WR_TAG_UPDATE, mfctag::UPDATE_IMMEDIATE);
 	EXPECT_TRUE(st.mfc_tag_stat_valid);
 	EXPECT_EQ(st.mfc_tag_stat, 0u);
@@ -1532,6 +1545,7 @@ TEST(SpuMfc, ImmediateTagUpdatePublishesZero)
 TEST(SpuMfc, EventStatRdchBlocksUntilMaskedEvent)
 {
 	SpuState st;
+	st.event_mask = spevent::SIGNAL_1;
 	run_inst(st, enc3(SpuOpcode::RCHCNT, 12, spuch::EVENT_STAT, 0));
 	EXPECT_EQ(st.r[12].u32(3), 0u);
 	EXPECT_FALSE(st.channel_waiting());
@@ -1541,15 +1555,15 @@ TEST(SpuMfc, EventStatRdchBlocksUntilMaskedEvent)
 	EXPECT_EQ(st.pc, 0u);
 	EXPECT_EQ(st.r[11].u32(3), 0u);
 
-	spu_write_channel(st, spuch::OUT_MAILBOX, 0x12345678u);
+	st.set_event(spevent::SIGNAL_1);
 	EXPECT_FALSE(st.channel_waiting());
 	EXPECT_TRUE(st.event_count);
 
 	run_inst(st, enc3(SpuOpcode::RDCH, 11, spuch::EVENT_STAT, 0));
-	EXPECT_EQ(st.r[11].u32(3), spevent::SPU_MAILBOX_WRITTEN);
+	EXPECT_EQ(st.r[11].u32(3), spevent::SIGNAL_1);
 	EXPECT_FALSE(st.channel_waiting());
 	EXPECT_FALSE(st.event_count);
-	EXPECT_NE(st.event_status & spevent::SPU_MAILBOX_WRITTEN, 0u);
+	EXPECT_NE(st.event_status & spevent::SIGNAL_1, 0u);
 }
 
 TEST(SpuMfc, EventStatUnmaskedEventDoesNotWakeRdch)
@@ -1560,28 +1574,28 @@ TEST(SpuMfc, EventStatUnmaskedEventDoesNotWakeRdch)
 	run_inst(st, enc3(SpuOpcode::RDCH, 11, spuch::EVENT_STAT, 0));
 	ASSERT_TRUE(st.channel_waiting(SpuChannelWaitKind::EventStat));
 
-	st.set_event(spevent::DMA_TAG_STATUS_UPDATE);
+	st.set_event(spevent::SIGNAL_1);
 	EXPECT_TRUE(st.channel_waiting(SpuChannelWaitKind::EventStat));
 	EXPECT_FALSE(st.event_count);
 
-	spu_write_channel(st, spuch::EVENT_MASK_W, spevent::DMA_TAG_STATUS_UPDATE);
+	spu_write_channel(st, spuch::EVENT_MASK_W, spevent::SIGNAL_1);
 	EXPECT_FALSE(st.channel_waiting());
 	EXPECT_TRUE(st.event_count);
 
 	run_inst(st, enc3(SpuOpcode::RDCH, 11, spuch::EVENT_STAT, 0));
-	EXPECT_EQ(st.r[11].u32(3), spevent::DMA_TAG_STATUS_UPDATE);
+	EXPECT_EQ(st.r[11].u32(3), spevent::SIGNAL_1);
 	EXPECT_FALSE(st.event_count);
-	EXPECT_NE(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+	EXPECT_NE(st.event_status & spevent::SIGNAL_1, 0u);
 }
 
 TEST(SpuMfc, EventAckClearsEvents)
 {
 	SpuState st;
-	st.event_mask = 0xFFFFFFFFu;
-	st.event_status = spevent::SPU_MAILBOX_WRITTEN | spevent::DMA_TAG_STATUS_UPDATE;
-	spu_write_channel(st, spuch::EVENT_ACK, spevent::DMA_TAG_STATUS_UPDATE);
-	EXPECT_EQ(st.event_status, spevent::SPU_MAILBOX_WRITTEN);
-	spu_write_channel(st, spuch::EVENT_ACK, spevent::SPU_MAILBOX_WRITTEN);
+	st.event_mask = spevent::SIGNAL_1 | spevent::SIGNAL_2;
+	st.event_status = spevent::SIGNAL_1 | spevent::SIGNAL_2;
+	spu_write_channel(st, spuch::EVENT_ACK, spevent::SIGNAL_2);
+	EXPECT_EQ(st.event_status, spevent::SIGNAL_1);
+	spu_write_channel(st, spuch::EVENT_ACK, spevent::SIGNAL_1);
 	EXPECT_EQ(st.event_status, 0u);
 }
 
@@ -1610,7 +1624,8 @@ TEST(SpuMfc, TagUpdateTriggeredOnPutComplete)
 	spu_write_channel(st, spuch::MFC_SIZE, 16);
 	spu_write_channel(st, spuch::MFC_TAGID, 1);
 	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUT);
-	EXPECT_NE(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+	EXPECT_TRUE(st.mfc_tag_stat_valid);
+	EXPECT_EQ(st.mfc_tag_stat, 1u << 1);
 }
 
 TEST(SpuMfc, TagUpdateTriggeredOnGetComplete)
@@ -1624,7 +1639,8 @@ TEST(SpuMfc, TagUpdateTriggeredOnGetComplete)
 	spu_write_channel(st, spuch::MFC_SIZE, 4);
 	spu_write_channel(st, spuch::MFC_TAGID, 2);
 	spu_write_channel(st, spuch::MFC_CMD, mfccmd::GET);
-	EXPECT_NE(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+	EXPECT_TRUE(st.mfc_tag_stat_valid);
+	EXPECT_EQ(st.mfc_tag_stat, 1u << 2);
 }
 
 TEST(SpuMfc, AtomicGetLlarSetsEventOnTagUpdate)
@@ -1636,7 +1652,8 @@ TEST(SpuMfc, AtomicGetLlarSetsEventOnTagUpdate)
 	spu_write_channel(st, spuch::MFC_LSA, 0x100);
 	spu_write_channel(st, spuch::MFC_EAL, 0x2000);
 	spu_write_channel(st, spuch::MFC_CMD, mfccmd::GETLLAR);
-	EXPECT_NE(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+	EXPECT_TRUE(st.mfc_tag_stat_valid);
+	EXPECT_EQ(st.mfc_tag_stat, 1u);
 }
 
 TEST(SpuMfc, AtomicPutLlcTagUpdate)
@@ -1654,7 +1671,8 @@ TEST(SpuMfc, AtomicPutLlcTagUpdate)
 	spu_write_channel(st, spuch::MFC_LSA, 0x300);
 	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
 	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTLLC);
-	EXPECT_NE(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+	EXPECT_TRUE(st.mfc_tag_stat_valid);
+	EXPECT_EQ(st.mfc_tag_stat, 1u);
 }
 
 TEST(SpuMfc, AtomicPutLlucTagUpdate)
@@ -1667,7 +1685,8 @@ TEST(SpuMfc, AtomicPutLlucTagUpdate)
 	spu_write_channel(st, spuch::MFC_LSA, 0x300);
 	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
 	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTLLUC);
-	EXPECT_NE(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+	EXPECT_TRUE(st.mfc_tag_stat_valid);
+	EXPECT_EQ(st.mfc_tag_stat, 1u);
 }
 
 TEST(SpuMfc, AtomicPutQllucTagUpdate)
@@ -1681,7 +1700,8 @@ TEST(SpuMfc, AtomicPutQllucTagUpdate)
 	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
 	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTQLLUC);
 	EXPECT_FALSE(st.mfc_atomic_stat_valid);
-	EXPECT_NE(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+	EXPECT_TRUE(st.mfc_tag_stat_valid);
+	EXPECT_EQ(st.mfc_tag_stat, 1u);
 }
 
 
@@ -1878,11 +1898,11 @@ TEST(SpuMfc, AtomicStatRdchReadsValidZeroWithoutWaiting)
 TEST(SpuMfc, EventStatMaskedCorrectly)
 {
 	SpuState st;
-	st.event_status = 0xFFFFFFFF;
-	st.event_mask = 0x00000010; // SPU_MAILBOX_WRITTEN
-	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), 0x00000010);
-	st.event_mask = 0x00000001; // DMA_TAG_STATUS_UPDATE
-	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), 0x00000001);
+	st.event_status = spevent::SIGNAL_1 | spevent::SIGNAL_2;
+	st.event_mask = spevent::SIGNAL_1;
+	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), spevent::SIGNAL_1);
+	st.event_mask = spevent::SIGNAL_2;
+	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), spevent::SIGNAL_2);
 }
 
 TEST(SpuMfc, EventStatCountIsAvailabilityNotAPopcount)
@@ -1892,14 +1912,15 @@ TEST(SpuMfc, EventStatCountIsAvailabilityNotAPopcount)
 	// Two masked events are pending at once. The reference reports the *pending*
 	// flag (`count_ch_value`: `get_events().count`, SPUThread.cpp:5367), so this is
 	// one, not the number of set bits in the masked status.
+	st.event_mask = spevent::SIGNAL_1 | spevent::SIGNAL_2;
 	st.set_event(spevent::SIGNAL_1);
-	st.set_event(spevent::DMA_TAG_STATUS_UPDATE);
+	st.set_event(spevent::SIGNAL_2);
 	EXPECT_EQ(st.event_status & st.event_mask,
-	          spevent::SIGNAL_1 | spevent::DMA_TAG_STATUS_UPDATE);
+	          spevent::SIGNAL_1 | spevent::SIGNAL_2);
 	EXPECT_EQ(spu_channel_count(st, spuch::EVENT_STAT), 1u);
 
 	// Draining the two bits through the normal path does not change the answer.
-	spu_write_channel(st, spuch::EVENT_ACK, spevent::SIGNAL_1 | spevent::DMA_TAG_STATUS_UPDATE);
+	spu_write_channel(st, spuch::EVENT_ACK, spevent::SIGNAL_1 | spevent::SIGNAL_2);
 	EXPECT_EQ(spu_channel_count(st, spuch::EVENT_STAT), 1u); // flag is sticky until read
 	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), 0u);
 	EXPECT_EQ(spu_channel_count(st, spuch::EVENT_STAT), 0u);
@@ -1950,6 +1971,7 @@ TEST(SpuMfc, EventStatCountCollectsHiddenDecrementerUnderflow)
 TEST(SpuMfc, ReadingEventStatClearsThePendingFlagButKeepsTheLatch)
 {
 	SpuState st;
+	st.event_mask = spevent::SIGNAL_1;
 	st.set_event(spevent::SIGNAL_1);
 
 	// Reading SPU_RdEventStat clears the pending count (`get_events(..., reading=true)`,
@@ -1966,6 +1988,7 @@ TEST(SpuMfc, ReadingEventStatClearsThePendingFlagButKeepsTheLatch)
 TEST(SpuMfc, AnAcknowledgeRebuildsThePendingFlagForRemainingEvents)
 {
 	SpuState st;
+	st.event_mask = spevent::SIGNAL_1 | spevent::SIGNAL_2;
 	st.set_event(spevent::SIGNAL_1);
 	st.set_event(spevent::SIGNAL_2);
 
@@ -2009,6 +2032,7 @@ TEST(SpuMfc, WrEventMaskRedispatchesWhenItUnmasksALatchedEvent)
 TEST(SpuMfc, WrEventAckRedispatchesWhenAnotherEventRemains)
 {
 	SpuState st;
+	st.event_mask = spevent::SIGNAL_1 | spevent::SIGNAL_2;
 	st.set_event(spevent::SIGNAL_1);
 	st.set_event(spevent::SIGNAL_2);
 	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), spevent::SIGNAL_1 | spevent::SIGNAL_2);
@@ -2034,6 +2058,7 @@ TEST(SpuMfc, WrEventAckRedispatchesWhenAnotherEventRemains)
 TEST(SpuMfc, WrEventAckDoesNotRedispatchWhenConsumedCountHasNoRemainingEvent)
 {
 	SpuState st;
+	st.event_mask = spevent::SIGNAL_1;
 	st.set_event(spevent::SIGNAL_1);
 	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), spevent::SIGNAL_1);
 	st.interrupt_enabled = true;
@@ -2058,14 +2083,14 @@ TEST(SpuMfc, WrEventAckDoesNotRedispatchWhenConsumedCountHasNoRemainingEvent)
 TEST(SpuMfc, WrEventMaskDoesNotRedispatchWhenInterruptsAreDisabled)
 {
 	SpuState st;
-	st.event_status = spevent::SIGNAL_1;
+	st.event_status = spevent::DMA_CMD_STALL_NOTIFY;
 	st.event_mask = 0;
 	st.event_count = false;
 	st.interrupt_enabled = false;
-	st.r[3] = VRegBuilder().w3(spevent::SIGNAL_1);
+	st.r[3] = VRegBuilder().w3(spevent::DMA_CMD_STALL_NOTIFY);
 	st.ls.write_word(0x00, enc_ri16(SpuOpcode::BRA, 0, 0x20));
 	st.ls.write_word(0x80, 9u);
-	st.ls.write_word(0x100, enc3(SpuOpcode::WRCH, 3, spuch::EVENT_MASK_W, 16));
+	st.ls.write_word(0x100, enc3(SpuOpcode::WRCH, 3, spuch::EVENT_MASK_W, spevent::DMA_CMD_STALL_NOTIFY));
 	st.ls.write_word(0x104, 6u);
 	st.pc = 0x100;
 
@@ -2092,25 +2117,21 @@ TEST(SpuMfc, MfcCommandCompletionRedispatchesOnTagEvent)
 	}
 	st.ls.copy_in(0x1000, pat, 16);
 	stage_interrupt_vector(st, 0x180, 9u);
-	stage_tag_put_program(st);
+	stage_signal_put_program(st);
+	st.event_mask = spevent::SIGNAL_1;
 	st.interrupt_enabled = true;
 
 	const SpuRunResult r = spu_run(st, 16);
 	EXPECT_TRUE(r.halted);
 	EXPECT_EQ(r.signal, 9u);
-	EXPECT_EQ(r.steps, 7u);
+	EXPECT_EQ(r.steps, 5u);
 	EXPECT_EQ(st.pc, 0x180u);
-	EXPECT_EQ(st.srr0, 0x118u);
+	EXPECT_EQ(st.srr0, 0x110u);
 	EXPECT_FALSE(st.interrupt_enabled);
-	EXPECT_NE(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+	EXPECT_NE(st.event_status & spevent::SIGNAL_1, 0u);
 	EXPECT_TRUE(st.event_count);
-	EXPECT_EQ(st.mfc_tag_completed, 0u);
-	EXPECT_EQ(st.mfc_tag_stat, 1u << 3);
-	EXPECT_TRUE(st.mfc_tag_stat_valid);
-
-	u8 got[16]{};
-	read_ram(mem, 0x00100000, got, 16);
-	EXPECT_EQ(std::memcmp(got, pat, 16), 0);
+	EXPECT_TRUE(st.sig_notify_1_ready);
+	EXPECT_EQ(st.sig_notify_1, 0xA0A1A2A3u);
 }
 
 TEST(SpuMfc, MfcCommandListStallRedispatches)
@@ -2127,6 +2148,7 @@ TEST(SpuMfc, MfcCommandListStallRedispatches)
 	write_ram(mem, 0x00300000, data, 16);
 	stage_list_element(mem, 0x00200000, 0x80, 16, 0x00300000);
 	stage_interrupt_vector(st, 0x180, 9u);
+	st.event_mask = spevent::DMA_CMD_STALL_NOTIFY;
 
 	st.r[3] = VRegBuilder().w3(0x1000);
 	st.r[4] = VRegBuilder().w3(0x00200000);
@@ -2164,17 +2186,18 @@ TEST(SpuMfc, MfcCommandDoesNotRedispatchWhenInterruptsAreDisabled)
 	MemorySpace mem;
 	st.attach_memory(&mem);
 	stage_interrupt_vector(st, 0x180, 9u);
-	stage_tag_put_program(st);
+	stage_signal_put_program(st);
+	st.event_mask = spevent::SIGNAL_1;
 	st.interrupt_enabled = false;
 
 	const SpuRunResult r = spu_run(st, 16);
 	EXPECT_TRUE(r.halted);
 	EXPECT_EQ(r.signal, 6u);
-	EXPECT_EQ(r.steps, 7u);
-	EXPECT_EQ(st.pc, 0x118u);
+	EXPECT_EQ(r.steps, 5u);
+	EXPECT_EQ(st.pc, 0x110u);
 	EXPECT_EQ(st.srr0, 0u);
 	EXPECT_FALSE(st.interrupt_enabled);
-	EXPECT_NE(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+	EXPECT_NE(st.event_status & spevent::SIGNAL_1, 0u);
 	EXPECT_TRUE(st.event_count);
 }
 
@@ -2184,18 +2207,18 @@ TEST(SpuMfc, MfcCommandDoesNotRedispatchWhenEventIsMaskedOff)
 	MemorySpace mem;
 	st.attach_memory(&mem);
 	stage_interrupt_vector(st, 0x180, 9u);
-	stage_tag_put_program(st);
+	stage_signal_put_program(st);
 	st.event_mask = 0;
 	st.interrupt_enabled = true;
 
 	const SpuRunResult r = spu_run(st, 16);
 	EXPECT_TRUE(r.halted);
 	EXPECT_EQ(r.signal, 6u);
-	EXPECT_EQ(r.steps, 7u);
-	EXPECT_EQ(st.pc, 0x118u);
+	EXPECT_EQ(r.steps, 5u);
+	EXPECT_EQ(st.pc, 0x110u);
 	EXPECT_EQ(st.srr0, 0u);
 	EXPECT_TRUE(st.interrupt_enabled);
-	EXPECT_NE(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+	EXPECT_NE(st.event_status & spevent::SIGNAL_1, 0u);
 	EXPECT_FALSE(st.event_count);
 }
 
@@ -2204,7 +2227,8 @@ TEST(SpuMfc, FaultedMfcCommandDoesNotRedispatch)
 	SpuState st;
 	stage_interrupt_vector(st, 0x180, 9u);
 	stage_tag_put_program(st);
-	st.set_event(spevent::SIGNAL_1);
+	st.event_mask = spevent::DMA_CMD_STALL_NOTIFY;
+	st.set_event(spevent::DMA_CMD_STALL_NOTIFY);
 	st.interrupt_enabled = true;
 
 	const SpuRunResult r = spu_run(st, 16);
@@ -2237,18 +2261,22 @@ TEST(SpuMfc, ListStallAckRedispatchesWhenCompletionRaisesTagEvent)
 	stage_list_element(mem, 0x00200008, 0, 16, 0x00300010);
 	stage_interrupt_vector(st, 0x180, 9u);
 	stage_list_ack_program(st, 16, 4);
-	st.event_mask = spevent::DMA_TAG_STATUS_UPDATE;
+	st.event_mask = spevent::DMA_CMD_STALL_NOTIFY;
+	st.interrupt_enabled = false;
+
+	const SpuRunResult first = spu_run(st, 6);
+	EXPECT_TRUE(st.mfc_list_stalled);
+	EXPECT_EQ(first.steps, 6u);
 	st.interrupt_enabled = true;
 
 	const SpuRunResult r = spu_run(st, 16);
 	EXPECT_TRUE(r.halted);
 	EXPECT_EQ(r.signal, 9u);
-	EXPECT_EQ(r.steps, 8u);
+	EXPECT_EQ(first.steps + r.steps, 8u);
 	EXPECT_EQ(st.pc, 0x180u);
 	EXPECT_EQ(st.srr0, 0x11cu);
 	EXPECT_FALSE(st.interrupt_enabled);
 	EXPECT_NE(st.event_status & spevent::DMA_CMD_STALL_NOTIFY, 0u);
-	EXPECT_NE(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
 	EXPECT_TRUE(st.event_count);
 	EXPECT_FALSE(st.mfc_list_stalled);
 	EXPECT_EQ(st.mfc_tag_stat, 1u << 4);
@@ -2273,7 +2301,7 @@ TEST(SpuMfc, ListStallAckDoesNotRedispatchWhenListStallsAgain)
 	stage_list_element(mem, 0x00200010, 0, 16, 0x00300020);
 	stage_interrupt_vector(st, 0x180, 9u);
 	stage_list_ack_program(st, 24, 4);
-	st.event_mask = spevent::DMA_TAG_STATUS_UPDATE;
+	st.event_mask = 0;
 	st.interrupt_enabled = true;
 
 	const SpuRunResult r = spu_run(st, 16);
@@ -2284,7 +2312,6 @@ TEST(SpuMfc, ListStallAckDoesNotRedispatchWhenListStallsAgain)
 	EXPECT_EQ(st.srr0, 0u);
 	EXPECT_TRUE(st.interrupt_enabled);
 	EXPECT_NE(st.event_status & spevent::DMA_CMD_STALL_NOTIFY, 0u);
-	EXPECT_EQ(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
 	EXPECT_FALSE(st.event_count);
 	EXPECT_TRUE(st.mfc_list_stalled);
 	EXPECT_EQ(st.mfc_stall_ea, 0x00200010u);
@@ -2310,7 +2337,7 @@ TEST(SpuMfc, PutListStallResumeMultipleElements)
 	write_ram(mem, 0x5000, list, 24);
 	std::fill_n(st.ls.data.data(), 0x40000, 0xAA);
 
-	st.event_mask = 0xFFFFFFFFu;
+	st.event_mask = spevent::IMPLEMENTED;
 	spu_write_channel(st, spuch::MFC_LSA, 0x100);
 	spu_write_channel(st, spuch::MFC_EAH, 0);
 	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
@@ -2349,7 +2376,7 @@ TEST(SpuMfc, GetListStallResume2)
 	list[20] = 0x00; list[21] = 0x00; list[22] = 0x40; list[23] = 0x20;
 	write_ram(mem, 0x5000, list, 24);
 
-	st.event_mask = 0xFFFFFFFFu;
+	st.event_mask = spevent::IMPLEMENTED;
 	spu_write_channel(st, spuch::MFC_LSA, 0x100);
 	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
 	spu_write_channel(st, spuch::MFC_SIZE, 24);
@@ -2380,7 +2407,7 @@ TEST(SpuMfc, ListStallOnFinalElementIsIgnored)
 	list[4] = 0x00; list[5] = 0x00; list[6] = 0x40; list[7] = 0x00;
 	write_ram(mem, 0x5000, list, 8);
 
-	st.event_mask = 0xFFFFFFFFu;
+	st.event_mask = spevent::IMPLEMENTED;
 	spu_write_channel(st, spuch::MFC_LSA, 0x100);
 	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
 	spu_write_channel(st, spuch::MFC_SIZE, 8);
@@ -2404,7 +2431,7 @@ TEST(SpuMfc, StalledListDoesNotCompleteTag)
 	list[16] = 0x00; list[17] = 0x00; list[18] = 0x00; list[19] = 0x08; list[20] = 0x00; list[21] = 0x00; list[22] = 0x40; list[23] = 0x20;
 	write_ram(mem, 0x5000, list, 24);
 
-	st.event_mask = 0xFFFFFFFFu;
+	st.event_mask = spevent::IMPLEMENTED;
 	spu_write_channel(st, spuch::MFC_LSA, 0x100);
 	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
 	spu_write_channel(st, spuch::MFC_SIZE, 24);
@@ -2423,11 +2450,11 @@ TEST(SpuMfc, StalledListDoesNotCompleteTag)
 TEST(SpuMfc, TagUpdateAllIncompleteArmsWithoutFiring)
 {
 	SpuState st;
-	st.event_mask = 0xFFFFFFFFu;
+	st.event_mask = spevent::IMPLEMENTED;
 	st.mfc_tag_completed = 0x1;
 	st.mfc_tag_mask = 0x3;
 	spu_write_channel(st, spuch::MFC_WR_TAG_UPDATE, cellforge::spu::mfctag::UPDATE_ALL);
-	EXPECT_EQ(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+	EXPECT_EQ(st.event_status, 0u);
 	EXPECT_EQ(st.mfc_tag_update, cellforge::spu::mfctag::UPDATE_ALL);
 	EXPECT_EQ(st.mfc_tag_completed, 0x1u);
 }
@@ -2436,39 +2463,39 @@ TEST(SpuMfc, TagUpdateAllIncompleteArmsWithoutFiring)
 TEST(SpuMfc, TagUpdateWithNothingCompletedArmsMode)
 {
 	SpuState st;
-	st.event_mask = 0xFFFFFFFFu;
+	st.event_mask = spevent::IMPLEMENTED;
 	st.mfc_tag_completed = 0;
 	spu_write_channel(st, spuch::MFC_WR_TAG_UPDATE, mfctag::UPDATE_ANY);
-	EXPECT_EQ(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+	EXPECT_EQ(st.event_status, 0u);
 	EXPECT_EQ(st.mfc_tag_update, mfctag::UPDATE_ANY);
 }
 
 TEST(SpuMfc, InvalidTagUpdateLeavesArmedModeIntact)
 {
 	SpuState st;
-	st.event_mask = 0xFFFFFFFFu;
+	st.event_mask = spevent::IMPLEMENTED;
 	st.mfc_tag_update = mfctag::UPDATE_ANY;
 	st.mfc_tag_completed = 0x8u;
 	spu_write_channel(st, spuch::MFC_WR_TAG_UPDATE, 3u);
 	EXPECT_EQ(st.mfc_tag_update, mfctag::UPDATE_ANY);
 	EXPECT_EQ(st.mfc_tag_completed, 0x8u);
 	EXPECT_FALSE(st.mfc_tag_stat_valid);
-	EXPECT_EQ(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+	EXPECT_EQ(st.event_status, 0u);
 }
 
 TEST(SpuMfc, InvalidTagUpdateWithNothingCompletedDoesNotArm)
 {
 	SpuState st;
-	st.event_mask = 0xFFFFFFFFu;
-	spu_write_channel(st, spuch::MFC_WR_TAG_UPDATE, 0xFFFFFFFFu);
+	st.event_mask = spevent::IMPLEMENTED;
+	spu_write_channel(st, spuch::MFC_WR_TAG_UPDATE, 3u);
 	EXPECT_EQ(st.mfc_tag_update, mfctag::UPDATE_IMMEDIATE);
-	EXPECT_EQ(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+	EXPECT_EQ(st.event_status, 0u);
 }
 
 TEST(SpuMfc, TagMaskWriteFiresArmedUpdateAny)
 {
 	SpuState st;
-	st.event_mask = 0xFFFFFFFFu;
+	st.event_mask = spevent::IMPLEMENTED;
 	st.mfc_tag_update = mfctag::UPDATE_ANY;
 	st.mfc_tag_completed = 0x8u;
 	spu_write_channel(st, spuch::MFC_WR_TAG_MASK, 0x10u);
@@ -2477,13 +2504,13 @@ TEST(SpuMfc, TagMaskWriteFiresArmedUpdateAny)
 	EXPECT_EQ(st.mfc_tag_stat, 0x8u);
 	EXPECT_EQ(st.mfc_tag_completed, 0u);
 	EXPECT_EQ(st.mfc_tag_update, mfctag::UPDATE_IMMEDIATE);
-	EXPECT_NE(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+	EXPECT_EQ(st.event_status, 0u);
 }
 
 TEST(SpuMfc, TagMaskWriteKeepsArmedAllOnMaskMismatch)
 {
 	SpuState st;
-	st.event_mask = 0xFFFFFFFFu;
+	st.event_mask = spevent::IMPLEMENTED;
 	st.mfc_tag_update = mfctag::UPDATE_ALL;
 	st.mfc_tag_completed = 0x3u;
 	spu_write_channel(st, spuch::MFC_WR_TAG_MASK, 0x1u);
@@ -2491,7 +2518,7 @@ TEST(SpuMfc, TagMaskWriteKeepsArmedAllOnMaskMismatch)
 	EXPECT_FALSE(st.mfc_tag_stat_valid);
 	EXPECT_EQ(st.mfc_tag_completed, 0x3u);
 	EXPECT_EQ(st.mfc_tag_update, mfctag::UPDATE_ALL);
-	EXPECT_EQ(st.event_status & spevent::DMA_TAG_STATUS_UPDATE, 0u);
+	EXPECT_EQ(st.event_status, 0u);
 }
 
 
@@ -2528,7 +2555,7 @@ TEST(SpuMfc, ListStallsTwiceInARow)
 	list[20] = 0x00; list[21] = 0x00; list[22] = 0x40; list[23] = 0x20;
 	write_ram(mem, 0x5000, list, 24);
 
-	st.event_mask = 0xFFFFFFFFu;
+	st.event_mask = spevent::IMPLEMENTED;
 	spu_write_channel(st, spuch::MFC_LSA, 0x100);
 	spu_write_channel(st, spuch::MFC_EAL, 0x5000);
 	spu_write_channel(st, spuch::MFC_SIZE, 24);
@@ -2546,4 +2573,67 @@ TEST(SpuMfc, ListStallsTwiceInARow)
 	spu_write_channel(st, spuch::MFC_WR_LIST_STALL_ACK, 5);
 	EXPECT_FALSE(st.mfc_list_stalled);
 	EXPECT_NE(st.mfc_tag_completed & (1u << 5), 0u);
+}
+
+TEST(SpuMfc, UnsupportedEventMaskIsStoredRawAndRejectedOnCollection)
+{
+	const u32 raw = spevent::SIGNAL_1 | (1u << 31);
+	for (u32 path = 0; path < 3; ++path)
+	{
+		SpuState st;
+		spu_write_channel(st, spuch::EVENT_MASK_W, raw);
+		EXPECT_EQ(spu_read_channel(st, spuch::EVENT_MASK_R), raw);
+		EXPECT_FALSE(st.illegal);
+		EXPECT_FALSE(st.halted);
+
+		if (path == 0)
+		{
+			(void)spu_read_channel(st, spuch::EVENT_STAT);
+		}
+		else if (path == 1)
+		{
+			(void)spu_channel_count(st, spuch::EVENT_STAT);
+		}
+		else
+		{
+			spu_write_channel(st, spuch::EVENT_ACK, spevent::SIGNAL_1);
+		}
+
+		EXPECT_TRUE(st.illegal);
+		EXPECT_TRUE(st.halted);
+	}
+}
+
+TEST(SpuMfc, EbitEnableRejectsBusyCheckMasks)
+{
+	constexpr u32 kEnableInterrupts = 1u << 18;
+	SpuState st;
+	st.event_mask = spevent::LLR_LOST | spevent::SIGNAL_1;
+	st.ls.write_word(0x100, enc3(SpuOpcode::IRET, 0, 0, 0) | kEnableInterrupts);
+	st.pc = 0x100;
+	st.srr0 = 0x200;
+
+	const SpuRunResult r = spu_run(st, 4);
+	EXPECT_TRUE(r.illegal);
+	EXPECT_TRUE(st.halted);
+	EXPECT_FALSE(st.interrupt_enabled);
+	EXPECT_EQ(st.illegal_pc, 0x200u);
+}
+
+TEST(SpuMfc, EbitEnableAllowsStallNotifyMask)
+{
+	constexpr u32 kEnableInterrupts = 1u << 18;
+	SpuState st;
+	st.event_mask = spevent::DMA_CMD_STALL_NOTIFY;
+	st.ls.write_word(0x100, enc3(SpuOpcode::IRET, 0, 0, 0) | kEnableInterrupts);
+	st.ls.write_word(0x200, 6u);
+	st.pc = 0x100;
+	st.srr0 = 0x200;
+
+	const SpuRunResult r = spu_run(st, 4);
+	EXPECT_FALSE(r.illegal);
+	EXPECT_TRUE(st.halted);
+	EXPECT_EQ(r.signal, 6u);
+	EXPECT_TRUE(st.interrupt_enabled);
+	EXPECT_EQ(st.pc, 0x200u);
 }

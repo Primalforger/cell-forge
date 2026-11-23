@@ -71,6 +71,9 @@ inline constexpr u32 SIGNAL_1 = 0x00000200;
 inline constexpr u32 LLR_LOST = 0x00000400;
 inline constexpr u32 PRIV_ATTN = 0x00000800;
 inline constexpr u32 MULTISOURCE_SYNC = 0x00001000;
+inline constexpr u32 IMPLEMENTED = LLR_LOST | DECREMENTER | DMA_CMD_STALL_NOTIFY | SIGNAL_1 | SIGNAL_2;
+inline constexpr u32 INTR_IMPLEMENTED = DMA_CMD_STALL_NOTIFY;
+inline constexpr u32 INTR_BUSY_CHECK = IMPLEMENTED & ~INTR_IMPLEMENTED;
 } // namespace spevent
 
 // A DMA transfer/list command (mirrors RPCS3 `spu_mfc_cmd`).
@@ -171,7 +174,7 @@ struct SpuState
 	// ---- SPU channels -----------------------------------------------------
 
 	u32 event_status = 0; // latched events (cleared via WRCH EVENT_ACK)
-	u32 event_mask = 0xFFFFFFFFu;
+	u32 event_mask = 0;
 
 	// Whether a masked event is *pending*, which is what RCHCNT reports for
 	// `SPU_RdEventStat` (`ch_events.count`, SPUThread.cpp:5367). It is set whenever a
@@ -553,7 +556,7 @@ struct SpuState
 	void set_event(u32 bit)
 	{
 		event_status |= bit;
-		if (event_mask & bit)
+		if (event_mask & bit & spevent::IMPLEMENTED)
 		{
 			event_count = true;
 			clear_channel_wait(SpuChannelWaitKind::EventStat);
@@ -567,7 +570,7 @@ struct SpuState
 	// which is why this only ever sets.
 	void refresh_event_count()
 	{
-		if (event_status & event_mask)
+		if (event_status & event_mask & spevent::IMPLEMENTED)
 		{
 			event_count = true;
 			clear_channel_wait(SpuChannelWaitKind::EventStat);

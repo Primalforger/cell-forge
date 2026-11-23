@@ -114,7 +114,6 @@ void publish_tag_stat(SpuState& s, u32 value)
 	s.mfc_tag_stat_valid = true;
 	s.mfc_tag_update = mfctag::UPDATE_IMMEDIATE;
 	s.clear_channel_wait(SpuChannelWaitKind::TagStat);
-	set_event(s, spevent::DMA_TAG_STATUS_UPDATE);
 }
 
 void publish_list_stall(SpuState& s, const MfcCommand& cmd, u32 ea)
@@ -144,6 +143,13 @@ void publish_atomic_stat(SpuState& s, u32 value)
 // past zero, becomes visible at the next event access.
 void collect_events(SpuState& s, u32 mask_hint)
 {
+	if (s.event_mask & ~spevent::IMPLEMENTED)
+	{
+		s.illegal = true;
+		s.illegal_pc = s.pc;
+		s.halted = true;
+		return;
+	}
 	if ((mask_hint & spevent::LLR_LOST) && s.memory && s.memory->reservation_valid() &&
 	    !s.memory->reservation_matches())
 	{
@@ -503,7 +509,7 @@ u32 spu_read_channel(SpuState& s, u32 ch)
 		// latched bits in place (`get_events(..., reading=true)`, SPUThread.cpp:5294).
 		// A following `rchcnt` therefore reports zero until a new masked event
 		// arrives, even though this read may have returned a bit.
-		const u32 v = s.event_status & s.event_mask;
+		const u32 v = s.event_status & s.event_mask & spevent::IMPLEMENTED;
 		s.event_count = false;
 		s.trace_spu("event-read", v, s.event_status, 0u);
 		return v;
@@ -695,21 +701,11 @@ void spu_write_channel(SpuState& s, u32 ch, u32 value)
 		break;
 	}
 	case spuch::OUT_MAILBOX:
-	{
-		if (s.push_out_mailbox(value))
-		{
-			set_event(s, spevent::SPU_MAILBOX_WRITTEN);
-		}
+		s.push_out_mailbox(value);
 		break;
-	}
 	case spuch::OUT_INTR_MAILBOX:
-	{
-		if (s.push_out_intr_mailbox(value))
-		{
-			set_event(s, spevent::PU_INT_MAILBOX_AVAIL);
-		}
+		s.push_out_intr_mailbox(value);
 		break;
-	}
 	default:
 		// Reserved / read-only channels: writes are ignored.
 		break;
@@ -725,7 +721,7 @@ u32 spu_channel_count(SpuState& s, u32 ch)
 		// The reference reports the *pending* flag here, not a popcount of the
 		// latched bits (`count_ch_value`: `return u32(get_events().count)`,
 		// SPUThread.cpp:5367), so two masked events still report a count of one.
-		collect_events(s, ~0u);
+		collect_events(s, spevent::IMPLEMENTED);
 		return s.event_count ? 1u : 0u;
 	}
 	case spuch::EVENT_MASK_W:

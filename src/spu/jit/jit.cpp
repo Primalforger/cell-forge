@@ -901,6 +901,15 @@ SpuRunResult spu_run_jit(SpuState& state, u64 max_steps)
 		const u32 ea = state.pc;
 		const LocalStore& ls = state.ls;
 
+		if (state.event_mask & spevent::INTR_BUSY_CHECK)
+		{
+			if (spu_step(state))
+			{
+				result.steps++;
+			}
+			continue;
+		}
+
 		SlotMeta* blk = cache_lookup(ls, ea);
 		if (!blk)
 		{

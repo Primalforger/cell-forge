@@ -263,6 +263,7 @@ TEST(SpuBranch, InterruptDelivery)
 {
 	{
 		SpuState st;
+		st.event_mask = spevent::SIGNAL_1;
 		st.set_event(spevent::SIGNAL_1);
 		st.r[10] = VRegBuilder().w3(0x60);
 		st.ls.write_word(0x00, enc3(SpuOpcode::BISLED, 11, 10, 0));
@@ -284,7 +285,8 @@ TEST(SpuBranch, InterruptDelivery)
 		st.ls.write_word(0x80, stop(8));
 		st.ls.write_word(0x100, enc3(SpuOpcode::BISLED, 11, 10, 0) | kEnableInterrupts);
 		st.r[10] = VRegBuilder().w3(0x60);
-		st.set_event(spevent::SIGNAL_1);
+		st.event_mask = spevent::DMA_CMD_STALL_NOTIFY;
+		st.set_event(spevent::DMA_CMD_STALL_NOTIFY);
 		st.pc = 0x100;
 		const SpuRunResult r = spu_run(st, 8);
 		EXPECT_TRUE(r.halted);
@@ -301,7 +303,8 @@ TEST(SpuBranch, InterruptDelivery)
 		st.ls.write_word(0x80, stop(8));
 		st.ls.write_word(0x100, enc3(SpuOpcode::IRET, 0, 0, 0) | kEnableInterrupts);
 		st.srr0 = 0x60;
-		st.set_event(spevent::SIGNAL_1);
+		st.event_mask = spevent::DMA_CMD_STALL_NOTIFY;
+		st.set_event(spevent::DMA_CMD_STALL_NOTIFY);
 		st.pc = 0x100;
 		const SpuRunResult r = spu_run(st, 8);
 		EXPECT_TRUE(r.halted);

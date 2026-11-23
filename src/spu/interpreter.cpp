@@ -195,6 +195,13 @@ void set_interrupt_status(SpuState& s, const SpuInstruction& op)
 	}
 	if (op.e && !op.d)
 	{
+		if (s.event_mask & spevent::INTR_BUSY_CHECK)
+		{
+			s.illegal = true;
+			s.illegal_pc = s.pc;
+			s.halted = true;
+			return;
+		}
 		s.interrupt_enabled = true;
 	}
 	try_deliver_interrupt(s, s.pc);
