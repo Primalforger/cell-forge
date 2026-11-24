@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include "../../src/memory/memory_space.h"
+#include "../../src/spu/interpreter.h"
 #include "../../src/spu/mfc.h"
 #include "../../src/spu/mmio.h"
 #include "../../src/spu/state.h"
@@ -1274,6 +1275,26 @@ TEST(SpuMmio, NpcWritesAreIgnoredWhileRunning)
 	// setting the value (`RawSPUThread.cpp:416-427`).
 	EXPECT_EQ(f.write(reg::kSpuNpc, 0x2000), AccessResult::ok);
 	EXPECT_EQ(f.state.npc, 0x1000u);
+}
+
+TEST(SpuMmio, StopAndSignalStatusAndNpcAreGuestVisible)
+{
+	Fixture f;
+	std::uint32_t status = 0;
+	std::uint32_t npc = 0;
+
+	f.state.ls.write_word(0x1000, 0x1234u);
+	f.state.pc = 0x1000;
+	ASSERT_TRUE(spu_run(f.state).halted);
+
+	ASSERT_EQ(f.read(reg::kSpuStatus, status), AccessResult::ok);
+	EXPECT_EQ(status & kSpuStatusRunning, 0u);
+	EXPECT_EQ(status & kSpuStatusStoppedByStop, kSpuStatusStoppedByStop);
+	EXPECT_EQ(status & kSpuStatusStoppedByHalt, 0u);
+	EXPECT_EQ(status >> 16, 0x1234u);
+
+	ASSERT_EQ(f.read(reg::kSpuNpc, npc), AccessResult::ok);
+	EXPECT_EQ(npc, 0x1004u);
 }
 
 // ---------------------------------------------------------------------------

@@ -172,40 +172,83 @@ TEST(SpuLifecycle, TryStopOnAStoppedSpuIsDropped)
 // spu_run as the status/NPC publisher
 // ---------------------------------------------------------------------------
 
-TEST(SpuLifecycle, AHaltStopsTheSpuAndPublishesTheNpc)
+TEST(SpuLifecycle, AStopInstructionPublishesStopAndSignal)
 {
 	Fixture f;
 	f.program(kProg, {kNop, kStop});
 	f.at(kProg);
+	f.state.int_mask[1] = int2::kStopAndSignal;
 
 	const SpuRunResult r = spu_run(f.state);
 
 	EXPECT_TRUE(r.halted);
+	EXPECT_EQ(r.signal, 0u);
 	EXPECT_FALSE(r.stop_requested);
 	EXPECT_FALSE(r.step_limit);
 
-	// `halt()` (`SPUThread.cpp:6960-6965`): set STOPPED_BY_HALT, clear RUNNING,
-	// publish `pc | interrupts_enabled`.
 	EXPECT_EQ(f.state.status & kSpuStatusRunning, 0u);
-	EXPECT_EQ(f.state.status & kSpuStatusStoppedByHalt, kSpuStatusStoppedByHalt);
-	// `op_system_stop` returns false, so `spu_step` does *not* advance past it and
-	// `pc` still addresses the STOP. That is the reference's `pc` (not `pc + 4`), and
-	// it means a restart would re-execute the halt -- which is what upstream does too.
-	EXPECT_EQ(f.state.npc, kProg + 4);
+	EXPECT_EQ(f.state.status & kSpuStatusStoppedByStop, kSpuStatusStoppedByStop);
+	EXPECT_EQ(f.state.status & kSpuStatusStoppedByHalt, 0u);
+	EXPECT_EQ(f.state.status >> 16, 0u);
+	EXPECT_EQ(f.state.pc, kProg + 8);
+	EXPECT_EQ(f.state.npc, kProg + 8);
+	EXPECT_EQ(f.state.int_stat[1] & int2::kStopAndSignal, int2::kStopAndSignal);
 }
 
-TEST(SpuLifecycle, StopdHaltsTheSameWay)
+TEST(SpuLifecycle, StopdPublishesStopAndSignal)
 {
 	Fixture f;
 	f.program(kProg, {kStopd});
 	f.at(kProg);
+	f.state.int_mask[1] = int2::kStopAndSignal;
 
 	const SpuRunResult r = spu_run(f.state);
 	EXPECT_TRUE(r.halted);
-	EXPECT_EQ(f.state.status & kSpuStatusStoppedByHalt, kSpuStatusStoppedByHalt);
+	EXPECT_EQ(r.signal, 0x3FFFu);
+	EXPECT_EQ(f.state.status & kSpuStatusStoppedByStop, kSpuStatusStoppedByStop);
+	EXPECT_EQ(f.state.status & kSpuStatusStoppedByHalt, 0u);
 	EXPECT_EQ(f.state.status & kSpuStatusRunning, 0u);
-	EXPECT_EQ(f.state.signal_code, 0x3FFFu);
-	EXPECT_EQ(f.state.npc, kProg);
+	EXPECT_EQ(f.state.status >> 16, 0x3FFFu);
+	EXPECT_EQ(f.state.pc, kProg + 4);
+	EXPECT_EQ(f.state.npc, kProg + 4);
+	EXPECT_EQ(f.state.int_stat[1] & int2::kStopAndSignal, int2::kStopAndSignal);
+}
+
+TEST(SpuLifecycle, StopAndSignalIsPublishedMidBatch)
+{
+	Fixture f;
+	f.program(kProg, {kNop, kStop});
+	f.at(kProg);
+	f.state.int_mask[1] = int2::kStopAndSignal;
+
+	ASSERT_TRUE(spu_step(f.state));
+	ASSERT_TRUE(spu_step(f.state));
+
+	EXPECT_TRUE(f.state.halted);
+	EXPECT_TRUE(f.state.halted_by_stop);
+	EXPECT_EQ(f.state.status & kSpuStatusRunning, 0u);
+	EXPECT_EQ(f.state.status & kSpuStatusStoppedByStop, kSpuStatusStoppedByStop);
+	EXPECT_EQ(f.state.status >> 16, 0u);
+	EXPECT_EQ(f.state.npc, kProg + 8);
+	EXPECT_EQ(f.state.int_stat[1] & int2::kStopAndSignal, int2::kStopAndSignal);
+}
+
+TEST(SpuLifecycle, RunCntlRunAfterStopAndSignalResumesAtPublishedNpc)
+{
+	Fixture f;
+	f.program(kProg, {kStop, kNop, kStop});
+	f.at(kProg);
+
+	ASSERT_TRUE(spu_run(f.state).halted);
+	EXPECT_EQ(f.state.npc, kProg + 4);
+	ASSERT_TRUE(spu_try_start(f.state));
+	EXPECT_EQ(f.state.status & kSpuStatusRunning, kSpuStatusRunning);
+
+	const SpuRunResult r = spu_run(f.state);
+	EXPECT_TRUE(r.halted);
+	EXPECT_EQ(r.steps, 2u);
+	EXPECT_EQ(f.state.pc, kProg + 12);
+	EXPECT_EQ(f.state.npc, kProg + 12);
 }
 
 TEST(SpuLifecycle, AnIllegalInstructionPublishesAStopRatherThanNothing)
@@ -288,20 +331,11 @@ TEST(SpuLifecycle, ExhaustingTheStepBudgetLeavesTheSpuRunning)
 
 TEST(SpuLifecycle, RunningAHaltedSpuDoesNotDisturbItsStatus)
 {
-	// The `if (!state.halted)` guard at the top of `spu_run` is only observable
-	// through a status bit that `spu_try_start` *discards* and the halt path does not
-	// put back -- `try_start` replaces status with `RUNNING | (status & IS_ISOLATED)`,
-	// so WAITING_FOR_CHANNEL and SINGLE_STEP do not survive it.
-	//
-	// Without this, dropping the guard looks free: start a dead SPU and the loop
-	// immediately halts it again, so RUNNING is cleared and the NPC is republished
-	// either way. The only thing lost is a bit that was quietly dropped.
 	Fixture f;
-	f.program(kProg, {kStop});
+	f.program(kProg, {kDfc});
 	f.at(kProg);
-	ASSERT_TRUE(spu_run(f.state).halted);
+	ASSERT_TRUE(spu_run(f.state).illegal);
 
-	// Stage a status the guest could plausibly have left behind.
 	f.state.status = kSpuStatusStoppedByHalt | kSpuStatusWaitingForChannel;
 	f.state.pc = kProg;
 
@@ -319,13 +353,10 @@ TEST(SpuLifecycle, ARunResumesWhereTheBudgetRanOut)
 	ASSERT_TRUE(spu_run(f.state, 3).step_limit);
 	EXPECT_EQ(f.state.pc, kProg + 12);   // three NOPs consumed, no advance past the 4th
 
-	// The resumed run picks up at the *fourth* NOP and then stops on the STOP, which
-	// does not advance the pc -- so the published NPC is the address of the STOP
-	// itself, not the word after it.
 	const SpuRunResult r = spu_run(f.state, 100);
 	EXPECT_TRUE(r.halted);
 	EXPECT_EQ(r.steps, 2u);
-	EXPECT_EQ(f.state.npc, kProg + 16);
+	EXPECT_EQ(f.state.npc, kProg + 20);
 }
 
 TEST(SpuLifecycle, TheNpcCarriesTheInterruptEnabledBit)
@@ -343,7 +374,7 @@ TEST(SpuLifecycle, TheNpcCarriesTheInterruptEnabledBit)
 
 	ASSERT_TRUE(spu_run(f.state).halted);
 	EXPECT_EQ(f.state.npc & 1u, 1u);
-	EXPECT_EQ(f.state.npc & ~1u, kProg);
+	EXPECT_EQ(f.state.npc & ~1u, kProg + 4);
 }
 
 TEST(SpuLifecycle, TheNpcCarriesTheInterruptEnabledBitOnTheStopPathToo)
@@ -367,20 +398,18 @@ TEST(SpuLifecycle, TheNpcCarriesTheInterruptEnabledBitOnTheStopPathToo)
 	EXPECT_EQ(f.state.npc & ~1u, kProg);
 }
 
-TEST(SpuLifecycle, RunningAHaltedSpuAgainRepublishesWithoutAdvancing)
+TEST(SpuLifecycle, RunningAStoppedSpuAgainRepublishesWithoutAdvancing)
 {
 	Fixture f;
 	f.program(kProg, {kStop});
 	f.at(kProg);
 	ASSERT_TRUE(spu_run(f.state).halted);
 
-	// `spu_run` skips the start transition when already halted, so a second call
-	// does not set RUNNING only to clear it again and republish an NPC. Steps must
-	// also stay zero -- a stopped thread executes nothing.
 	const SpuRunResult r = spu_run(f.state);
 	EXPECT_EQ(r.steps, 0u);
 	EXPECT_EQ(f.state.status & kSpuStatusRunning, 0u);
-	EXPECT_EQ(f.state.npc, kProg);
+	EXPECT_EQ(f.state.status & kSpuStatusStoppedByStop, kSpuStatusStoppedByStop);
+	EXPECT_EQ(f.state.npc, kProg + 4);
 }
 
 // ---------------------------------------------------------------------------
@@ -406,6 +435,22 @@ TEST(SpuLifecycle, TheJitRunLoopPublishesTheSameLifecycle)
 		const SpuRunResult ra = spu_run(a);
 		const SpuRunResult rb = spu_run_jit(b);
 		EXPECT_EQ(ra.halted, rb.halted);
+		EXPECT_EQ(a.status, b.status);
+		EXPECT_EQ(a.npc, b.npc);
+		EXPECT_EQ(ra.steps, rb.steps);
+	}
+
+	{
+		SpuState a, b;
+		for (SpuState* s : {&a, &b})
+		{
+			s->ls.write_word(kProg, kStopd);
+			s->pc = kProg;
+		}
+		const SpuRunResult ra = spu_run(a);
+		const SpuRunResult rb = spu_run_jit(b);
+		EXPECT_EQ(ra.halted, rb.halted);
+		EXPECT_EQ(ra.signal, rb.signal);
 		EXPECT_EQ(a.status, b.status);
 		EXPECT_EQ(a.npc, b.npc);
 		EXPECT_EQ(ra.steps, rb.steps);
@@ -466,18 +511,13 @@ TEST(SpuLifecycle, TheJitRunLoopPublishesTheSameLifecycle)
 		EXPECT_EQ(a.npc, b.npc);
 	}
 
-	// re-running an already-halted SPU must not disturb its status -- the
-	// WAITING_FOR_CHANNEL bit is the only way to see the `!state.halted` guard, since
-	// starting a dead SPU and immediately halting it again cancels out in every other
-	// field. Dropping the guard in one loop and not the other is exactly the kind of
-	// drift this test exists to catch.
 	{
 		SpuState a, b;
 		for (SpuState* s : {&a, &b})
 		{
-			s->ls.write_word(kProg, kStop);
+			s->ls.write_word(kProg, kDfc);
 			s->pc = kProg;
-			ASSERT_TRUE(spu_run(*s).halted);
+			ASSERT_TRUE(spu_run(*s).illegal);
 			s->status = kSpuStatusStoppedByHalt | kSpuStatusWaitingForChannel;
 		}
 		const SpuRunResult ra = spu_run(a, 10);

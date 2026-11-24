@@ -79,7 +79,7 @@ output now separates normal exit, unsupported import, memory fault, illegal
 instruction, deadlock, and step-limit terminations while retaining the existing
 process exit codes. The suite now exposes unit, component, integration, and
 differential tiers as labeled CTest targets and presets, with counts of 569,
-1,401, 114, and 19 covering all 2,103 existing tests without renaming any of
+1,404, 114, and 19 covering all 2,106 existing tests without renaming any of
 them. Mutation checks sweep PPU/SPU decoder fields, ELF header bounds, 64-bit
 endian round-trips, and SPU status lifecycles. Reusable differential harnesses
 now cover PPU/SPU interpreter-versus-JIT parity and generic CPU-reference frame
@@ -170,6 +170,16 @@ remaining channel waits, and dedicated parked interrupt-thread loops remain defe
 PPU-05 remains open only for deferred broad VMX parity.
 
 ## Last completed slice
+
+### SPU-06 - Publish stop-and-signal state at STOP/STOPD.
+
+- [x] Made `STOP` and `STOPD` publish the signal code, `STOPPED_BY_STOP`, cleared RUNNING, and the post-instruction NPC synchronously, including the class-2 INT2 latch.
+- [x] Kept halt/illegal exits on `STOPPED_BY_HALT` and RunCntl stops on no `STOPPED_BY_*` bit, with interpreter/JIT run loops and state reset kept in agreement.
+- [x] Added lifecycle, mid-batch, restart, JIT parity, and guest-visible status/NPC coverage.
+
+**Verification:** focused lifecycle/MMIO tests passed 102/102 in both configurations; default full CTest passed 2,106 tests; CPU-only full CTest passed 2,106 tests with four Vulkan tests skipped.
+
+**Acceptance:** met for synchronous SPU stop-and-signal publication. Transfer shuffling, scheduler timing, full asynchronous MFC behavior, deeper decrementer fidelity, remaining channel waits, and dedicated parked interrupt-thread loops remain deferred.
 
 ### SPU-06 - Expose signal-notification config through raw SPU syscalls.
 

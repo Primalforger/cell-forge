@@ -859,13 +859,17 @@ SpuRunResult spu_run_jit(SpuState& state, u64 max_steps)
 		{
 			result.halted = true;
 			result.signal = state.signal_code;
-			state.status |= kSpuStatusStoppedByHalt;
-			state.status &= ~kSpuStatusRunning;
-			state.npc = state.pc | (state.interrupt_enabled ? 1u : 0u);
-			if (state.halted_by_halt)
+			if (state.halted_by_stop)
 			{
+				state.status |= kSpuStatusStoppedByStop;
+			}
+			else
+			{
+				state.status |= kSpuStatusStoppedByHalt;
 				state.set_class_int_stat(1, int2::kHaltOrStep);
 			}
+			state.status &= ~kSpuStatusRunning;
+			state.npc = state.pc | (state.interrupt_enabled ? 1u : 0u);
 			break;
 		}
 		if (result.steps < max_steps || state.channel_waiting())

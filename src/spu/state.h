@@ -338,6 +338,7 @@ struct SpuState
 	//
 	//   bit 0 lsa   bit 1 eal   bit 2 eah   bit 3 tag_size   bit 4 cmd
 	u8 mfc_prxy_write_state = 0;
+	bool halted_by_stop = false;
 
 	debug::TraceRecorder* trace = nullptr;
 	u32 trace_slot = 0;
@@ -646,6 +647,8 @@ struct SpuState
 		}
 		pc = 0;
 		halted = false;
+		halted_by_halt = false;
+		halted_by_stop = false;
 		illegal = false;
 		illegal_pc = 0;
 		signal_code = 0;

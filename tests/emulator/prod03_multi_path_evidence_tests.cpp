@@ -452,7 +452,7 @@ TEST(Emulator, Prod03RealSpuFixturesRunDeterministically)
 	EXPECT_FALSE(prog2.step_limit);
 	EXPECT_EQ(prog2.signal, 0u);
 	EXPECT_EQ(prog2.steps, 16u);
-	EXPECT_EQ(prog2.pc, 0x10u);
+	EXPECT_EQ(prog2.pc, 0x14u);
 	EXPECT_EQ(prog2.signal, prog2_repeat.signal);
 	EXPECT_EQ(prog2.steps, prog2_repeat.steps);
 	EXPECT_EQ(prog2.pc, prog2_repeat.pc);

@@ -38,7 +38,7 @@ TEST(SpuBranch, UnconditionalBranch)
 	EXPECT_FALSE(r.illegal);
 	EXPECT_EQ(r.signal, 2u);
 	EXPECT_EQ(r.steps, 2u);
-	EXPECT_EQ(st.pc, 0x20u);
+	EXPECT_EQ(st.pc, 0x24u);
 
 	// BR is relative to the current pc, not absolute.
 	st = SpuState{};
@@ -48,7 +48,7 @@ TEST(SpuBranch, UnconditionalBranch)
 	const SpuRunResult r2 = spu_run(st, 8);
 	EXPECT_TRUE(r2.halted);
 	EXPECT_EQ(r2.signal, 3u);
-	EXPECT_EQ(st.pc, 0x60u);
+	EXPECT_EQ(st.pc, 0x64u);
 
 	// Negative displacements wrap through the 0x3fffc mask.
 	st = SpuState{};
@@ -58,7 +58,7 @@ TEST(SpuBranch, UnconditionalBranch)
 	const SpuRunResult r3 = spu_run(st, 8);
 	EXPECT_TRUE(r3.halted);
 	EXPECT_EQ(r3.signal, 4u);
-	EXPECT_EQ(st.pc, 0x40u);
+	EXPECT_EQ(st.pc, 0x44u);
 }
 
 TEST(SpuBranch, AbsoluteBranch)
@@ -71,7 +71,7 @@ TEST(SpuBranch, AbsoluteBranch)
 	const SpuRunResult r = spu_run(st, 8);
 	EXPECT_TRUE(r.halted);
 	EXPECT_EQ(r.signal, 5u);
-	EXPECT_EQ(st.pc, 0x30u);
+	EXPECT_EQ(st.pc, 0x34u);
 }
 
 // ---------------------------------------------------------------------------
@@ -90,7 +90,7 @@ TEST(SpuBranch, BranchOnWordZero)
 		const SpuRunResult r = spu_run(st, 8);
 		EXPECT_TRUE(r.halted);
 		EXPECT_EQ(r.signal, 6u);
-		EXPECT_EQ(st.pc, 0x40u);
+		EXPECT_EQ(st.pc, 0x44u);
 	}
 	// BRZ not taken on a non-zero word.
 	{
@@ -103,7 +103,7 @@ TEST(SpuBranch, BranchOnWordZero)
 		const SpuRunResult r = spu_run(st, 8);
 		EXPECT_TRUE(r.halted);
 		EXPECT_EQ(r.signal, 1u);
-		EXPECT_EQ(st.pc, 0x04u);
+		EXPECT_EQ(st.pc, 0x08u);
 	}
 	// BRNZ is the exact inverse.
 	{
@@ -115,7 +115,7 @@ TEST(SpuBranch, BranchOnWordZero)
 		const SpuRunResult r = spu_run(st, 8);
 		EXPECT_TRUE(r.halted);
 		EXPECT_EQ(r.signal, 7u);
-		EXPECT_EQ(st.pc, 0x40u);
+		EXPECT_EQ(st.pc, 0x44u);
 
 		st = SpuState{};
 		st.r[10] = VReg::from32r(0);
@@ -126,7 +126,7 @@ TEST(SpuBranch, BranchOnWordZero)
 		const SpuRunResult r2 = spu_run(st, 8);
 		EXPECT_TRUE(r2.halted);
 		EXPECT_EQ(r2.signal, 2u);
-		EXPECT_EQ(st.pc, 0x04u);
+		EXPECT_EQ(st.pc, 0x08u);
 	}
 }
 
@@ -142,7 +142,7 @@ TEST(SpuBranch, BranchOnHalfwordZero)
 		const SpuRunResult r = spu_run(st, 8);
 		EXPECT_TRUE(r.halted);
 		EXPECT_EQ(r.signal, 8u);
-		EXPECT_EQ(st.pc, 0x40u);
+		EXPECT_EQ(st.pc, 0x44u);
 
 		// Non-zero halfword 6 -> fall through. Low halfword is irrelevant.
 		st = SpuState{};
@@ -154,7 +154,7 @@ TEST(SpuBranch, BranchOnHalfwordZero)
 		const SpuRunResult r2 = spu_run(st, 8);
 		EXPECT_TRUE(r2.halted);
 		EXPECT_EQ(r2.signal, 3u);
-		EXPECT_EQ(st.pc, 0x04u);
+		EXPECT_EQ(st.pc, 0x08u);
 
 		// BRHNZ: taken when halfword 6 is non-zero.
 		st = SpuState{};
@@ -165,7 +165,7 @@ TEST(SpuBranch, BranchOnHalfwordZero)
 		const SpuRunResult r3 = spu_run(st, 8);
 		EXPECT_TRUE(r3.halted);
 		EXPECT_EQ(r3.signal, 9u);
-		EXPECT_EQ(st.pc, 0x40u);
+		EXPECT_EQ(st.pc, 0x44u);
 	}
 }
 
@@ -185,7 +185,7 @@ TEST(SpuBranch, BranchAndLink)
 		EXPECT_TRUE(r.halted);
 		EXPECT_EQ(r.signal, 1u);
 		EXPECT_EQ(st.r[10], VReg::from32r(4));
-		EXPECT_EQ(st.pc, 0x20u);
+		EXPECT_EQ(st.pc, 0x24u);
 	}
 	// BRASL: same, but the target is absolute.
 	{
@@ -197,7 +197,7 @@ TEST(SpuBranch, BranchAndLink)
 		EXPECT_TRUE(r.halted);
 		EXPECT_EQ(r.signal, 2u);
 		EXPECT_EQ(st.r[11], VReg::from32r(4));
-		EXPECT_EQ(st.pc, 0x90u);
+		EXPECT_EQ(st.pc, 0x94u);
 	}
 }
 
@@ -217,7 +217,7 @@ TEST(SpuBranch, IndirectBranch)
 		const SpuRunResult r = spu_run(st, 8);
 		EXPECT_TRUE(r.halted);
 		EXPECT_EQ(r.signal, 3u);
-		EXPECT_EQ(st.pc, 0x30u);
+		EXPECT_EQ(st.pc, 0x34u);
 	}
 	// BISL: also writes the link.
 	{
@@ -230,7 +230,7 @@ TEST(SpuBranch, IndirectBranch)
 		EXPECT_TRUE(r.halted);
 		EXPECT_EQ(r.signal, 4u);
 		EXPECT_EQ(st.r[11], VReg::from32r(4));
-		EXPECT_EQ(st.pc, 0x40u);
+		EXPECT_EQ(st.pc, 0x44u);
 	}
 	// IRET: pc = srr0.
 	{
@@ -242,7 +242,7 @@ TEST(SpuBranch, IndirectBranch)
 		const SpuRunResult r = spu_run(st, 8);
 		EXPECT_TRUE(r.halted);
 		EXPECT_EQ(r.signal, 5u);
-		EXPECT_EQ(st.pc, 0x50u);
+		EXPECT_EQ(st.pc, 0x54u);
 	}
 	// BISLED: no pending events -> always falls through, link still written.
 	{
@@ -255,7 +255,7 @@ TEST(SpuBranch, IndirectBranch)
 		EXPECT_TRUE(r.halted);
 		EXPECT_EQ(r.signal, 6u);
 		EXPECT_EQ(st.r[11], VReg::from32r(4));
-		EXPECT_EQ(st.pc, 0x04u);
+		EXPECT_EQ(st.pc, 0x08u);
 	}
 }
 
@@ -274,7 +274,7 @@ TEST(SpuBranch, InterruptDelivery)
 		EXPECT_TRUE(r.halted);
 		EXPECT_EQ(r.signal, 7u);
 		EXPECT_EQ(st.r[11], VReg::from32r(4));
-		EXPECT_EQ(st.pc, 0x60u);
+		EXPECT_EQ(st.pc, 0x64u);
 		EXPECT_EQ(st.srr0, 0u);
 		EXPECT_FALSE(st.interrupt_enabled);
 	}
@@ -292,7 +292,7 @@ TEST(SpuBranch, InterruptDelivery)
 		EXPECT_TRUE(r.halted);
 		EXPECT_EQ(r.signal, 8u);
 		EXPECT_EQ(st.r[11], VReg::from32r(0x104));
-		EXPECT_EQ(st.pc, 0x80u);
+		EXPECT_EQ(st.pc, 0x84u);
 		EXPECT_EQ(st.srr0, 0x60u);
 		EXPECT_FALSE(st.interrupt_enabled);
 	}
@@ -309,7 +309,7 @@ TEST(SpuBranch, InterruptDelivery)
 		const SpuRunResult r = spu_run(st, 8);
 		EXPECT_TRUE(r.halted);
 		EXPECT_EQ(r.signal, 8u);
-		EXPECT_EQ(st.pc, 0x80u);
+		EXPECT_EQ(st.pc, 0x84u);
 		EXPECT_EQ(st.srr0, 0x60u);
 		EXPECT_FALSE(st.interrupt_enabled);
 	}
@@ -326,7 +326,7 @@ TEST(SpuBranch, InterruptDelivery)
 		EXPECT_TRUE(r.halted);
 		EXPECT_EQ(r.signal, 6u);
 		EXPECT_EQ(st.r[11], VReg::from32r(4));
-		EXPECT_EQ(st.pc, 0x04u);
+		EXPECT_EQ(st.pc, 0x08u);
 	EXPECT_EQ(st.srr0, 0u);
 	EXPECT_FALSE(st.interrupt_enabled);
 	}
@@ -358,7 +358,7 @@ TEST(SpuBranch, BisledCollectsLostReservationEvents)
 	EXPECT_TRUE(r.halted);
 	EXPECT_EQ(r.signal, 7u);
 	EXPECT_EQ(st.r[11], VReg::from32r(4));
-	EXPECT_EQ(st.pc, 0x60u);
+	EXPECT_EQ(st.pc, 0x64u);
 	EXPECT_NE(st.event_status & spevent::LLR_LOST, 0u);
 	EXPECT_FALSE(mem.reservation_valid());
 }
@@ -379,7 +379,7 @@ TEST(SpuBranch, BisledCollectsDecrementerUnderflowEvents)
 	EXPECT_TRUE(r.halted);
 	EXPECT_EQ(r.signal, 7u);
 	EXPECT_EQ(st.r[11], VReg::from32r(4));
-	EXPECT_EQ(st.pc, 0x60u);
+	EXPECT_EQ(st.pc, 0x64u);
 	EXPECT_NE(st.event_status & spevent::DECREMENTER, 0u);
 	EXPECT_EQ(st.read_dec() >> 32, 0u);
 }
@@ -410,7 +410,7 @@ TEST(SpuBranch, BisledDoesNotBranchOnCollectedButMaskedEvents)
 	EXPECT_TRUE(r.halted);
 	EXPECT_EQ(r.signal, 6u);
 	EXPECT_EQ(st.r[11], VReg::from32r(4));
-	EXPECT_EQ(st.pc, 0x04u);
+	EXPECT_EQ(st.pc, 0x08u);
 	EXPECT_NE(st.event_status & spevent::LLR_LOST, 0u);
 	EXPECT_FALSE(st.event_count);
 	EXPECT_FALSE(mem.reservation_valid());
@@ -430,7 +430,7 @@ TEST(SpuBranch, IndirectConditionalBranch)
 		const SpuRunResult r = spu_run(st, 8);
 		EXPECT_TRUE(r.halted);
 		EXPECT_EQ(r.signal, 7u);
-		EXPECT_EQ(st.pc, 0x28u);
+		EXPECT_EQ(st.pc, 0x2Cu);
 
 		// BIZ not taken: word non-zero.
 		st = SpuState{};
@@ -443,7 +443,7 @@ TEST(SpuBranch, IndirectConditionalBranch)
 		const SpuRunResult r2 = spu_run(st, 8);
 		EXPECT_TRUE(r2.halted);
 		EXPECT_EQ(r2.signal, 2u);
-		EXPECT_EQ(st.pc, 0x04u);
+		EXPECT_EQ(st.pc, 0x08u);
 
 		// BINZ taken: word non-zero.
 		st = SpuState{};
@@ -455,7 +455,7 @@ TEST(SpuBranch, IndirectConditionalBranch)
 		const SpuRunResult r3 = spu_run(st, 8);
 		EXPECT_TRUE(r3.halted);
 		EXPECT_EQ(r3.signal, 7u);
-		EXPECT_EQ(st.pc, 0x28u);
+		EXPECT_EQ(st.pc, 0x2Cu);
 	}
 	// BIHZ/BIHNZ operate on halfword 6.
 	{
@@ -468,7 +468,7 @@ TEST(SpuBranch, IndirectConditionalBranch)
 		const SpuRunResult r = spu_run(st, 8);
 		EXPECT_TRUE(r.halted);
 		EXPECT_EQ(r.signal, 8u);
-		EXPECT_EQ(st.pc, 0x38u);
+		EXPECT_EQ(st.pc, 0x3Cu);
 
 		st = SpuState{};
 		st.r[10] = VRegBuilder().w3(0x00050000);
@@ -479,7 +479,7 @@ TEST(SpuBranch, IndirectConditionalBranch)
 		const SpuRunResult r2 = spu_run(st, 8);
 		EXPECT_TRUE(r2.halted);
 		EXPECT_EQ(r2.signal, 9u);
-		EXPECT_EQ(st.pc, 0x38u);
+		EXPECT_EQ(st.pc, 0x3Cu);
 	}
 }
 
@@ -496,5 +496,5 @@ TEST(SpuBranch, BranchHintsAreNoops)
 	EXPECT_TRUE(r.halted);
 	EXPECT_EQ(r.signal, 1u);
 	EXPECT_EQ(r.steps, 4u);
-	EXPECT_EQ(st.pc, 0x0Cu);
+	EXPECT_EQ(st.pc, 0x10u);
 }

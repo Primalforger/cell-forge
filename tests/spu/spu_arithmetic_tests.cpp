@@ -752,5 +752,5 @@ TEST(SpuArithmetic, ProgramSequencing)
 	EXPECT_EQ(st.r[10], VReg::from32r(3));
 	EXPECT_EQ(st.r[11], VReg::from32r(4));
 	EXPECT_EQ(st.r[12], VReg::from32r(7));
-	EXPECT_EQ(st.pc, 0x0C);
+	EXPECT_EQ(st.pc, 0x10);
 }

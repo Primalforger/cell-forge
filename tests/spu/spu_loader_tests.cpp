@@ -176,7 +176,7 @@ TEST(SpuElfLoader, RunsProg2Bounded)
 	EXPECT_FALSE(run.step_limit);
 	EXPECT_EQ(run.signal, 0u); // body STOPs on the zero word at 0x10
 	EXPECT_EQ(run.steps, 16u);
-	EXPECT_EQ(st.pc, 0x10u);
+	EXPECT_EQ(st.pc, 0x14u);
 }
 
 // ---------------------------------------------------------------------------

@@ -179,7 +179,7 @@ Prod05SpuDmaMemoryEvidence run_spu_dma_memory_evidence()
 	evidence.spu_ok = prog1.loaded && prog1.halted && !prog1.illegal && !prog1.step_limit &&
 	                  prog1.signal == 0x210u && prog1.steps == 6u &&
 	                  prog2.loaded && prog2.halted && !prog2.illegal && !prog2.step_limit &&
-	                  prog2.signal == 0u && prog2.steps == 16u && prog2.pc == 0x10u;
+	                  prog2.signal == 0u && prog2.steps == 16u && prog2.pc == 0x14u;
 
 	std::ostringstream spu_out;
 	append_hex(spu_out, prog1.signal);

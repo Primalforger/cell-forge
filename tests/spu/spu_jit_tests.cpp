@@ -755,7 +755,7 @@ TEST(SpuJit, EventRedispatchParity)
 	expect_same("event-redispatch", ri, rj, a, b);
 	EXPECT_EQ(8u, ri.signal);
 	EXPECT_EQ(kProg + 4, a.srr0);
-	EXPECT_EQ(vector, a.pc);
+	EXPECT_EQ(vector + 4, a.pc);
 	EXPECT_FALSE(a.interrupt_enabled);
 	EXPECT_TRUE(a.event_count);
 }
@@ -797,7 +797,7 @@ TEST(SpuJit, MfcCommandRedispatchParity)
 	expect_same("mfc-redispatch", ri, rj, a, b);
 	EXPECT_EQ(8u, ri.signal);
 	EXPECT_EQ(kProg + 0x10, a.srr0);
-	EXPECT_EQ(vector, a.pc);
+	EXPECT_EQ(vector + 4, a.pc);
 	EXPECT_FALSE(a.interrupt_enabled);
 	EXPECT_NE(a.event_status & spevent::SIGNAL_1, 0u);
 	EXPECT_TRUE(a.sig_notify_1_ready);
@@ -1742,7 +1742,7 @@ TEST(SpuJit, ListStallAckRedispatchParity)
 	EXPECT_EQ(8u, ri.signal);
 	EXPECT_EQ(8u, ri_first.steps + ri.steps);
 	EXPECT_EQ(kProg + 0x1c, a.srr0);
-	EXPECT_EQ(vector, a.pc);
+	EXPECT_EQ(vector + 4, a.pc);
 	EXPECT_FALSE(a.interrupt_enabled);
 	EXPECT_NE(a.event_status & spevent::DMA_CMD_STALL_NOTIFY, 0u);
 }
@@ -1810,7 +1810,7 @@ TEST(SpuJit, InterruptDeliveryParity)
 		expect_same("interrupt-bisled", ri, rj, a, b);
 		EXPECT_EQ(8u, ri.signal);
 		EXPECT_EQ(handler, a.srr0);
-		EXPECT_EQ(vector, a.pc);
+		EXPECT_EQ(vector + 4, a.pc);
 		EXPECT_FALSE(a.interrupt_enabled);
 		EXPECT_TRUE(a.event_count);
 	}
@@ -1835,7 +1835,7 @@ TEST(SpuJit, InterruptDeliveryParity)
 		expect_same("interrupt-iret", ri, rj, a, b);
 		EXPECT_EQ(8u, ri.signal);
 		EXPECT_EQ(handler, a.srr0);
-		EXPECT_EQ(vector, a.pc);
+		EXPECT_EQ(vector + 4, a.pc);
 		EXPECT_FALSE(a.interrupt_enabled);
 		EXPECT_TRUE(a.event_count);
 	}
@@ -1879,7 +1879,7 @@ TEST(SpuJit, BisledDerivedEventCollectionParity)
 		expect_same("interrupt-bisled-llr", ri, rj, a, b);
 		EXPECT_EQ(8u, ri.signal);
 		EXPECT_EQ(handler, a.srr0);
-		EXPECT_EQ(vector, a.pc);
+		EXPECT_EQ(vector + 4, a.pc);
 		EXPECT_NE(a.event_status & spevent::LLR_LOST, 0u);
 		EXPECT_NE(b.event_status & spevent::LLR_LOST, 0u);
 		EXPECT_FALSE(ma.reservation_valid());
@@ -1908,7 +1908,7 @@ TEST(SpuJit, BisledDerivedEventCollectionParity)
 		expect_same("interrupt-bisled-tm", ri, rj, a, b);
 		EXPECT_EQ(8u, ri.signal);
 		EXPECT_EQ(handler, a.srr0);
-		EXPECT_EQ(vector, a.pc);
+		EXPECT_EQ(vector + 4, a.pc);
 		EXPECT_NE(a.event_status & spevent::DECREMENTER, 0u);
 		EXPECT_NE(b.event_status & spevent::DECREMENTER, 0u);
 		EXPECT_EQ(a.read_dec() >> 32, 0u);

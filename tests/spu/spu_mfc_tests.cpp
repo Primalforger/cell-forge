@@ -3245,7 +3245,7 @@ TEST(SpuMfc, WrEventMaskRedispatchesWhenItUnmasksALatchedEvent)
 	EXPECT_TRUE(r.halted);
 	EXPECT_EQ(r.signal, 9u);
 	EXPECT_EQ(r.steps, 2u);
-	EXPECT_EQ(st.pc, 0x80u);
+	EXPECT_EQ(st.pc, 0x84u);
 	EXPECT_EQ(st.srr0, 0x104u);
 	EXPECT_FALSE(st.interrupt_enabled);
 	EXPECT_EQ(st.event_status, spevent::SIGNAL_1);
@@ -3272,7 +3272,7 @@ TEST(SpuMfc, WrEventAckRedispatchesWhenAnotherEventRemains)
 	EXPECT_TRUE(r.halted);
 	EXPECT_EQ(r.signal, 9u);
 	EXPECT_EQ(r.steps, 2u);
-	EXPECT_EQ(st.pc, 0x80u);
+	EXPECT_EQ(st.pc, 0x84u);
 	EXPECT_EQ(st.srr0, 0x104u);
 	EXPECT_FALSE(st.interrupt_enabled);
 	EXPECT_EQ(st.event_status, spevent::SIGNAL_2);
@@ -3297,7 +3297,7 @@ TEST(SpuMfc, WrEventAckDoesNotRedispatchWhenConsumedCountHasNoRemainingEvent)
 	EXPECT_TRUE(r.halted);
 	EXPECT_EQ(r.signal, 6u);
 	EXPECT_EQ(r.steps, 2u);
-	EXPECT_EQ(st.pc, 0x104u);
+	EXPECT_EQ(st.pc, 0x108u);
 	EXPECT_EQ(st.srr0, 0u);
 	EXPECT_TRUE(st.interrupt_enabled);
 	EXPECT_EQ(st.event_status, 0u);
@@ -3322,7 +3322,7 @@ TEST(SpuMfc, WrEventMaskDoesNotRedispatchWhenInterruptsAreDisabled)
 	EXPECT_TRUE(r.halted);
 	EXPECT_EQ(r.signal, 6u);
 	EXPECT_EQ(r.steps, 2u);
-	EXPECT_EQ(st.pc, 0x104u);
+	EXPECT_EQ(st.pc, 0x108u);
 	EXPECT_EQ(st.srr0, 0u);
 	EXPECT_FALSE(st.interrupt_enabled);
 	EXPECT_TRUE(st.event_count);
@@ -3349,7 +3349,7 @@ TEST(SpuMfc, MfcCommandCompletionRedispatchesOnTagEvent)
 	EXPECT_TRUE(r.halted);
 	EXPECT_EQ(r.signal, 9u);
 	EXPECT_EQ(r.steps, 5u);
-	EXPECT_EQ(st.pc, 0x180u);
+	EXPECT_EQ(st.pc, 0x184u);
 	EXPECT_EQ(st.srr0, 0x110u);
 	EXPECT_FALSE(st.interrupt_enabled);
 	EXPECT_NE(st.event_status & spevent::SIGNAL_1, 0u);
@@ -3392,7 +3392,7 @@ TEST(SpuMfc, MfcCommandListStallRedispatches)
 	EXPECT_TRUE(r.halted);
 	EXPECT_EQ(r.signal, 9u);
 	EXPECT_EQ(r.steps, 6u);
-	EXPECT_EQ(st.pc, 0x180u);
+	EXPECT_EQ(st.pc, 0x184u);
 	EXPECT_EQ(st.srr0, 0x114u);
 	EXPECT_FALSE(st.interrupt_enabled);
 	EXPECT_NE(st.event_status & spevent::DMA_CMD_STALL_NOTIFY, 0u);
@@ -3418,7 +3418,7 @@ TEST(SpuMfc, MfcCommandDoesNotRedispatchWhenInterruptsAreDisabled)
 	EXPECT_TRUE(r.halted);
 	EXPECT_EQ(r.signal, 6u);
 	EXPECT_EQ(r.steps, 5u);
-	EXPECT_EQ(st.pc, 0x110u);
+	EXPECT_EQ(st.pc, 0x114u);
 	EXPECT_EQ(st.srr0, 0u);
 	EXPECT_FALSE(st.interrupt_enabled);
 	EXPECT_NE(st.event_status & spevent::SIGNAL_1, 0u);
@@ -3439,7 +3439,7 @@ TEST(SpuMfc, MfcCommandDoesNotRedispatchWhenEventIsMaskedOff)
 	EXPECT_TRUE(r.halted);
 	EXPECT_EQ(r.signal, 6u);
 	EXPECT_EQ(r.steps, 5u);
-	EXPECT_EQ(st.pc, 0x110u);
+	EXPECT_EQ(st.pc, 0x114u);
 	EXPECT_EQ(st.srr0, 0u);
 	EXPECT_TRUE(st.interrupt_enabled);
 	EXPECT_NE(st.event_status & spevent::SIGNAL_1, 0u);
@@ -3497,7 +3497,7 @@ TEST(SpuMfc, ListStallAckRedispatchesWhenCompletionRaisesTagEvent)
 	EXPECT_TRUE(r.halted);
 	EXPECT_EQ(r.signal, 9u);
 	EXPECT_EQ(first.steps + r.steps, 8u);
-	EXPECT_EQ(st.pc, 0x180u);
+	EXPECT_EQ(st.pc, 0x184u);
 	EXPECT_EQ(st.srr0, 0x11cu);
 	EXPECT_FALSE(st.interrupt_enabled);
 	EXPECT_NE(st.event_status & spevent::DMA_CMD_STALL_NOTIFY, 0u);
@@ -3532,7 +3532,7 @@ TEST(SpuMfc, ListStallAckDoesNotRedispatchWhenListStallsAgain)
 	EXPECT_TRUE(r.halted);
 	EXPECT_EQ(r.signal, 6u);
 	EXPECT_EQ(r.steps, 8u);
-	EXPECT_EQ(st.pc, 0x11cu);
+	EXPECT_EQ(st.pc, 0x120u);
 	EXPECT_EQ(st.srr0, 0u);
 	EXPECT_TRUE(st.interrupt_enabled);
 	EXPECT_NE(st.event_status & spevent::DMA_CMD_STALL_NOTIFY, 0u);
@@ -3914,5 +3914,5 @@ TEST(SpuMfc, EbitEnableAllowsStallNotifyMask)
 	EXPECT_TRUE(st.halted);
 	EXPECT_EQ(r.signal, 6u);
 	EXPECT_TRUE(st.interrupt_enabled);
-	EXPECT_EQ(st.pc, 0x200u);
+	EXPECT_EQ(st.pc, 0x204u);
 }

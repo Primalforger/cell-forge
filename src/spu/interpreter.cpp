@@ -158,17 +158,32 @@ inline u32 cvtt_s32(float v)
 
 bool op_system_stop(SpuState& s, const SpuInstruction& op)
 {
-	// STOP: signal code in bits 13..0 of the instruction.
+	const u32 code = op.raw & 0x3fffu;
 	s.halted = true;
-	s.signal_code = op.raw & 0x3fff;
+	s.halted_by_halt = false;
+	s.halted_by_stop = true;
+	s.signal_code = code;
+	s.status = (s.status & 0xffffu) | (code << 16);
+	s.status |= kSpuStatusStoppedByStop;
+	s.status &= ~kSpuStatusRunning;
+	s.pc += 4;
+	s.npc = s.pc | (s.interrupt_enabled ? 1u : 0u);
 	s.set_class_int_stat(1, int2::kStopAndSignal);
 	return false;
 }
 
 bool op_system_stopd(SpuState& s, const SpuInstruction&)
 {
+	constexpr u32 code = 0x3fffu;
 	s.halted = true;
-	s.signal_code = 0x3fff;
+	s.halted_by_halt = false;
+	s.halted_by_stop = true;
+	s.signal_code = code;
+	s.status = (s.status & 0xffffu) | (code << 16);
+	s.status |= kSpuStatusStoppedByStop;
+	s.status &= ~kSpuStatusRunning;
+	s.pc += 4;
+	s.npc = s.pc | (s.interrupt_enabled ? 1u : 0u);
 	s.set_class_int_stat(1, int2::kStopAndSignal);
 	return false;
 }
@@ -2554,17 +2569,14 @@ bool spu_try_start(SpuState& state)
 		return false;
 	}
 
-	// `value.status = SPU_STATUS_RUNNING | (value.status & SPU_STATUS_IS_ISOLATED)`
-	// (`RawSPUThread.cpp:24`) -- an assignment, not an OR. Getting that wrong would
-	// leave `STOPPED_BY_STOP`/`STOPPED_BY_HALT` set alongside RUNNING, so a guest
-	// would read a status claiming both "running" and "stopped by halt".
 	state.status = kSpuStatusRunning | (state.status & kSpuStatusIsIsolated);
 	state.clear_channel_wait();
-	// `state -= cpu_flag::stop` (`RawSPUThread.cpp:28`): a successful start clears
-	// the stop flag a RunCntl stop left behind. This is what makes a stopped SPU
-	// restartable at all -- the stop arm does not clear it.
 	state.stop_requested = false;
-	state.halted_by_halt = false;
+	if (state.halted && state.halted_by_stop)
+	{
+		state.halted = false;
+		state.halted_by_stop = false;
+	}
 	return true;
 }
 
@@ -2578,12 +2590,6 @@ bool spu_try_stop(SpuState& state)
 		return false;
 	}
 
-	// `state += cpu_flag::stop + cpu_flag::ret` and then a spin on RUNNING
-	// (`RawSPUThread.cpp:394-404`). Upstream the stop write does not return until the
-	// SPU thread has executed `cpu_return` (`SPUThread.cpp:1375-1391`); there is no
-	// thread here to join, so the write applies the same transition synchronously:
-	// clear RUNNING, publish `pc | interrupts_enabled`, and set *no* `STOPPED_BY_*`
-	// bit (`STOPPED_BY_STOP` belongs to `stop_and_signal`, the SPU-syscall path).
 	state.status &= ~kSpuStatusRunning;
 	state.clear_channel_wait();
 	state.npc = state.pc | (state.interrupt_enabled ? 1u : 0u);
@@ -2689,16 +2695,17 @@ SpuRunResult spu_run(SpuState& state, u64 max_steps, debug::TraceRecorder* trace
 		{
 			result.halted = true;
 			result.signal = state.signal_code;
-			// `halt()` (`SPUThread.cpp:6960-6965`). Upstream throws instead of
-			// publishing, but a batch stepper has to leave something coherent behind,
-			// and "stopped by halt" is what an abnormal exit is.
-			state.status |= kSpuStatusStoppedByHalt;
-			state.status &= ~kSpuStatusRunning;
-			state.npc = publish_npc(state);
-			if (state.halted_by_halt)
+			if (state.halted_by_stop)
 			{
+				state.status |= kSpuStatusStoppedByStop;
+			}
+			else
+			{
+				state.status |= kSpuStatusStoppedByHalt;
 				state.set_class_int_stat(1, int2::kHaltOrStep);
 			}
+			state.status &= ~kSpuStatusRunning;
+			state.npc = publish_npc(state);
 			break;
 		}
 		if (result.steps < max_steps || state.channel_waiting())

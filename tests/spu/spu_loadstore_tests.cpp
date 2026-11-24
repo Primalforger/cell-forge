@@ -127,7 +127,7 @@ TEST(SpuLoadStore, RelativeQuadRoundTrip)
 	EXPECT_FALSE(r.illegal);
 	EXPECT_EQ(st.r[8], pattern);
 	EXPECT_EQ(st.ls.read_quad(0x20), pattern);
-	EXPECT_EQ(st.pc, 0x08u);
+	EXPECT_EQ(st.pc, 0x0Cu);
 }
 
 // ---------------------------------------------------------------------------
@@ -323,7 +323,7 @@ TEST(SpuLoadStore, RdchInMboxBlocksUntilMailboxWrite)
 	EXPECT_TRUE(resumed.halted);
 	EXPECT_EQ(resumed.steps, 3u);
 	EXPECT_EQ(st.r[3].u32(3), 0x12345678u);
-	EXPECT_EQ(st.pc, 8u);
+	EXPECT_EQ(st.pc, 12u);
 }
 
 TEST(SpuLoadStore, RdchSigNotify1BlocksUntilValueArrives)
@@ -354,7 +354,7 @@ TEST(SpuLoadStore, RdchSigNotify1BlocksUntilValueArrives)
 	EXPECT_TRUE(resumed.halted);
 	EXPECT_EQ(resumed.steps, 3u);
 	EXPECT_EQ(st.r[3].u32(3), 0x12345678u);
-	EXPECT_EQ(st.pc, 8u);
+	EXPECT_EQ(st.pc, 12u);
 	EXPECT_FALSE(st.sig_notify_1_ready);
 }
 
@@ -387,7 +387,7 @@ TEST(SpuLoadStore, WrchOutMboxBlocksUntilMailboxRead)
 	EXPECT_TRUE(resumed.halted);
 	EXPECT_EQ(resumed.steps, 3u);
 	EXPECT_EQ(st.out_mbox[0], 0x11111111u);
-	EXPECT_EQ(st.pc, 8u);
+	EXPECT_EQ(st.pc, 12u);
 }
 
 TEST(SpuLoadStore, WrchOutIntrMboxBlocksUntilInterruptMailboxRead)
@@ -421,7 +421,7 @@ TEST(SpuLoadStore, WrchOutIntrMboxBlocksUntilInterruptMailboxRead)
 	EXPECT_EQ(resumed.steps, 3u);
 	EXPECT_EQ(st.out_intr_mbox[0], 0x11111111u);
 	EXPECT_EQ(st.event_status, 0u);
-	EXPECT_EQ(st.pc, 8u);
+	EXPECT_EQ(st.pc, 12u);
 }
 
 TEST(SpuLoadStore, SpecialRegistersAreNoopsForNow)

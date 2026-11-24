@@ -18,7 +18,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 2103 tests across four labeled tiers)
+- Testing (GoogleTest, 2106 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -1099,8 +1099,7 @@ runs without a frame loop.
   - **A RunCntl stop sets no `STOPPED_BY_*` bit.** The exit path is `cpu_return`
     (`SPUThread.cpp:1379-1391`), whose own comment says it is "used only by RunCtrl
     stop requests", and it clears RUNNING and publishes the NPC and nothing else.
-    `STOPPED_BY_STOP` belongs to `stop_and_signal` (`:6502`), the SPU-syscall path,
-    which `spu_run` does not implement.
+    `STOPPED_BY_STOP` belongs to `stop_and_signal` (`:6502`): `STOP`/`STOPD` publish the signal code, stop bit, NPC, and class-2 latch at the instruction boundary.
   - **A published NPC carries the interrupt-enabled bit in bit 0**
     (`state.npc = pc | +interrupts_enabled`, `:1386` and `:6964`), even though a
     *guest* write to `SPU_NPC` is masked with `0x3FFFD` and so clears it. The mask
@@ -1185,8 +1184,8 @@ Tiered test runs use the same executable with mutually exclusive CTest labels:
 & D:\web_apps\ps3\downloads\tools\cmake\cmake-4.0.2-windows-x86_64\bin\ctest.exe --preset windows-vs-debug-differential --output-on-failure
 ```
 
-Expected tier counts are 569 unit, 1,401 component, 114 integration, and 19
-differential, totaling 2,103 tests. The `test_all`, `test_unit`,
+Expected tier counts are 569 unit, 1,404 component, 114 integration, and 19
+differential, totaling 2,106 tests. The `test_all`, `test_unit`,
 `test_component`, `test_integration`, and `test_differential` build targets run
 the full suite or a single tier and depend on `cellforge_tests`.
 

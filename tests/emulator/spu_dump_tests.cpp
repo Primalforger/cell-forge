@@ -107,7 +107,7 @@ TEST(SpuStateDump, SyntheticGuestReportsRegistersAndNextInstructions)
 
 	EXPECT_TRUE(contains(r.spu_state_dump, "spu thread: direct image"));
 	EXPECT_TRUE(contains(r.spu_state_dump, "halted=1 illegal=0"));
-	EXPECT_TRUE(contains(r.spu_state_dump, "pc=0x0000010c"));
+	EXPECT_TRUE(contains(r.spu_state_dump, "pc=0x00000110"));
 	EXPECT_TRUE(contains(r.spu_state_dump, "sp=0x00003f00"));
 	EXPECT_TRUE(contains(r.spu_state_dump, "signal=0x00000210"));
 	EXPECT_TRUE(contains(r.spu_state_dump, "r4=0x00002222/0x00002222/0x00002222/0x00002222"));
@@ -116,7 +116,7 @@ TEST(SpuStateDump, SyntheticGuestReportsRegistersAndNextInstructions)
 	EXPECT_TRUE(contains(r.spu_state_dump, "channels:"));
 	EXPECT_TRUE(contains(r.spu_state_dump, "dma queues:"));
 	EXPECT_TRUE(contains(r.spu_state_dump, "instructions:"));
-	EXPECT_TRUE(contains(r.spu_state_dump, "0x0000010c: 0x00000210 STOP signal=0x0210 raw=0x00000210"));
+	EXPECT_TRUE(contains(r.spu_state_dump, "0x00000110: 0x00000000 STOP signal=0x0000 raw=0x00000000"));
 	EXPECT_EQ(count_occurrences(r.spu_state_dump, " raw=0x"), 4u);
 }
 
@@ -133,7 +133,7 @@ TEST(SpuStateDump, LocalSpuFixtureReportsActiveState)
 	EXPECT_EQ(r.steps, 6u);
 	ASSERT_FALSE(r.spu_state_dump.empty());
 	EXPECT_TRUE(contains(r.spu_state_dump, "spu thread: direct image"));
-	EXPECT_TRUE(contains(r.spu_state_dump, "pc=0x00000014"));
+	EXPECT_TRUE(contains(r.spu_state_dump, "pc=0x00000018"));
 	EXPECT_TRUE(contains(r.spu_state_dump, "r4=0x00002222/0x00002222/0x00002222/0x00002222"));
 	EXPECT_TRUE(contains(r.spu_state_dump, "r5=0x00001000/0x00001000/0x00001000/0x00001000"));
 	EXPECT_TRUE(contains(r.spu_state_dump, "r6=0x00002223/0x00002223/0x00002223/0x00002223"));
@@ -141,6 +141,6 @@ TEST(SpuStateDump, LocalSpuFixtureReportsActiveState)
 	EXPECT_TRUE(contains(r.spu_state_dump, "channels:"));
 	EXPECT_TRUE(contains(r.spu_state_dump, "dma queues:"));
 	EXPECT_TRUE(contains(r.spu_state_dump, "instructions:"));
-	EXPECT_TRUE(contains(r.spu_state_dump, "STOP signal=0x0210"));
+	EXPECT_TRUE(contains(r.spu_state_dump, "STOP signal=0x0000"));
 	EXPECT_EQ(count_occurrences(r.spu_state_dump, " raw=0x"), 5u);
 }
