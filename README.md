@@ -18,7 +18,7 @@ Foundation is in place and the CPU/memory/kernel slices are implemented:
 - CMake + vcpkg dependency management
 - C++20
 - Logging (spdlog)
-- Testing (GoogleTest, 2099 tests across four labeled tiers)
+- Testing (GoogleTest, 2103 tests across four labeled tiers)
 - Basic CLI executable
 
 Implemented so far:
@@ -31,7 +31,7 @@ Implemented so far:
 - **Memory** â€” 256 MiB main RAM, heap allocator, memory containers, shared
   memory mapper, and a bounded annotated guest-memory dump with address-space
   labels and side-effect-free MMIO register rows
-- **Kernel** â€” 224 syscalls across threads, processes, synchronization,
+- **Kernel** â€” 226 syscalls across threads, processes, synchronization,
   events, timers, filesystem, PRX, and `sys_game`; a deterministic
   cooperative thread scheduler; and the first `sysPrxForUser` entry points
   (`sys_initialize_tls`, `sys_time_get_system_time`,
@@ -1185,8 +1185,8 @@ Tiered test runs use the same executable with mutually exclusive CTest labels:
 & D:\web_apps\ps3\downloads\tools\cmake\cmake-4.0.2-windows-x86_64\bin\ctest.exe --preset windows-vs-debug-differential --output-on-failure
 ```
 
-Expected tier counts are 569 unit, 1,397 component, 114 integration, and 19
-differential, totaling 2,099 tests. The `test_all`, `test_unit`,
+Expected tier counts are 569 unit, 1,401 component, 114 integration, and 19
+differential, totaling 2,103 tests. The `test_all`, `test_unit`,
 `test_component`, `test_integration`, and `test_differential` build targets run
 the full suite or a single tier and depend on `cellforge_tests`.
 

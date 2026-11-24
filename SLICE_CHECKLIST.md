@@ -79,7 +79,7 @@ output now separates normal exit, unsupported import, memory fault, illegal
 instruction, deadlock, and step-limit terminations while retaining the existing
 process exit codes. The suite now exposes unit, component, integration, and
 differential tiers as labeled CTest targets and presets, with counts of 569,
-1,397, 114, and 19 covering all 2,099 existing tests without renaming any of
+1,401, 114, and 19 covering all 2,103 existing tests without renaming any of
 them. Mutation checks sweep PPU/SPU decoder fields, ELF header bounds, 64-bit
 endian round-trips, and SPU status lifecycles. Reusable differential harnesses
 now cover PPU/SPU interpreter-versus-JIT parity and generic CPU-reference frame
@@ -136,7 +136,7 @@ including list stalls and `SNDSIG`, while guarding faulted commands from vectori
 `WRCH` to `MFC_WR_LIST_STALL_ACK` redispatches a completion-raised signal event when an
 acknowledged list completes and does not vector when the list stalls again. `RDCH` from signal-notification channels blocks
 until a PPU write, proxy `SNDSIG`, or SPU `SNDSIG` delivers a word, and the matching wake clears
-only that channel wait. `snr_config` bits select OR accumulation for pending signal-notification values across PPU writes, proxy `SNDSIG`, and SPU `SNDSIG`; the default configuration still overwrites. `WRCH` to `MFC_WR_TAG_MASK` now publishes an armed `UPDATE_ANY` with
+only that channel wait. `snr_config` bits select OR accumulation for pending signal-notification values across PPU writes, proxy `SNDSIG`, and SPU `SNDSIG`; raw SPU syscalls 196/197 set and read that configuration for values 0..3, and the default configuration still overwrites. `WRCH` to `MFC_WR_TAG_MASK` now publishes an armed `UPDATE_ANY` with
 completed tags or an armed `UPDATE_ALL` whose completed tags equal the new mask; an out-of-range
 `MFC_WR_TAG_UPDATE` value leaves the armed mode unchanged. `RDCH` from `MFC_RD_TAG_STAT` blocks
 while no status is valid, `RCHCNT` reports validity without blocking, and `UPDATE_IMMEDIATE`
@@ -170,6 +170,16 @@ remaining channel waits, and dedicated parked interrupt-thread loops remain defe
 PPU-05 remains open only for deferred broad VMX parity.
 
 ## Last completed slice
+
+### SPU-06 - Expose signal-notification config through raw SPU syscalls.
+
+- [x] Added raw SPU syscalls 196/197 to the registry and dispatch, mapping values above 3 to `CELL_EINVAL`, unknown ids to `CELL_ESRCH`, and invalid output pointers to `CELL_EFAULT`.
+- [x] Stored the guest-set `snr_config` on the raw SPU's state and reset it with the rest of that state.
+- [x] Added registry, set/get, error, OR-mode, and reset coverage for the new syscalls.
+
+**Verification:** focused syscall tests passed; broader SPU syscall tests passed 40/40; default full CTest passed 2,103 tests; CPU-only full CTest passed 2,103 tests with four Vulkan tests skipped.
+
+**Acceptance:** met for raw SPU signal-notification configuration syscalls. Transfer shuffling, scheduler timing, full asynchronous MFC behavior, deeper decrementer fidelity, remaining channel waits, and dedicated parked interrupt-thread loops remain deferred.
 
 ### SPU-06 - Model signal-notification config OR mode.
 

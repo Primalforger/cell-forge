@@ -568,6 +568,8 @@ const SyscallEntry kSyscallTable[] = {
 	{167, "sys_spu_thread_group_start_on_exit", 1, true, "null_func: returns OK, no-op"},
 	{168, "sys_spu_168", 0, true, "unused syscall (uns_func: returns ENOSYS)"},
 	{169, "sys_spu_initialize", 2, true, "initializes the spu subsystem limits"},
+	{196, "sys_raw_spu_set_spu_cfg", 2, true, "sets raw spu signal-notification config"},
+	{197, "sys_raw_spu_get_spu_cfg", 2, true, "reads raw spu signal-notification config"},
 	{233, "sys_isolated_spu_create_interrupt_tag", 4, true, "interrupt tag for an isolated spu (ROOT context)"},
 	{234, "sys_isolated_spu_set_int_mask", 3, true, "sets an isolated spu interrupt class mask (ROOT context)"},
 	{235, "sys_isolated_spu_get_int_mask", 3, true, "reads an isolated spu interrupt class mask (ROOT context)"},
@@ -1160,6 +1162,8 @@ DispatchOutcome PpuKernel::dispatch(ppu::PpuState& state)
 	case kSysSpuThreadGroupStartOnExit: return {true, handle_spu_thread_group_start_on_exit(state)};
 	case kSysSpu168: return {true, handle_spu_unsupported(state)};
 	case kSysSpuInitialize: return {true, handle_spu_initialize(state)};
+	case kSysRawSpuSetSpuCfg: return {true, handle_raw_spu_set_spu_cfg(state)};
+	case kSysRawSpuGetSpuCfg: return {true, handle_raw_spu_get_spu_cfg(state)};
 	case kSysIsolatedSpuCreateInterruptTag: return {true, handle_isolated_spu_create_interrupt_tag(state)};
 	case kSysIsolatedSpuSetIntMask: return {true, handle_isolated_spu_set_int_mask(state)};
 	case kSysIsolatedSpuGetIntMask: return {true, handle_isolated_spu_get_int_mask(state)};
@@ -5030,6 +5034,46 @@ DispatchResult PpuKernel::handle_raw_spu_read_puint_mb(ppu::PpuState& s)
 	{
 		spu.state->pop_out_intr_mailbox(value);
 	}
+	const u32 out = static_cast<u32>(s.gpr[4]);
+	if (!write_be_u32(s, out, value))
+	{
+		s.gpr[3] = kCellEfault;
+		return DispatchResult::Continue;
+	}
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_raw_spu_set_spu_cfg(ppu::PpuState& s)
+{
+	const u32 value = static_cast<u32>(s.gpr[4]);
+	if (value > 3)
+	{
+		s.gpr[3] = kCellEinval;
+		return DispatchResult::Continue;
+	}
+	const s32 i = find_raw_spu(static_cast<u32>(s.gpr[3]));
+	if (i < 0 || spus_[static_cast<std::size_t>(i)].isolated ||
+	    !spus_[static_cast<std::size_t>(i)].state)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	spus_[static_cast<std::size_t>(i)].state->snr_config = value;
+	s.gpr[3] = kCellOk;
+	return DispatchResult::Continue;
+}
+
+DispatchResult PpuKernel::handle_raw_spu_get_spu_cfg(ppu::PpuState& s)
+{
+	const s32 i = find_raw_spu(static_cast<u32>(s.gpr[3]));
+	if (i < 0 || spus_[static_cast<std::size_t>(i)].isolated ||
+	    !spus_[static_cast<std::size_t>(i)].state)
+	{
+		s.gpr[3] = kCellEsrch;
+		return DispatchResult::Continue;
+	}
+	const u32 value = static_cast<u32>(spus_[static_cast<std::size_t>(i)].state->snr_config);
 	const u32 out = static_cast<u32>(s.gpr[4]);
 	if (!write_be_u32(s, out, value))
 	{

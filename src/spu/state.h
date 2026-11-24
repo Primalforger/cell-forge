@@ -658,6 +658,7 @@ struct SpuState
 		sig_notify_1_ready = false;
 		sig_notify_2 = 0;
 		sig_notify_2_ready = false;
+		snr_config = 0;
 		dec_value = 0;
 		dec_start_time = 0;
 		dec_now = 0;

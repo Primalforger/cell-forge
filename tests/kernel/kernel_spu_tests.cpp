@@ -9,6 +9,7 @@
 #include "../../src/memory/memory_space.h"
 #include "../../src/ppu/state.h"
 #include "../../src/spu/mmio.h"
+#include "../../src/spu/mfc.h"
 #include "../../src/spu/interpreter.h"
 #include "../spu/test_helpers.h"
 
@@ -186,7 +187,7 @@ void destroy_raw_spu(PpuKernel& k, MemorySpace& mem, std::uint32_t id)
 TEST(SyscallTable, SpuSyscallsRegisteredAndImplemented)
 {
 	for (const u32 id : {150u, 151u, 152u, 153u, 154u, 160u, 161u, 163u, 166u, 167u, 168u,
-	                     169u, 233u, 234u, 235u, 236u, 237u, 240u})
+	                     169u, 196u, 197u, 233u, 234u, 235u, 236u, 237u, 240u})
 	{
 		const SyscallEntry* e = syscall_lookup(id);
 		ASSERT_TRUE(e != nullptr) << "missing entry for id " << id;
@@ -204,6 +205,8 @@ TEST(SyscallTable, SpuSyscallsRegisteredAndImplemented)
 	EXPECT_EQ(syscall_lookup(167)->name, "sys_spu_thread_group_start_on_exit");
 	EXPECT_EQ(syscall_lookup(168)->name, "sys_spu_168");
 	EXPECT_EQ(syscall_lookup(169)->name, "sys_spu_initialize");
+	EXPECT_EQ(syscall_lookup(196)->name, "sys_raw_spu_set_spu_cfg");
+	EXPECT_EQ(syscall_lookup(197)->name, "sys_raw_spu_get_spu_cfg");
 	EXPECT_EQ(syscall_lookup(233)->name, "sys_isolated_spu_create_interrupt_tag");
 	EXPECT_EQ(syscall_lookup(234)->name, "sys_isolated_spu_set_int_mask");
 	EXPECT_EQ(syscall_lookup(235)->name, "sys_isolated_spu_get_int_mask");
@@ -538,6 +541,113 @@ TEST(DispatchSpu, RawSpuClass2InterruptStatusAndMailbox)
 	EXPECT_EQ(syscall(kSysRawSpuSetIntStat, id, 2, expected, 0), kCellOk);
 	EXPECT_EQ(syscall(kSysRawSpuGetIntStat, id, 2, 0x2108, 0), kCellOk);
 	EXPECT_EQ(rdu64(mem.raw() + 0x2108), 0u);
+}
+
+TEST(DispatchSpu, RawSpuSetGetSpuConfig)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	init_raw_limit(k, mem, 5);
+	const u32 id = create_raw_spu(k, mem, 0x2000);
+
+	auto syscall = [&](u32 number, u64 a, u64 b) {
+		PpuState c{mem};
+		c.gpr[3] = a;
+		c.gpr[4] = b;
+		setup_syscall(c, number);
+		EXPECT_TRUE(k.dispatch(c).handled);
+		return c.gpr[3];
+	};
+
+	for (u32 cfg = 0; cfg <= 3; ++cfg)
+	{
+		EXPECT_EQ(syscall(kSysRawSpuSetSpuCfg, id, cfg), kCellOk);
+		EXPECT_EQ(k.spu_at(id).state->snr_config, cfg);
+		EXPECT_EQ(syscall(kSysRawSpuGetSpuCfg, id, 0x2100), kCellOk);
+		EXPECT_EQ(rd32(mem.raw() + 0x2100), cfg);
+	}
+}
+
+TEST(DispatchSpu, RawSpuConfigRejectsInvalidValues)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	init_raw_limit(k, mem, 5);
+	const u32 id = create_raw_spu(k, mem, 0x2000);
+
+	auto syscall = [&](u32 number, u64 a, u64 b) {
+		PpuState c{mem};
+		c.gpr[3] = a;
+		c.gpr[4] = b;
+		setup_syscall(c, number);
+		EXPECT_TRUE(k.dispatch(c).handled);
+		return c.gpr[3];
+	};
+
+	EXPECT_EQ(syscall(kSysRawSpuSetSpuCfg, id, 4), kCellEinval);
+	EXPECT_EQ(k.spu_at(id).state->snr_config, 0u);
+	EXPECT_EQ(syscall(kSysRawSpuSetSpuCfg, 99, 1), kCellEsrch);
+	EXPECT_EQ(syscall(kSysRawSpuGetSpuCfg, 99, 0x2100), kCellEsrch);
+	EXPECT_EQ(syscall(kSysRawSpuGetSpuCfg, id, 0xffffffffu), kCellEfault);
+}
+
+TEST(DispatchSpu, RawSpuConfigSelectsSignalNotifyOrAccumulation)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	init_raw_limit(k, mem, 5);
+	const u32 id = create_raw_spu(k, mem, 0x2000);
+	spu::SpuState& state = *k.spu_at(id).state;
+
+	auto syscall = [&](u32 number, u64 a, u64 b) {
+		PpuState c{mem};
+		c.gpr[3] = a;
+		c.gpr[4] = b;
+		setup_syscall(c, number);
+		EXPECT_TRUE(k.dispatch(c).handled);
+		return c.gpr[3];
+	};
+
+	EXPECT_EQ(syscall(kSysRawSpuSetSpuCfg, id, 3), kCellOk);
+	ASSERT_EQ(mem.write_u32(reg_ea(id, reg::kSpuRdSigNotify1), 0xF0F00000u), AccessResult::ok);
+	spu::spu_write_channel(state, spu::spuch::EVENT_ACK, spu::spevent::SIGNAL_1);
+	ASSERT_EQ(mem.write_u32(reg_ea(id, reg::kSpuRdSigNotify1), 0x00005555u), AccessResult::ok);
+	EXPECT_EQ(state.sig_notify_1, 0xF0F05555u);
+	EXPECT_EQ(state.event_status & spu::spevent::SIGNAL_1, 0u);
+
+	ASSERT_EQ(mem.write_u32(reg_ea(id, reg::kSpuRdSigNotify2), 0x0A0A0000u), AccessResult::ok);
+	spu::spu_write_channel(state, spu::spuch::EVENT_ACK, spu::spevent::SIGNAL_2);
+	ASSERT_EQ(mem.write_u32(reg_ea(id, reg::kSpuRdSigNotify2), 0x00005050u), AccessResult::ok);
+	EXPECT_EQ(state.sig_notify_2, 0x0A0A5050u);
+	EXPECT_EQ(state.event_status & spu::spevent::SIGNAL_2, 0u);
+
+	EXPECT_EQ(syscall(kSysRawSpuSetSpuCfg, id, 0), kCellOk);
+	ASSERT_EQ(mem.write_u32(reg_ea(id, reg::kSpuRdSigNotify1), 0x12345678u), AccessResult::ok);
+	EXPECT_EQ(state.sig_notify_1, 0x12345678u);
+}
+
+TEST(DispatchSpu, RawSpuConfigResetOnStateClear)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	init_raw_limit(k, mem, 5);
+	const u32 id = create_raw_spu(k, mem, 0x2000);
+
+	auto syscall = [&](u32 number, u64 a, u64 b) {
+		PpuState c{mem};
+		c.gpr[3] = a;
+		c.gpr[4] = b;
+		setup_syscall(c, number);
+		EXPECT_TRUE(k.dispatch(c).handled);
+		return c.gpr[3];
+	};
+
+	EXPECT_EQ(syscall(kSysRawSpuSetSpuCfg, id, 3), kCellOk);
+	ASSERT_EQ(k.spu_at(id).state->snr_config, 3u);
+	k.spu_at(id).state->clear();
+	EXPECT_EQ(k.spu_at(id).state->snr_config, 0u);
+	EXPECT_EQ(syscall(kSysRawSpuGetSpuCfg, id, 0x2100), kCellOk);
+	EXPECT_EQ(rd32(mem.raw() + 0x2100), 0u);
 }
 
 TEST(DispatchSpu, StubAndIsolatedSyscalls) {
