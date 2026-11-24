@@ -177,11 +177,15 @@ bool mfc_barrier_at_head(const SpuState& s, const MfcListStall& barrier)
 
 void publish_list_stall(SpuState& s, const MfcCommand& cmd, u32 ea)
 {
+	const bool first_unread_stall = !s.mfc_stall_stat_valid;
 	s.mfc_stall_stat |= 1u << (cmd.tag & 0x1f);
 	s.mfc_stall_stat_valid = true;
 	s.mfc_stall_ea = ea;
 	s.clear_channel_wait(SpuChannelWaitKind::ListStall);
-	set_event(s, spevent::DMA_CMD_STALL_NOTIFY);
+	if (first_unread_stall)
+	{
+		set_event(s, spevent::DMA_CMD_STALL_NOTIFY);
+	}
 }
 
 void sync_mfc_stall_state(SpuState& s)

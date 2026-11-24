@@ -4803,6 +4803,7 @@ DispatchResult PpuKernel::handle_raw_spu_create(ppu::PpuState& s)
 	// is what lets a guest DMA into an SPU with a plain main-memory EA.
 	spu.state = std::make_unique<spu::SpuState>();
 	spu.state->attach_memory(&s.mem);
+	spu.state->reset_dec(guest_time_ns_);
 	spu.regs = std::make_unique<spu::SpuControlRegisters>(*spu.state, slot);
 	spu.mmio_mem = &s.mem;
 	s.mem.attach_mmio(slot, spu.regs.get());
@@ -9997,7 +9998,7 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 					// The decrementer counts against the guest's virtual clock, the
 					// same timebase the PPU timers use, so an SPU that runs for a
 					// quantum sees time advance with it.
-					spu.state->dec_now = guest_time_ns_;
+					spu.state->publish_timebase(guest_time_ns_);
 					spu.state->trace = &trace_;
 					spu.state->trace_slot = static_cast<u32>(index);
 					const spu::SpuDmaCounters dma_before = spu.state->dma_counters;

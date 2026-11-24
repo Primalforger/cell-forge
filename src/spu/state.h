@@ -230,12 +230,32 @@ struct SpuState
 	u64 dec_start_time = 0;
 	u64 dec_now = 0;
 	bool dec_frozen = false;
+	bool dec_timebase_published = false;
 
 	// The live decrementer count. The low 32 bits are `SPU_RdDec`; a nonzero high
 	// word is the `SPU_EVENT_TM` underflow (`read_dec().second`, SPUThread.cpp:5274).
 	u64 read_dec() const
 	{
 		return static_cast<u64>(dec_value) - (dec_frozen ? 0 : (dec_now - dec_start_time));
+	}
+
+	void reset_dec(u64 now, bool sync_tb = false)
+	{
+		dec_now = now;
+		dec_start_time = now;
+		dec_value = sync_tb ? ~static_cast<u32>(now) : 0u;
+		dec_frozen = false;
+		dec_timebase_published = true;
+	}
+
+	void publish_timebase(u64 now)
+	{
+		if (!dec_timebase_published)
+		{
+			reset_dec(now);
+			return;
+		}
+		dec_now = now;
 	}
 
 	// MFC command parameter registers (WRCH #16..#21).
@@ -655,7 +675,7 @@ struct SpuState
 		interrupt_enabled = false;
 		srr0 = 0;
 		event_status = 0;
-		event_mask = 0xFFFFFFFFu;
+		event_mask = 0;
 		event_count = false;
 		sig_notify_1 = 0;
 		sig_notify_1_ready = false;
@@ -666,6 +686,7 @@ struct SpuState
 		dec_start_time = 0;
 		dec_now = 0;
 		dec_frozen = false;
+		dec_timebase_published = false;
 		mfc_param = {};
 		mfc_param_valid = false;
 		mfc_tag_mask = 0;

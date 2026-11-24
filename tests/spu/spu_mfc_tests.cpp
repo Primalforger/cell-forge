@@ -3916,3 +3916,181 @@ TEST(SpuMfc, EbitEnableAllowsStallNotifyMask)
 	EXPECT_TRUE(st.interrupt_enabled);
 	EXPECT_EQ(st.pc, 0x204u);
 }
+
+TEST(SpuMfc, ClearRestoresReferenceEventResetState)
+{
+	SpuState st;
+	st.event_status = spevent::SIGNAL_1 | spevent::DECREMENTER;
+	st.event_mask = spevent::SIGNAL_1;
+	st.event_count = true;
+	st.dec_frozen = true;
+	st.dec_value = 123;
+	st.dec_now = 500;
+
+	st.clear();
+
+	EXPECT_EQ(st.event_mask, 0u);
+	EXPECT_EQ(st.event_status, 0u);
+	EXPECT_FALSE(st.event_count);
+	EXPECT_FALSE(st.dec_frozen);
+	EXPECT_EQ(st.dec_value, 0u);
+	EXPECT_EQ(st.dec_start_time, 0u);
+	EXPECT_EQ(st.dec_now, 0u);
+	EXPECT_FALSE(st.dec_timebase_published);
+	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), 0u);
+	EXPECT_EQ(spu_channel_count(st, spuch::EVENT_STAT), 0u);
+	EXPECT_FALSE(st.illegal);
+	EXPECT_FALSE(st.halted);
+}
+
+TEST(SpuMfc, StallNotifyEventRearmsOnlyAfterStallStatIsRead)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+	spu_write_channel(st, spuch::EVENT_MASK_W, spevent::DMA_CMD_STALL_NOTIFY);
+
+	auto issue_stalled_list = [&](u32 list_ea, u32 tag) {
+		const u32 target = 0x00100000u + tag * 0x100u;
+		stage_list_element(mem, list_ea, 0x80, 16, target);
+		stage_list_element(mem, list_ea + 8, 0, 16, target + 0x10u);
+		spu_write_channel(st, spuch::MFC_LSA, 0x3000);
+		spu_write_channel(st, spuch::MFC_EAL, list_ea);
+		spu_write_channel(st, spuch::MFC_SIZE, 16);
+		spu_write_channel(st, spuch::MFC_TAGID, tag);
+		spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTL);
+	};
+
+	issue_stalled_list(0x5000, 2);
+	ASSERT_TRUE(st.mfc_list_stalled);
+	ASSERT_NE(st.event_status & spevent::DMA_CMD_STALL_NOTIFY, 0u);
+	ASSERT_TRUE(st.event_count);
+
+	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), spevent::DMA_CMD_STALL_NOTIFY);
+	EXPECT_FALSE(st.event_count);
+	EXPECT_EQ(st.event_status & spevent::DMA_CMD_STALL_NOTIFY, spevent::DMA_CMD_STALL_NOTIFY);
+
+	issue_stalled_list(0x5100, 3);
+	EXPECT_EQ(st.mfc_stall_stat, (1u << 2) | (1u << 3));
+	EXPECT_EQ(spu_channel_count(st, spuch::EVENT_STAT), 0u);
+	EXPECT_FALSE(st.event_count);
+
+	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_LIST_STALL), (1u << 2) | (1u << 3));
+	EXPECT_FALSE(st.mfc_stall_stat_valid);
+
+	issue_stalled_list(0x5200, 4);
+	EXPECT_EQ(st.mfc_stall_stat, 1u << 4);
+	EXPECT_TRUE(st.event_count);
+	EXPECT_EQ(spu_channel_count(st, spuch::EVENT_STAT), 1u);
+}
+
+TEST(SpuMfc, ResetStampsDecrementerAtCurrentTimebase)
+{
+	SpuState st;
+	st.reset_dec(1000);
+	spu_write_channel(st, spuch::EVENT_MASK_W, spevent::DECREMENTER);
+
+	EXPECT_EQ(st.dec_start_time, 1000u);
+	EXPECT_EQ(st.dec_now, 1000u);
+	EXPECT_EQ(spu_channel_count(st, spuch::EVENT_STAT), 0u);
+	EXPECT_EQ(spu_read_channel(st, spuch::DEC_R), 0u);
+
+	spu_write_channel(st, spuch::DEC_W, 100);
+	st.publish_timebase(1050);
+	EXPECT_EQ(st.dec_now, 1050u);
+	EXPECT_EQ(spu_read_channel(st, spuch::DEC_R), 50u);
+	EXPECT_EQ(spu_channel_count(st, spuch::EVENT_STAT), 0u);
+}
+
+TEST(SpuMfc, PublishTimebaseStampsFirstObservationWithoutReset)
+{
+	SpuState st;
+	st.publish_timebase(700);
+
+	EXPECT_TRUE(st.dec_timebase_published);
+	EXPECT_EQ(st.dec_start_time, 700u);
+	EXPECT_EQ(st.dec_now, 700u);
+
+	spu_write_channel(st, spuch::EVENT_MASK_W, spevent::DECREMENTER);
+	EXPECT_EQ(spu_channel_count(st, spuch::EVENT_STAT), 0u);
+}
+
+TEST(SpuMfc, ResetCanSeedDecrementerFromTimebase)
+{
+	SpuState st;
+	constexpr u64 now = 0x12345678ull;
+	constexpr u32 seeded = ~static_cast<u32>(now);
+
+	st.reset_dec(now, true);
+
+	EXPECT_EQ(st.dec_value, seeded);
+	EXPECT_EQ(spu_read_channel(st, spuch::DEC_R), seeded);
+
+	st.publish_timebase(now + 1);
+	EXPECT_EQ(spu_read_channel(st, spuch::DEC_R), seeded - 1u);
+}
+
+TEST(SpuMfc, DecRReadsWrappedCountWithoutLatchingTm)
+{
+	SpuState st;
+	spu_write_channel(st, spuch::EVENT_MASK_W, spevent::DECREMENTER);
+	spu_write_channel(st, spuch::DEC_W, 5000);
+	st.dec_now = 6000;
+
+	constexpr u32 wrapped = 0xffff'fc18u;
+	EXPECT_EQ(spu_read_channel(st, spuch::DEC_R), wrapped);
+	EXPECT_EQ(st.event_status & spevent::DECREMENTER, 0u);
+	EXPECT_FALSE(st.event_count);
+
+	EXPECT_EQ(spu_channel_count(st, spuch::EVENT_STAT), 1u);
+	EXPECT_EQ(st.event_status & spevent::DECREMENTER, spevent::DECREMENTER);
+	EXPECT_EQ(spu_read_channel(st, spuch::DEC_R), wrapped);
+	EXPECT_EQ(st.read_dec() >> 32, 0u);
+}
+
+TEST(SpuMfc, MultipleDecrementerOverflowsReArmByWholePeriods)
+{
+	SpuState st;
+	spu_write_channel(st, spuch::EVENT_MASK_W, spevent::DECREMENTER);
+	spu_write_channel(st, spuch::DEC_W, 10);
+
+	const u64 period = 1ull << 32;
+	st.dec_now = 10 + 3 * period - 7;
+
+	const u64 raw = st.read_dec();
+	EXPECT_EQ(raw >> 32, 0xffff'fffdu);
+	EXPECT_EQ(static_cast<u32>(raw), 7u);
+
+	EXPECT_EQ(spu_channel_count(st, spuch::EVENT_STAT), 1u);
+	EXPECT_EQ(st.read_dec() >> 32, 0u);
+	EXPECT_EQ(static_cast<u32>(st.read_dec()), 7u);
+	EXPECT_EQ(spu_channel_count(st, spuch::EVENT_STAT), 1u);
+	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), spevent::DECREMENTER);
+	EXPECT_EQ(spu_channel_count(st, spuch::EVENT_STAT), 0u);
+}
+
+TEST(SpuMfc, TmFreezeUsesPostCollectionCountAndWrDecUnfreezes)
+{
+	SpuState st;
+	spu_write_channel(st, spuch::EVENT_MASK_W, spevent::DECREMENTER);
+	spu_write_channel(st, spuch::DEC_W, 5000);
+	st.dec_now = 6000;
+
+	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), spevent::DECREMENTER);
+
+	spu_write_channel(st, spuch::EVENT_MASK_W, 0);
+	spu_write_channel(st, spuch::EVENT_ACK, spevent::DECREMENTER);
+
+	ASSERT_TRUE(st.dec_frozen);
+	EXPECT_EQ(st.dec_value, 0xffff'fc18u);
+	EXPECT_EQ(st.event_status & spevent::DECREMENTER, 0u);
+	EXPECT_FALSE(st.event_count);
+
+	st.dec_now = 100000;
+	EXPECT_EQ(spu_read_channel(st, spuch::DEC_R), 0xffff'fc18u);
+
+	spu_write_channel(st, spuch::DEC_W, 100);
+	EXPECT_FALSE(st.dec_frozen);
+	EXPECT_EQ(st.event_status & spevent::DECREMENTER, 0u);
+	EXPECT_EQ(spu_read_channel(st, spuch::DEC_R), 100u);
+}
