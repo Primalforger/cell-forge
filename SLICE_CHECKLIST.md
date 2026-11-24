@@ -162,8 +162,10 @@ establish arguments, and restores the saved PPU context on EOI. Stalled DMA list
 command queue, `RCHCNT` reports remaining slots, and a stall ack resumes all queued lists for that tag. `WRCH MFC_CMD` blocks
 without committing while all slots are occupied and resumes the same instruction when an acknowledged stall frees a slot. SPU-origin
 MFC transfers to the RawSPU window now address the target slot's local store for the whole extent or dispatch 4-byte register
-accesses; PPU proxy transfers remain on the RAM/RSX path. Full asynchronous MFC completion, barrier/fence ordering, deeper
-decrementer event fidelity, remaining channel waits, and dedicated parked interrupt-thread loops remain deferred.
+accesses; PPU proxy transfers remain on the RAM/RSX path. Bounded pending bulk transfers now drain from both run loops and
+tag-status reads, resident commands gate tag publication, and explicit barrier entries reserve queue slots while hiding all
+tags until older work retires. Full asynchronous MFC completion, proxy barrier/MMIO ordering, transfer shuffling, scheduler
+timing, deeper decrementer event fidelity, remaining channel waits, and dedicated parked interrupt-thread loops remain deferred.
 PPU-05 remains open only for deferred broad VMX parity.
 
 ## Last completed slice
