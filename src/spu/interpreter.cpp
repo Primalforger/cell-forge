@@ -1267,6 +1267,7 @@ bool op_chan_rdch(SpuState& s, const SpuInstruction& op)
 	}
 	else if (op.ra == spuch::MFC_RD_LIST_STALL)
 	{
+		spu_progress_mfc(s);
 		if (!s.mfc_stall_stat_valid)
 		{
 			s.set_channel_wait(SpuChannelWaitKind::ListStall);
@@ -1276,6 +1277,7 @@ bool op_chan_rdch(SpuState& s, const SpuInstruction& op)
 	}
 	else if (op.ra == spuch::MFC_RD_ATOMIC_STAT)
 	{
+		spu_progress_mfc(s);
 		if (!s.mfc_atomic_stat_valid)
 		{
 			s.set_channel_wait(SpuChannelWaitKind::AtomicStat);

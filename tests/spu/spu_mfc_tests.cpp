@@ -851,6 +851,142 @@ TEST(SpuMfc, RchcntTagStatStillNonDrainingWithPendingPut)
 	EXPECT_FALSE(st.mfc_tag_stat_valid);
 }
 
+TEST(SpuMfc, AsyncListStallReadDrainsPendingPut)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+	st.mfc_async_enabled = true;
+
+	u8 pat[16];
+	for (u32 i = 0; i < 16; i++)
+	{
+		pat[i] = static_cast<u8>(0xC0 + i);
+	}
+	st.ls.copy_in(0x1000, pat, 16);
+
+	spu_write_channel(st, spuch::MFC_LSA, 0x1000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00100000);
+	spu_write_channel(st, spuch::MFC_SIZE, 16);
+	spu_write_channel(st, spuch::MFC_TAGID, 2);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUT);
+	ASSERT_EQ(spu_pending_mfc_count(st), 1u);
+
+	st.mfc_stall_stat_valid = true;
+	st.mfc_stall_stat = 1u << 2;
+	st.ls.write_word(0, enc3(SpuOpcode::RDCH, 11, spuch::MFC_RD_LIST_STALL, 0));
+	st.pc = 0;
+	EXPECT_TRUE(spu_step(st));
+	EXPECT_EQ(st.r[11].u32(3), 1u << 2);
+	EXPECT_EQ(spu_pending_mfc_count(st), 0u);
+	EXPECT_FALSE(st.mfc_stall_stat_valid);
+
+	u8 got[16]{};
+	read_ram(mem, 0x00100000, got, 16);
+	EXPECT_EQ(std::memcmp(got, pat, 16), 0);
+}
+
+TEST(SpuMfc, AsyncAtomicStatRdchDrainsPendingPut)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+	st.mfc_async_enabled = true;
+
+	u8 pat[16];
+	for (u32 i = 0; i < 16; i++)
+	{
+		pat[i] = static_cast<u8>(0xD0 + i);
+	}
+	st.ls.copy_in(0x1000, pat, 16);
+
+	spu_write_channel(st, spuch::MFC_LSA, 0x1000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00100010);
+	spu_write_channel(st, spuch::MFC_SIZE, 16);
+	spu_write_channel(st, spuch::MFC_TAGID, 3);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUT);
+	ASSERT_EQ(spu_pending_mfc_count(st), 1u);
+
+	st.mfc_atomic_stat_valid = true;
+	st.mfc_atomic_stat = mfcatomic::GETLLAR_SUCCESS;
+	st.ls.write_word(0, enc3(SpuOpcode::RDCH, 11, spuch::MFC_RD_ATOMIC_STAT, 0));
+	st.pc = 0;
+	EXPECT_TRUE(spu_step(st));
+	EXPECT_EQ(st.r[11].u32(3), mfcatomic::GETLLAR_SUCCESS);
+	EXPECT_EQ(spu_pending_mfc_count(st), 0u);
+	EXPECT_FALSE(st.mfc_atomic_stat_valid);
+
+	u8 got[16]{};
+	read_ram(mem, 0x00100010, got, 16);
+	EXPECT_EQ(std::memcmp(got, pat, 16), 0);
+}
+
+TEST(SpuMfc, AsyncTagMaskRdchDrainsPendingPut)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+	st.mfc_async_enabled = true;
+
+	u8 pat[16];
+	for (u32 i = 0; i < 16; i++)
+	{
+		pat[i] = static_cast<u8>(0xE0 + i);
+	}
+	st.ls.copy_in(0x1000, pat, 16);
+
+	spu_write_channel(st, spuch::MFC_WR_TAG_MASK, 0xA5u);
+	spu_write_channel(st, spuch::MFC_LSA, 0x1000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00100020);
+	spu_write_channel(st, spuch::MFC_SIZE, 16);
+	spu_write_channel(st, spuch::MFC_TAGID, 4);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUT);
+	ASSERT_EQ(spu_pending_mfc_count(st), 1u);
+
+	st.ls.write_word(0, enc3(SpuOpcode::RDCH, 11, spuch::MFC_RD_TAG_MASK, 0));
+	st.pc = 0;
+	EXPECT_TRUE(spu_step(st));
+	EXPECT_EQ(st.r[11].u32(3), 0xA5u);
+	EXPECT_EQ(spu_pending_mfc_count(st), 0u);
+
+	u8 got[16]{};
+	read_ram(mem, 0x00100020, got, 16);
+	EXPECT_EQ(std::memcmp(got, pat, 16), 0);
+}
+
+TEST(SpuMfc, RchcntMfcStatusReadsRemainNonDraining)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+	st.mfc_async_enabled = true;
+
+	u8 pat[16];
+	for (u32 i = 0; i < 16; i++)
+	{
+		pat[i] = static_cast<u8>(0xF0 + i);
+	}
+	st.ls.copy_in(0x1000, pat, 16);
+
+	spu_write_channel(st, spuch::MFC_WR_TAG_MASK, 0x5Au);
+	spu_write_channel(st, spuch::MFC_LSA, 0x1000);
+	spu_write_channel(st, spuch::MFC_EAL, 0x00100030);
+	spu_write_channel(st, spuch::MFC_SIZE, 16);
+	spu_write_channel(st, spuch::MFC_TAGID, 5);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUT);
+	ASSERT_EQ(spu_pending_mfc_count(st), 1u);
+
+	EXPECT_EQ(spu_channel_count(st, spuch::MFC_RD_LIST_STALL), 0u);
+	EXPECT_EQ(spu_channel_count(st, spuch::MFC_RD_ATOMIC_STAT), 0u);
+	EXPECT_EQ(spu_channel_count(st, spuch::MFC_RD_TAG_MASK), 1u);
+	EXPECT_EQ(spu_pending_mfc_count(st), 1u);
+
+	u8 got[16]{};
+	read_ram(mem, 0x00100030, got, 16);
+	u8 zero[16]{};
+	EXPECT_EQ(std::memcmp(got, zero, 16), 0);
+}
+
 TEST(SpuMfc, BarrierCommandReservesQueueSlotAndHidesAllTagCompletions)
 {
 	SpuState st;

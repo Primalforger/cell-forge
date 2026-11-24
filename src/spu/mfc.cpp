@@ -904,6 +904,7 @@ u32 spu_read_channel(SpuState& s, u32 ch)
 	case spuch::SRR0_R:
 		return s.srr0;
 	case spuch::MFC_RD_TAG_MASK:
+		spu_progress_mfc(s);
 		return s.mfc_tag_mask;
 	case spuch::MFC_RD_TAG_STAT:
 	{
@@ -914,6 +915,7 @@ u32 spu_read_channel(SpuState& s, u32 ch)
 	}
 	case spuch::MFC_RD_LIST_STALL:
 	{
+		spu_progress_mfc(s);
 		const u32 v = s.mfc_stall_stat_valid ? s.mfc_stall_stat : 0;
 		s.mfc_stall_stat_valid = false;
 		s.mfc_stall_stat = 0;
@@ -921,6 +923,7 @@ u32 spu_read_channel(SpuState& s, u32 ch)
 	}
 	case spuch::MFC_RD_ATOMIC_STAT:
 	{
+		spu_progress_mfc(s);
 		const u32 v = s.mfc_atomic_stat_valid ? s.mfc_atomic_stat : mfcatomic::PUTLLC_SUCCESS;
 		s.mfc_atomic_stat_valid = false;
 		return v;

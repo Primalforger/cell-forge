@@ -1051,6 +1051,56 @@ TEST(SpuJit, DifferentialBarrierResidencyDrain)
 	EXPECT_EQ(std::memcmp(mb.cptr(0x00100000), pat, sizeof(pat)), 0);
 }
 
+TEST(SpuJit, DifferentialAsyncMfcStatusReadDrain)
+{
+	const u8 pat[16] = {0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+	                    0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F};
+	SpuState a;
+	SpuState b;
+	MemorySpace ma;
+	MemorySpace mb;
+	for (SpuState* s : {&a, &b})
+	{
+		MemorySpace& mem = s == &a ? ma : mb;
+		s->attach_memory(&mem);
+		s->ls.copy_in(0x1000, pat, sizeof(pat));
+		s->mfc_async_enabled = true;
+		s->mfc_stall_stat_valid = true;
+		s->mfc_stall_stat = 1u << 2;
+		s->mfc_atomic_stat_valid = true;
+		s->mfc_atomic_stat = mfcatomic::GETLLAR_SUCCESS;
+		spu_write_channel(*s, spuch::MFC_WR_TAG_MASK, 0xA5u);
+		spu_write_channel(*s, spuch::MFC_LSA, 0x1000);
+		spu_write_channel(*s, spuch::MFC_EAL, 0x00100000);
+		spu_write_channel(*s, spuch::MFC_SIZE, 16);
+		spu_write_channel(*s, spuch::MFC_TAGID, 3);
+		spu_write_channel(*s, spuch::MFC_CMD, mfccmd::PUT);
+		write_prog(*s, {enc3(SpuOpcode::RDCH, 3, spuch::MFC_RD_LIST_STALL, 0),
+		                enc3(SpuOpcode::RDCH, 4, spuch::MFC_RD_ATOMIC_STAT, 0),
+		                enc3(SpuOpcode::RDCH, 5, spuch::MFC_RD_TAG_MASK, 0), 6u});
+		s->pc = kProg;
+	}
+	ASSERT_EQ(spu_pending_mfc_count(a), 1u);
+	ASSERT_EQ(spu_pending_mfc_count(b), 1u);
+
+	const SpuRunResult ri = spu_run(a, 16);
+	const SpuRunResult rj = spu_run_jit(b, 16);
+	expect_same("async-mfc-status-drain", ri, rj, a, b);
+	EXPECT_TRUE(ri.halted);
+	EXPECT_FALSE(ri.channel_wait);
+	EXPECT_EQ(4u, ri.steps);
+	EXPECT_EQ(1u << 2, a.r[3].u32(3));
+	EXPECT_EQ(1u << 2, b.r[3].u32(3));
+	EXPECT_EQ(mfcatomic::GETLLAR_SUCCESS, a.r[4].u32(3));
+	EXPECT_EQ(mfcatomic::GETLLAR_SUCCESS, b.r[4].u32(3));
+	EXPECT_EQ(0xA5u, a.r[5].u32(3));
+	EXPECT_EQ(0xA5u, b.r[5].u32(3));
+	EXPECT_EQ(spu_pending_mfc_count(a), 0u);
+	EXPECT_EQ(spu_pending_mfc_count(b), 0u);
+	EXPECT_EQ(std::memcmp(ma.cptr(0x00100000), pat, sizeof(pat)), 0);
+	EXPECT_EQ(std::memcmp(mb.cptr(0x00100000), pat, sizeof(pat)), 0);
+}
+
 TEST(SpuJit, EventStatRdchBlockParity)
 {
 	SpuState a;

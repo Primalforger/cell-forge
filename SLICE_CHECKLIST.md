@@ -79,7 +79,7 @@ output now separates normal exit, unsupported import, memory fault, illegal
 instruction, deadlock, and step-limit terminations while retaining the existing
 process exit codes. The suite now exposes unit, component, integration, and
 differential tiers as labeled CTest targets and presets, with counts of 569,
-1,385, 114, and 17 covering all 2,085 existing tests without renaming any of
+1,389, 114, and 18 covering all 2,090 existing tests without renaming any of
 them. Mutation checks sweep PPU/SPU decoder fields, ELF header bounds, 64-bit
 endian round-trips, and SPU status lifecycles. Reusable differential harnesses
 now cover PPU/SPU interpreter-versus-JIT parity and generic CPU-reference frame
@@ -163,12 +163,22 @@ command queue, `RCHCNT` reports remaining slots, and a stall ack resumes all que
 without committing while all slots are occupied and resumes the same instruction when an acknowledged stall frees a slot. SPU-origin
 MFC transfers to the RawSPU window now address the target slot's local store for the whole extent or dispatch 4-byte register
 accesses; PPU proxy transfers remain on the RAM/RSX path. Bounded pending bulk transfers now drain from both run loops and
-tag-status reads, resident commands gate tag publication, and explicit barrier entries reserve queue slots while hiding all
+MFC status reads, resident commands gate tag publication, and explicit barrier entries reserve queue slots while hiding all
 tags until older work retires. Full asynchronous MFC completion, proxy barrier/MMIO ordering, transfer shuffling, scheduler
 timing, deeper decrementer event fidelity, remaining channel waits, and dedicated parked interrupt-thread loops remain deferred.
 PPU-05 remains open only for deferred broad VMX parity.
 
 ## Last completed slice
+
+### SPU-06 - Drain pending MFC work on additional status reads.
+
+- [x] Drained pending bulk PUT/GET commands before returning `MFC_RD_LIST_STALL`, `MFC_RD_ATOMIC_STAT`, and `MFC_RD_TAG_MASK` through both channel helpers and SPU `RDCH`.
+- [x] Kept `RCHCNT` non-draining for all MFC status channels and preserved the opt-in/default-synchronous contract.
+- [x] Added component coverage for list-stall, atomic-status, and tag-mask drains, non-draining counts, and interpreter/JIT differential parity.
+
+**Verification:** focused MFC/JIT tests passed; default full CTest passed 2,090 tests; CPU-only full CTest passed 2,090 tests with four Vulkan tests skipped.
+
+**Acceptance:** met for deterministic status-read progress. Proxy barrier/MMIO ordering, transfer shuffling, scheduler timing, full asynchronous MFC behavior, deeper decrementer fidelity, remaining channel waits, and dedicated parked interrupt-thread loops remain deferred.
 
 ### SPU-06 - Model explicit MFC barrier-command queue residency.
 
