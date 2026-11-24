@@ -1442,6 +1442,29 @@ TEST(SpuMmio, ASignalNotifyRewriteWhilePendingRaisesNoSecondEvent)
 	EXPECT_EQ(f.state.event_status & spevent::SIGNAL_1, spevent::SIGNAL_1);
 }
 
+TEST(SpuMmio, SignalNotifyConfigSelectsOrAccumulation)
+{
+	Fixture f;
+	f.state.snr_config = (1ull << 0) | (1ull << 1);
+
+	ASSERT_EQ(f.write(reg::kSpuRdSigNotify1, 0xF0F00000u), AccessResult::ok);
+	spu_write_channel(f.state, spuch::EVENT_ACK, spevent::SIGNAL_1);
+	ASSERT_EQ(f.write(reg::kSpuRdSigNotify1, 0x00005555u), AccessResult::ok);
+	EXPECT_EQ(f.state.sig_notify_1, 0xF0F05555u);
+	EXPECT_EQ(f.state.event_status & spevent::SIGNAL_1, 0u);
+
+	ASSERT_EQ(f.write(reg::kSpuRdSigNotify2, 0x0A0A0000u), AccessResult::ok);
+	spu_write_channel(f.state, spuch::EVENT_ACK, spevent::SIGNAL_2);
+	ASSERT_EQ(f.write(reg::kSpuRdSigNotify2, 0x00005050u), AccessResult::ok);
+	EXPECT_EQ(f.state.sig_notify_2, 0x0A0A5050u);
+	EXPECT_EQ(f.state.event_status & spevent::SIGNAL_2, 0u);
+
+	EXPECT_EQ(spu_read_channel(f.state, spuch::SIG_NOTIFY_1), 0xF0F05555u);
+	ASSERT_EQ(f.write(reg::kSpuRdSigNotify1, 0x12345678u), AccessResult::ok);
+	EXPECT_EQ(f.state.sig_notify_1, 0x12345678u);
+	EXPECT_EQ(f.state.event_status & spevent::SIGNAL_1, spevent::SIGNAL_1);
+}
+
 TEST(SpuMmio, SignalNotifyWriteClearsMatchingChannelWaitOnly)
 {
 	Fixture f;
@@ -1484,6 +1507,26 @@ TEST(SpuMmio, ProxySndsigDeliversLsaWordToSignalNotify1)
 	EXPECT_TRUE(f.state.sig_notify_1_ready);
 	EXPECT_NE(f.state.event_status & spevent::SIGNAL_1, 0u);
 	EXPECT_EQ(f.state.event_status & spevent::SIGNAL_2, 0u);
+}
+
+TEST(SpuMmio, ProxySndsigHonorsSignalNotifyConfig)
+{
+	Fixture f;
+	f.state.snr_config = 1ull;
+
+	f.state.ls.write_word(0x40, 0xF0F00000u);
+	f.arm_command(mfc::SNDSIG, 4, 1, 0x40, f.ea(reg::kSpuRdSigNotify1));
+	std::uint32_t status = 0;
+	ASSERT_EQ(f.read(reg::kMfcCmdStatus, status), AccessResult::ok);
+	EXPECT_EQ(status, mfcstatus::ENQUEUE_SUCCESSFUL);
+	spu_write_channel(f.state, spuch::EVENT_ACK, spevent::SIGNAL_1);
+
+	f.state.ls.write_word(0x80, 0x00005555u);
+	f.arm_command(mfc::SNDSIG, 4, 1, 0x80, f.ea(reg::kSpuRdSigNotify1));
+	ASSERT_EQ(f.read(reg::kMfcCmdStatus, status), AccessResult::ok);
+	EXPECT_EQ(status, mfcstatus::ENQUEUE_SUCCESSFUL);
+	EXPECT_EQ(f.state.sig_notify_1, 0xF0F05555u);
+	EXPECT_EQ(f.state.event_status & spevent::SIGNAL_1, 0u);
 }
 
 TEST(SpuMmio, ProxySndsigfDeliversLsaWordToSignalNotify2)

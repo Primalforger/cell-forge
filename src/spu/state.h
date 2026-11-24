@@ -217,6 +217,7 @@ struct SpuState
 	bool sig_notify_1_ready = false;
 	u32 sig_notify_2 = 0;
 	bool sig_notify_2_ready = false;
+	u64 snr_config = 0;
 
 	// The SPU decrementer. The reference keeps a 32-bit value and a 64-bit timebase
 	// stamp and reports `ch_dec_value - (now - start)` unless it is frozen
@@ -567,39 +568,42 @@ struct SpuState
 	// second event. Both push sites go through here for that reason.
 	void set_signal_notify(bool second, u32 value)
 	{
+		const bool to_or = ((snr_config >> (second ? 1u : 0u)) & 1u) != 0;
 		if (second)
 		{
 			const bool wake = channel_waiting(SpuChannelWaitKind::SigNotify2);
-			if (!sig_notify_2_ready)
+			const bool was_ready = sig_notify_2_ready;
+			if (!was_ready)
 			{
 				set_event(spevent::SIGNAL_2);
 			}
-			sig_notify_2 = value;
+			sig_notify_2 = to_or && was_ready ? (sig_notify_2 | value) : value;
 			sig_notify_2_ready = true;
 			if (wake)
 			{
 				clear_channel_wait(SpuChannelWaitKind::SigNotify2);
 				if (trace != nullptr)
 				{
-					trace->record(debug::Stream::Mailbox, 7, value, trace_slot, 1, "wake");
+					trace->record(debug::Stream::Mailbox, 7, sig_notify_2, trace_slot, 1, "wake");
 				}
 			}
 		}
 		else
 		{
 			const bool wake = channel_waiting(SpuChannelWaitKind::SigNotify1);
-			if (!sig_notify_1_ready)
+			const bool was_ready = sig_notify_1_ready;
+			if (!was_ready)
 			{
 				set_event(spevent::SIGNAL_1);
 			}
-			sig_notify_1 = value;
+			sig_notify_1 = to_or && was_ready ? (sig_notify_1 | value) : value;
 			sig_notify_1_ready = true;
 			if (wake)
 			{
 				clear_channel_wait(SpuChannelWaitKind::SigNotify1);
 				if (trace != nullptr)
 				{
-					trace->record(debug::Stream::Mailbox, 6, value, trace_slot, 1, "wake");
+					trace->record(debug::Stream::Mailbox, 6, sig_notify_1, trace_slot, 1, "wake");
 				}
 			}
 		}

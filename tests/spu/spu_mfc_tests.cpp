@@ -1948,6 +1948,30 @@ TEST(SpuMfc, SndSigUsesSignalNotifyEalAndLocalStoreWord)
 	EXPECT_EQ(st.event_status & spevent::SIGNAL_1, 0u);
 }
 
+TEST(SpuMfc, SndSigHonorsSignalNotifyConfig)
+{
+	SpuState st;
+	MemorySpace mem;
+	st.attach_memory(&mem);
+	st.snr_config = 1ull << 1;
+
+	st.ls.write_word(0x40, 0x0A0A0000u);
+	spu_write_channel(st, spuch::MFC_LSA, 0x40);
+	spu_write_channel(st, spuch::MFC_SIZE, 4);
+	spu_write_channel(st, spuch::MFC_EAL, 0xF005C00Cu);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::SNDSIG);
+	spu_write_channel(st, spuch::EVENT_ACK, spevent::SIGNAL_2);
+
+	st.ls.write_word(0x80, 0x00005050u);
+	spu_write_channel(st, spuch::MFC_LSA, 0x80);
+	spu_write_channel(st, spuch::MFC_SIZE, 4);
+	spu_write_channel(st, spuch::MFC_EAL, 0xF005C00Cu);
+	spu_write_channel(st, spuch::MFC_CMD, mfccmd::SNDSIG);
+	EXPECT_EQ(st.sig_notify_2, 0x0A0A5050u);
+	EXPECT_EQ(st.event_status & spevent::SIGNAL_2, 0u);
+	EXPECT_EQ(st.event_status & spevent::SIGNAL_1, 0u);
+}
+
 TEST(SpuMfc, SndSigWithNonSignalEalDoesNormalPut)
 {
 	SpuState st;

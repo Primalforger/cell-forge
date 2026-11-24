@@ -653,6 +653,48 @@ TEST(SpuJit, SignalNotifyChannelWaitParity)
 	EXPECT_NE(a.event_status & spevent::SIGNAL_1, 0u);
 }
 
+TEST(SpuJit, DifferentialSignalNotifyConfigOr)
+{
+	const std::vector<u32> prog = {enc3(SpuOpcode::WRCH, 3, spuch::MFC_LSA, 0),
+	                               enc3(SpuOpcode::WRCH, 4, spuch::MFC_SIZE, 0),
+	                               enc3(SpuOpcode::WRCH, 5, spuch::MFC_EAL, 0),
+	                               enc3(SpuOpcode::WRCH, 6, spuch::MFC_CMD, 0),
+	                               enc3(SpuOpcode::WRCH, 7, spuch::EVENT_ACK, 0),
+	                               enc3(SpuOpcode::WRCH, 9, spuch::MFC_LSA, 0),
+	                               enc3(SpuOpcode::WRCH, 4, spuch::MFC_SIZE, 0),
+	                               enc3(SpuOpcode::WRCH, 5, spuch::MFC_EAL, 0),
+	                               enc3(SpuOpcode::WRCH, 6, spuch::MFC_CMD, 0),
+	                               enc3(SpuOpcode::RDCH, 8, spuch::SIG_NOTIFY_1, 0), opcode_field(SpuOpcode::NOP) << 21,
+	                               stop_word()};
+	SpuState a;
+	SpuState b;
+	for (SpuState* s : {&a, &b})
+	{
+		write_prog(*s, prog);
+		s->pc = kProg;
+		s->snr_config = 1ull;
+		s->ls.write_word(0x1000, 0xF0F00000u);
+		s->ls.write_word(0x1100, 0x00005555u);
+		s->r[3] = VRegBuilder().w3(0x1000);
+		s->r[4] = VRegBuilder().w3(4);
+		s->r[5] = VRegBuilder().w3(0xE005400Cu);
+		s->r[6] = VRegBuilder().w3(mfccmd::SNDSIG);
+		s->r[7] = VRegBuilder().w3(spevent::SIGNAL_1);
+		s->r[9] = VRegBuilder().w3(0x1100);
+	}
+
+	const SpuRunResult ri = spu_run(a, 32);
+	const SpuRunResult rj = spu_run_jit(b, 32);
+	expect_same("snr-config-or", ri, rj, a, b);
+	EXPECT_TRUE(ri.halted);
+	EXPECT_FALSE(ri.channel_wait);
+	EXPECT_EQ(12u, ri.steps);
+	EXPECT_EQ(0xF0F05555u, a.r[8].u32(3));
+	EXPECT_EQ(0xF0F05555u, b.r[8].u32(3));
+	EXPECT_EQ(a.event_status & spevent::SIGNAL_1, 0u);
+	EXPECT_EQ(b.event_status & spevent::SIGNAL_1, 0u);
+}
+
 TEST(SpuJit, OutboundChannelWaitParity)
 {
 	const std::vector<u32> prog = {enc3(SpuOpcode::WRCH, 3, spuch::OUT_MAILBOX, 0),
