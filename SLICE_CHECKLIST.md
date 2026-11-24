@@ -79,7 +79,7 @@ output now separates normal exit, unsupported import, memory fault, illegal
 instruction, deadlock, and step-limit terminations while retaining the existing
 process exit codes. The suite now exposes unit, component, integration, and
 differential tiers as labeled CTest targets and presets, with counts of 569,
-1,389, 114, and 18 covering all 2,090 existing tests without renaming any of
+1,394, 114, and 18 covering all 2,095 existing tests without renaming any of
 them. Mutation checks sweep PPU/SPU decoder fields, ELF header bounds, 64-bit
 endian round-trips, and SPU status lifecycles. Reusable differential harnesses
 now cover PPU/SPU interpreter-versus-JIT parity and generic CPU-reference frame
@@ -164,11 +164,22 @@ without committing while all slots are occupied and resumes the same instruction
 MFC transfers to the RawSPU window now address the target slot's local store for the whole extent or dispatch 4-byte register
 accesses; PPU proxy transfers remain on the RAM/RSX path. Bounded pending bulk transfers now drain from both run loops and
 MFC status reads, resident commands gate tag publication, and explicit barrier entries reserve queue slots while hiding all
-tags until older work retires. Full asynchronous MFC completion, proxy barrier/MMIO ordering, transfer shuffling, scheduler
-timing, deeper decrementer event fidelity, remaining channel waits, and dedicated parked interrupt-thread loops remain deferred.
+tags until older work retires. Proxy barrier commits use the reference's sequentially consistent fence without changing
+guest state. Full asynchronous MFC completion, transfer shuffling, scheduler timing, deeper decrementer event fidelity,
+remaining channel waits, and dedicated parked interrupt-thread loops remain deferred.
 PPU-05 remains open only for deferred broad VMX parity.
 
 ## Last completed slice
+
+### SPU-06 - Complete proxy barrier/MMIO ordering.
+
+- [x] Added the reference's sequentially consistent host fence at proxy `BARRIER`/`EIEIO`/`SYNC` commit without adding guest state, queue residency, waits, or START behavior.
+- [x] Pinned that proxy barriers leave tags, atomics, events, SPU MFC queues, write state, and constant `MFC_QStatus` semantics unchanged.
+- [x] Added component coverage for all three barrier bytes, sequence-error behavior, pending-work isolation, PUT/barrier/GET byte order, and QStatus stability.
+
+**Verification:** focused MMIO tests passed; default full CTest passed 2,095 tests; CPU-only full CTest passed 2,095 tests with four Vulkan tests skipped.
+
+**Acceptance:** met for proxy barrier/MMIO ordering. Transfer shuffling, scheduler timing, full asynchronous MFC behavior, deeper decrementer fidelity, remaining channel waits, and dedicated parked interrupt-thread loops remain deferred.
 
 ### SPU-06 - Drain pending MFC work on additional status reads.
 

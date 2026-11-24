@@ -1,5 +1,7 @@
 #include "mmio.h"
 
+#include <atomic>
+
 #include "interpreter.h"
 #include "mfc.h"
 #include "state.h"
@@ -388,6 +390,7 @@ bool SpuControlRegisters::commit_mfc_command(std::uint32_t& out)
 	case mfc::BARRIER:
 	case mfc::EIEIO:
 	case mfc::SYNC:
+		std::atomic_thread_fence(std::memory_order_seq_cst);
 		out = mfcstatus::ENQUEUE_SUCCESSFUL;
 		return true;
 

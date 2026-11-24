@@ -352,6 +352,151 @@ TEST(SpuMmio, BarrierEieioAndSyncCommitSuccessfully)
 	}
 }
 
+TEST(SpuMmio, ProxyBarrierCommitHasNoGuestVisibleSideEffects)
+{
+	for (std::uint32_t cmd : {mfc::BARRIER, mfc::EIEIO, mfc::SYNC})
+	{
+		Fixture f;
+		f.state.npc = 0x1234u;
+		f.state.run_ctrl = 0u;
+		f.state.mfc_tag_completed = 1u << 2;
+		f.state.mfc_tag_stat = 0xA5u;
+		f.state.mfc_tag_stat_valid = false;
+		f.state.mfc_atomic_stat = mfcatomic::GETLLAR_SUCCESS;
+		f.state.mfc_atomic_stat_valid = false;
+		f.state.event_status = spevent::SIGNAL_1;
+		f.state.event_count = false;
+		f.arm_command(cmd, 0);
+		std::uint32_t v = 0xFFu;
+		EXPECT_EQ(f.read(reg::kMfcCmdStatus, v), AccessResult::ok) << "cmd " << std::hex << cmd;
+		EXPECT_EQ(v, mfcstatus::ENQUEUE_SUCCESSFUL) << "cmd " << std::hex << cmd;
+		EXPECT_EQ(f.state.mfc_prxy_write_state, 0u);
+		EXPECT_EQ(f.state.npc, 0x1234u);
+		EXPECT_EQ(f.state.run_ctrl, 0u);
+		EXPECT_EQ(f.state.status & kSpuStatusRunning, 0u);
+		EXPECT_EQ(f.state.mfc_tag_completed, 1u << 2);
+		EXPECT_EQ(f.state.mfc_tag_stat, 0xA5u);
+		EXPECT_FALSE(f.state.mfc_tag_stat_valid);
+		EXPECT_FALSE(f.state.mfc_atomic_stat_valid);
+		EXPECT_EQ(f.state.event_status, spevent::SIGNAL_1);
+		EXPECT_FALSE(f.state.event_count);
+		EXPECT_EQ(spu_pending_mfc_count(f.state), 0u);
+		EXPECT_EQ(f.state.mfc_size, 0u);
+	}
+}
+
+TEST(SpuMmio, ProxyBarrierLeavesWriteStateClearedAndNextReadIsSequenceError)
+{
+	Fixture f;
+	f.write(reg::kMfcClassCmd, mfc::BARRIER);
+	std::uint32_t v = 0xFFu;
+	EXPECT_EQ(f.read(reg::kMfcCmdStatus, v), AccessResult::ok);
+	EXPECT_EQ(v, mfcstatus::SEQUENCE_ERROR);
+	EXPECT_EQ(f.state.mfc_prxy_write_state, 0x10u);
+
+	f.arm_command(mfc::BARRIER, 0);
+	v = 0xFFu;
+	EXPECT_EQ(f.read(reg::kMfcCmdStatus, v), AccessResult::ok);
+	EXPECT_EQ(v, mfcstatus::ENQUEUE_SUCCESSFUL);
+	EXPECT_EQ(f.state.mfc_prxy_write_state, 0u);
+
+	v = 0xFFu;
+	EXPECT_EQ(f.read(reg::kMfcCmdStatus, v), AccessResult::ok);
+	EXPECT_EQ(v, mfcstatus::SEQUENCE_ERROR);
+}
+
+TEST(SpuMmio, ProxyBarrierDoesNotDrainPendingSpuMfcWork)
+{
+	Fixture f;
+	std::uint8_t pat[16];
+	for (std::uint32_t i = 0; i < 16; i++)
+	{
+		pat[i] = static_cast<std::uint8_t>(0xC0 + i);
+	}
+	f.state.ls.copy_in(0x1000, pat, sizeof(pat));
+	f.state.mfc_async_enabled = true;
+	spu_write_channel(f.state, spuch::MFC_WR_TAG_UPDATE, mfctag::UPDATE_ANY);
+	spu_write_channel(f.state, spuch::MFC_LSA, 0x1000);
+	spu_write_channel(f.state, spuch::MFC_EAL, 0x00100000);
+	spu_write_channel(f.state, spuch::MFC_SIZE, 16);
+	spu_write_channel(f.state, spuch::MFC_TAGID, 3);
+	spu_write_channel(f.state, spuch::MFC_CMD, mfccmd::PUT);
+	ASSERT_EQ(spu_pending_mfc_count(f.state), 1u);
+
+	f.arm_command(mfc::BARRIER, 0);
+	std::uint32_t v = 0xFFu;
+	EXPECT_EQ(f.read(reg::kMfcCmdStatus, v), AccessResult::ok);
+	EXPECT_EQ(v, mfcstatus::ENQUEUE_SUCCESSFUL);
+	EXPECT_EQ(spu_pending_mfc_count(f.state), 1u);
+	EXPECT_FALSE(f.state.mfc_tag_stat_valid);
+	EXPECT_EQ(f.mem.cptr(0x00100000)[0], 0u);
+
+	EXPECT_EQ(spu_progress_mfc(f.state), 1u);
+	EXPECT_EQ(spu_pending_mfc_count(f.state), 0u);
+	EXPECT_TRUE(f.state.mfc_tag_stat_valid);
+	EXPECT_EQ(f.state.mfc_tag_stat, 1u << 3);
+	EXPECT_EQ(std::memcmp(f.mem.cptr(0x00100000), pat, sizeof(pat)), 0);
+}
+
+TEST(SpuMmio, ProxyPutBarrierThenGetPreservesVisibleByteOrder)
+{
+	Fixture f;
+	std::uint32_t status = 0xFFu;
+	for (std::uint32_t i = 0; i < 16; i++)
+	{
+		f.state.ls.data[0x40 + i] = static_cast<std::uint8_t>(0xD0 + i);
+		f.state.ls.data[0x80 + i] = 0u;
+	}
+	std::memset(f.mem.ptr(0x2000), 0, 16);
+
+	f.arm_command(mfc::PUT, 16, 1, 0x40, 0x2000);
+	EXPECT_EQ(f.read(reg::kMfcCmdStatus, status), AccessResult::ok);
+	EXPECT_EQ(status, mfcstatus::ENQUEUE_SUCCESSFUL);
+
+	f.arm_command(mfc::BARRIER, 0);
+	status = 0xFFu;
+	EXPECT_EQ(f.read(reg::kMfcCmdStatus, status), AccessResult::ok);
+	EXPECT_EQ(status, mfcstatus::ENQUEUE_SUCCESSFUL);
+
+	f.arm_command(mfc::GET, 16, 2, 0x80, 0x2000);
+	status = 0xFFu;
+	EXPECT_EQ(f.read(reg::kMfcCmdStatus, status), AccessResult::ok);
+	EXPECT_EQ(status, mfcstatus::ENQUEUE_SUCCESSFUL);
+	EXPECT_EQ(std::memcmp(f.state.ls.data.data() + 0x80, f.state.ls.data.data() + 0x40, 16), 0);
+	EXPECT_EQ(std::memcmp(f.mem.cptr(0x2000), f.state.ls.data.data() + 0x40, 16), 0);
+}
+
+TEST(SpuMmio, QStatusStaysConstantAcrossProxyBarrierAndPendingWork)
+{
+	Fixture f;
+	std::uint32_t v = 0;
+	EXPECT_EQ(f.read(reg::kMfcQStatus, v), AccessResult::ok);
+	EXPECT_EQ(v, 0x80000008u);
+
+	f.state.mfc_async_enabled = true;
+	std::uint8_t pat[16];
+	for (std::uint32_t i = 0; i < 16; i++)
+	{
+		pat[i] = static_cast<std::uint8_t>(0xE0 + i);
+	}
+	f.state.ls.copy_in(0x1000, pat, sizeof(pat));
+	spu_write_channel(f.state, spuch::MFC_LSA, 0x1000);
+	spu_write_channel(f.state, spuch::MFC_EAL, 0x00100000);
+	spu_write_channel(f.state, spuch::MFC_SIZE, 16);
+	spu_write_channel(f.state, spuch::MFC_TAGID, 4);
+	spu_write_channel(f.state, spuch::MFC_CMD, mfccmd::PUT);
+	ASSERT_EQ(spu_pending_mfc_count(f.state), 1u);
+
+	f.arm_command(mfc::BARRIER, 0);
+	std::uint32_t status = 0xFFu;
+	EXPECT_EQ(f.read(reg::kMfcCmdStatus, status), AccessResult::ok);
+	EXPECT_EQ(status, mfcstatus::ENQUEUE_SUCCESSFUL);
+
+	v = 0;
+	EXPECT_EQ(f.read(reg::kMfcQStatus, v), AccessResult::ok);
+	EXPECT_EQ(v, 0x80000008u);
+}
+
 TEST(SpuMmio, SdcrTAndSdcrTstCommitSuccessfully)
 {
 	for (std::uint32_t cmd : {mfc::SDCRT, mfc::SDCRTST})
