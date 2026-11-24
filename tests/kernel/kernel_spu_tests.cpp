@@ -543,6 +543,126 @@ TEST(DispatchSpu, RawSpuClass2InterruptStatusAndMailbox)
 	EXPECT_EQ(rdu64(mem.raw() + 0x2108), 0u);
 }
 
+TEST(DispatchSpu, RawSpuMailboxStatusLatchesWhenMaskEnabledAfterWrite)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	init_raw_limit(k, mem, 5);
+	const u32 id = create_raw_spu(k, mem, 0x2000);
+
+	ASSERT_TRUE(k.spu_at(id).state->push_out_intr_mailbox(0x1234u));
+	EXPECT_EQ(k.spu_at(id).state->int_stat[1], 0u);
+
+	auto syscall = [&](u32 number, u64 a, u64 b, u64 c, u64 d) {
+		PpuState cstate{mem};
+		cstate.gpr[3] = a;
+		cstate.gpr[4] = b;
+		cstate.gpr[5] = c;
+		cstate.gpr[6] = d;
+		setup_syscall(cstate, number);
+		EXPECT_TRUE(k.dispatch(cstate).handled);
+		return cstate.gpr[3];
+	};
+
+	EXPECT_EQ(syscall(kSysRawSpuSetIntMask, id, 2, spu::int2::kMailbox, 0), kCellOk);
+	k.pump_interrupts();
+	EXPECT_EQ(k.spu_at(id).state->int_stat[1] & spu::int2::kMailbox, spu::int2::kMailbox);
+	EXPECT_EQ(syscall(kSysRawSpuGetIntStat, id, 2, 0x2108, 0), kCellOk);
+	EXPECT_EQ(rdu64(mem.raw() + 0x2108), spu::int2::kMailbox);
+
+	u32 value = 0;
+	ASSERT_TRUE(k.spu_at(id).state->pop_out_intr_mailbox(value));
+	EXPECT_EQ(value, 0x1234u);
+}
+
+TEST(DispatchSpu, Class2StatusRepostsAfterEoiUntilCleared)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	init_raw_limit(k, mem, 5);
+	const u32 id = create_raw_spu(k, mem, 0x2000);
+
+	auto syscall = [&](u32 number, u64 a, u64 b, u64 c, u64 d) {
+		PpuState cstate{mem};
+		cstate.gpr[3] = a;
+		cstate.gpr[4] = b;
+		cstate.gpr[5] = c;
+		cstate.gpr[6] = d;
+		setup_syscall(cstate, number);
+		EXPECT_TRUE(k.dispatch(cstate).handled);
+		return cstate.gpr[3];
+	};
+
+	ASSERT_EQ(syscall(kSysRawSpuCreateInterruptTag, id, 2, 0, 0x2100), kCellOk);
+	const u32 tag = rd32(mem.raw() + 0x2100);
+
+	put32(mem.raw() + 0x4000, 0);
+	put32(mem.raw() + 0x4004, 0x400);
+	put32(mem.raw() + 0x4008, 0);
+	{
+		PpuState c{mem};
+		c.gpr[3] = 0x3000;
+		c.gpr[4] = 0x4000;
+		c.gpr[5] = 0;
+		c.gpr[6] = 0;
+		c.gpr[7] = 100;
+		c.gpr[8] = 0x1000;
+		c.gpr[9] = 0;
+		c.gpr[10] = 0;
+		setup_syscall(c, kSysPpuThreadCreateDebug);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		ASSERT_EQ(c.gpr[3], kCellOk);
+	}
+	const u64 tid = rdu64(mem.raw() + 0x3000);
+	{
+		PpuState c{mem};
+		c.gpr[3] = tid;
+		setup_syscall(c, kSysPpuThreadStart);
+		ASSERT_TRUE(k.dispatch(c).handled);
+		ASSERT_EQ(c.gpr[3], kCellOk);
+	}
+	ASSERT_EQ(syscall(kSysInterruptThreadEstablish, 0x3010, tag, tid, 0), kCellOk);
+	ASSERT_EQ(k.int_serv_count(), 1u);
+
+	ASSERT_EQ(syscall(kSysRawSpuSetIntMask, id, 2, spu::int2::kMailbox, 0), kCellOk);
+	ASSERT_TRUE(k.spu_at(id).state->push_out_intr_mailbox(0x1234u));
+
+	k.pump_interrupts();
+	ASSERT_TRUE(k.int_serv_at(0).executing);
+	EXPECT_EQ(k.int_serv_at(0).pending, 0u);
+	k.pump_interrupts();
+	EXPECT_TRUE(k.int_serv_at(0).executing);
+	EXPECT_EQ(k.int_serv_at(0).pending, 0u);
+
+	auto eoi = [&]() {
+		PpuState c{mem};
+		c.gpr[3] = 0x5a5au;
+		setup_syscall(c, kSysInterruptThreadEoi);
+		const DispatchOutcome out = k.dispatch(c);
+		EXPECT_TRUE(out.handled);
+		EXPECT_EQ(out.result, DispatchResult::InterruptEoi);
+		EXPECT_EQ(c.gpr[3], 0x5a5au);
+	};
+
+	eoi();
+	ASSERT_FALSE(k.int_serv_at(0).executing);
+	k.pump_interrupts();
+	EXPECT_TRUE(k.int_serv_at(0).executing);
+	EXPECT_EQ(k.int_serv_at(0).pending, 0u);
+
+	EXPECT_EQ(syscall(kSysRawSpuSetIntStat, id, 2, spu::int2::kMailbox, 0), kCellOk);
+	u32 value = 0;
+	ASSERT_TRUE(k.spu_at(id).state->pop_out_intr_mailbox(value));
+	EXPECT_EQ(value, 0x1234u);
+
+	eoi();
+	ASSERT_FALSE(k.int_serv_at(0).executing);
+	k.pump_interrupts();
+	EXPECT_FALSE(k.int_serv_at(0).executing);
+	EXPECT_EQ(k.int_serv_at(0).pending, 0u);
+	EXPECT_FALSE(k.thread_at(0).interrupt_armed);
+}
+
 TEST(DispatchSpu, RawSpuSetGetSpuConfig)
 {
 	MemorySpace mem;

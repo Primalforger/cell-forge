@@ -3923,6 +3923,10 @@ TEST(SpuMfc, ClearRestoresReferenceEventResetState)
 	st.event_status = spevent::SIGNAL_1 | spevent::DECREMENTER;
 	st.event_mask = spevent::SIGNAL_1;
 	st.event_count = true;
+	st.int_mask[0] = 0x11;
+	st.int_mask[1] = int2::kMailbox;
+	st.int_stat[0] = 0x22;
+	st.int_stat[1] = int2::kMailbox;
 	st.dec_frozen = true;
 	st.dec_value = 123;
 	st.dec_now = 500;
@@ -3932,6 +3936,10 @@ TEST(SpuMfc, ClearRestoresReferenceEventResetState)
 	EXPECT_EQ(st.event_mask, 0u);
 	EXPECT_EQ(st.event_status, 0u);
 	EXPECT_FALSE(st.event_count);
+	EXPECT_EQ(st.int_mask[0], 0u);
+	EXPECT_EQ(st.int_mask[1], 0u);
+	EXPECT_EQ(st.int_stat[0], 0u);
+	EXPECT_EQ(st.int_stat[1], 0u);
 	EXPECT_FALSE(st.dec_frozen);
 	EXPECT_EQ(st.dec_value, 0u);
 	EXPECT_EQ(st.dec_start_time, 0u);

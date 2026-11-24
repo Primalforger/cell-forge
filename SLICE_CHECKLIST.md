@@ -79,7 +79,7 @@ output now separates normal exit, unsupported import, memory fault, illegal
 instruction, deadlock, and step-limit terminations while retaining the existing
 process exit codes. The suite now exposes unit, component, integration, and
 differential tiers as labeled CTest targets and presets, with counts of 569,
-1,412, 114, and 19 covering all 2,114 existing tests without renaming any of
+1,414, 114, and 19 covering all 2,116 existing tests without renaming any of
 them. Mutation checks sweep PPU/SPU decoder fields, ELF header bounds, 64-bit
 endian round-trips, and SPU status lifecycles. Reusable differential harnesses
 now cover PPU/SPU interpreter-versus-JIT parity and generic CPU-reference frame
@@ -165,11 +165,22 @@ MFC transfers to the RawSPU window now address the target slot's local store for
 accesses; PPU proxy transfers remain on the RAM/RSX path. Bounded pending bulk transfers now drain from both run loops and
 MFC status reads, resident commands gate tag publication, and explicit barrier entries reserve queue slots while hiding all
 tags until older work retires. Proxy barrier commits use the reference's sequentially consistent fence without changing
-guest state. SPU reset now clears the event mask and stamps the decrementer timebase, RawSPU creation publishes that stamp, and list-stall SN events re-arm only after unread stall status is consumed. Full asynchronous MFC completion, transfer shuffling, scheduler timing,
-remaining channel waits, and dedicated parked interrupt-thread loops remain deferred.
+guest state. SPU reset now clears the event mask and interrupt control and stamps the decrementer timebase, RawSPU creation publishes that stamp, and list-stall SN events re-arm only after unread stall status is consumed. Class-2 status now latches an unread interrupt mailbox lazily, remains level-triggered across EOI, and EOI leaves `r3` unchanged. Full asynchronous MFC completion, transfer shuffling, scheduler timing,
+remaining channel waits, live timebase advancement, and dedicated parked interrupt-thread loops remain deferred.
 PPU-05 remains open only for deferred broad VMX parity.
 
 ## Last completed slice
+
+### SPU-06 - Make class-2 mailbox status level-triggered.
+
+- [x] Latched unread interrupt mailbox status into guest-visible class-2 `int_stat` only after the status is masked in.
+- [x] Reposted watched class-2 status after EOI while the status remains unread, capped to one pending or executing invocation.
+- [x] Cleared interrupt mask/status on SPU reset and preserved the EOI handler's `r3`.
+- [x] Added lazy-latch and EOI-repost coverage.
+
+**Verification:** focused `DispatchSpu`, `DispatchInterrupt`, and `SpuMfc` tests passed 178/178 in the default configuration; default full CTest passed 2,116 tests; CPU-only full CTest passed 2,116 tests with four Vulkan tests skipped.
+
+**Acceptance:** met for bounded level-triggered class-2 status delivery and reset state. Full parked interrupt-thread loops, join behavior, PPU class-2 routing, and other deferred SPU-06 work remain out of scope.
 
 ### SPU-06 - Align reset, stall-notify, and decrementer timebase state.
 

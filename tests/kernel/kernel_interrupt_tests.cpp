@@ -192,9 +192,10 @@ TEST(DispatchInterrupt, EstablishValidatesTagThenThread)
 	}
 	{
 		PpuState e{mem};
+		e.gpr[3] = 0x5a5au;
 		setup_syscall(e, kSysInterruptThreadEoi);
 		ASSERT_TRUE(k.dispatch(e).handled);
-		EXPECT_EQ(e.gpr[3], kCellOk);
+		EXPECT_EQ(e.gpr[3], 0x5a5au);
 	}
 }
 
@@ -370,11 +371,12 @@ TEST(DispatchInterrupt, PostedInterruptEntersBoundHandler)
 
 	{
 		PpuState s{mem};
+		s.gpr[3] = 0x5a5au;
 		setup_syscall(s, kSysInterruptThreadEoi);
 		const DispatchOutcome out = k.dispatch(s);
 		EXPECT_TRUE(out.handled);
 		EXPECT_EQ(out.result, DispatchResult::InterruptEoi);
-		EXPECT_EQ(s.gpr[3], kCellOk);
+		EXPECT_EQ(s.gpr[3], 0x5a5au);
 	}
 	EXPECT_FALSE(k.int_serv_at(0).executing);
 	EXPECT_FALSE(k.thread_at(0).interrupt_armed);

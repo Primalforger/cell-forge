@@ -4362,9 +4362,8 @@ DispatchResult PpuKernel::handle_interrupt_thread_establish(ppu::PpuState& s)
 	return DispatchResult::Continue;
 }
 
-DispatchResult PpuKernel::handle_interrupt_thread_eoi(ppu::PpuState& s)
+DispatchResult PpuKernel::handle_interrupt_thread_eoi(ppu::PpuState&)
 {
-	s.gpr[3] = kCellOk;
 	if (current_ >= threads_.size())
 	{
 		return DispatchResult::Continue;
@@ -4452,11 +4451,16 @@ bool PpuKernel::post_interrupt(u32 tag_id)
 		return false;
 	}
 	const s32 si = find_int_serv(tag.handler);
-	if (si < 0 || !int_servs_[static_cast<std::size_t>(si)].alive)
+	if (si < 0)
 	{
 		return false;
 	}
-	++int_servs_[static_cast<std::size_t>(si)].pending;
+	KernelIntServ& serv = int_servs_[static_cast<std::size_t>(si)];
+	if (!serv.alive || serv.pending != 0 || serv.executing)
+	{
+		return false;
+	}
+	++serv.pending;
 	return true;
 }
 
@@ -4488,15 +4492,13 @@ bool PpuKernel::collect_spu_interrupts()
 		{
 			continue;
 		}
-		u64 status = spu.state->int_stat[class_slot];
-		if (spu.state->out_intr_mbox_count != 0)
+		if (spu.state->out_intr_mbox_count != 0 &&
+		    (spu.mask[class_slot] & spu::int2::kMailbox) != 0)
 		{
-			status |= spu::int2::kMailbox;
+			spu.state->set_class_int_stat(1, spu::int2::kMailbox);
 		}
-		const u64 watched = status & spu.mask[class_slot];
-		const u64 newly = watched & ~spu.int_posted[class_slot];
-		spu.int_posted[class_slot] = watched;
-		if (newly != 0 && spu.tag[class_slot] != 0 && post_interrupt(spu.tag[class_slot]))
+		const u64 watched = spu.state->int_stat[class_slot] & spu.mask[class_slot];
+		if (watched != 0 && spu.tag[class_slot] != 0 && post_interrupt(spu.tag[class_slot]))
 		{
 			posted = true;
 		}

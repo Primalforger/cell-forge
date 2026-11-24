@@ -674,6 +674,10 @@ struct SpuState
 		signal_code = 0;
 		interrupt_enabled = false;
 		srr0 = 0;
+		int_mask[0] = 0;
+		int_mask[1] = 0;
+		int_stat[0] = 0;
+		int_stat[1] = 0;
 		event_status = 0;
 		event_mask = 0;
 		event_count = false;

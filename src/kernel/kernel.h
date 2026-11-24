@@ -982,8 +982,6 @@ struct KernelSpu
 	bool isolated = false;            // would come from sys_isolated_spu_create (never here)
 	u32 tag[2] = {0, 0};
 	u64 mask[2] = {0, 0};
-	u64 int_posted[2] = {0, 0};
-
 
 	// The SPU itself, allocated by sys_raw_spu_create and released by
 	// sys_raw_spu_destroy. `state` holds a 256 KiB local store inline, so these
