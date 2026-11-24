@@ -994,6 +994,63 @@ TEST(SpuJit, DifferentialStalledListFenceGate)
 	EXPECT_EQ(std::memcmp(mb.cptr(0x00100020), pat, sizeof(pat)), 0);
 }
 
+TEST(SpuJit, DifferentialBarrierResidencyDrain)
+{
+	const u8 pat[16] = {0xD0, 0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7,
+	                    0xD8, 0xD9, 0xDA, 0xDB, 0xDC, 0xDD, 0xDE, 0xDF};
+	SpuState a;
+	SpuState b;
+	MemorySpace ma;
+	MemorySpace mb;
+	for (SpuState* s : {&a, &b})
+	{
+		MemorySpace& mem = s == &a ? ma : mb;
+		s->attach_memory(&mem);
+		s->mfc_tag_completed = 1u << 2;
+		stage_list_element(mem, 0x5000, 0x80, 16, 0x00100000);
+		stage_list_element(mem, 0x5008, 0, 16, 0x00100010);
+		s->ls.copy_in(0x3000, pat, sizeof(pat));
+		spu_write_channel(*s, spuch::MFC_LSA, 0x3000);
+		spu_write_channel(*s, spuch::MFC_EAL, 0x5000);
+		spu_write_channel(*s, spuch::MFC_SIZE, 16);
+		spu_write_channel(*s, spuch::MFC_TAGID, 2);
+		spu_write_channel(*s, spuch::MFC_CMD, mfccmd::PUTL);
+		spu_write_channel(*s, spuch::MFC_LSA, 0);
+		spu_write_channel(*s, spuch::MFC_EAL, 0);
+		spu_write_channel(*s, spuch::MFC_SIZE, 0);
+		spu_write_channel(*s, spuch::MFC_TAGID, 3);
+		write_prog(*s, {enc3(SpuOpcode::WRCH, 3, spuch::MFC_CMD, 0),
+		                enc3(SpuOpcode::WRCH, 4, spuch::MFC_WR_TAG_UPDATE, 0), 6u});
+		s->r[3] = VRegBuilder().w3(mfccmd::BARRIER_CMD);
+		s->r[4] = VRegBuilder().w3(mfctag::UPDATE_ANY);
+		s->pc = kProg;
+	}
+	ASSERT_TRUE(a.mfc_list_stalled);
+	ASSERT_TRUE(b.mfc_list_stalled);
+
+	const SpuRunResult ri = spu_run(a, 16);
+	const SpuRunResult rj = spu_run_jit(b, 16);
+	expect_same("barrier-residency-drain", ri, rj, a, b);
+	EXPECT_TRUE(ri.halted);
+	EXPECT_EQ(3u, ri.steps);
+	EXPECT_EQ(a.mfc_size, b.mfc_size);
+	EXPECT_EQ(a.mfc_size, 2u);
+	EXPECT_FALSE(a.mfc_tag_stat_valid);
+	EXPECT_FALSE(b.mfc_tag_stat_valid);
+
+	spu_write_channel(a, spuch::MFC_WR_LIST_STALL_ACK, 2);
+	spu_write_channel(b, spuch::MFC_WR_LIST_STALL_ACK, 2);
+	EXPECT_EQ(spu_progress_mfc(a, 1), 1u);
+	EXPECT_EQ(spu_progress_mfc(b, 1), 1u);
+	EXPECT_EQ(a.mfc_size, b.mfc_size);
+	EXPECT_EQ(a.mfc_size, 0u);
+	EXPECT_EQ(a.mfc_tag_stat_valid, b.mfc_tag_stat_valid);
+	EXPECT_EQ(a.mfc_tag_stat, b.mfc_tag_stat);
+	EXPECT_EQ(a.mfc_tag_stat, (1u << 2) | (1u << 3));
+	EXPECT_EQ(std::memcmp(ma.cptr(0x00100000), pat, sizeof(pat)), 0);
+	EXPECT_EQ(std::memcmp(mb.cptr(0x00100000), pat, sizeof(pat)), 0);
+}
+
 TEST(SpuJit, EventStatRdchBlockParity)
 {
 	SpuState a;

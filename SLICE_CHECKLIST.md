@@ -79,7 +79,7 @@ output now separates normal exit, unsupported import, memory fault, illegal
 instruction, deadlock, and step-limit terminations while retaining the existing
 process exit codes. The suite now exposes unit, component, integration, and
 differential tiers as labeled CTest targets and presets, with counts of 569,
-1,381, 114, and 16 covering all 2,080 existing tests without renaming any of
+1,385, 114, and 17 covering all 2,085 existing tests without renaming any of
 them. Mutation checks sweep PPU/SPU decoder fields, ELF header bounds, 64-bit
 endian round-trips, and SPU status lifecycles. Reusable differential harnesses
 now cover PPU/SPU interpreter-versus-JIT parity and generic CPU-reference frame
@@ -167,6 +167,16 @@ decrementer event fidelity, remaining channel waits, and dedicated parked interr
 PPU-05 remains open only for deferred broad VMX parity.
 
 ## Last completed slice
+
+### SPU-06 - Model explicit MFC barrier-command queue residency.
+
+- [x] Enqueued `BARRIER`/`EIEIO`/`SYNC` MFC commands when resident work exists, kept empty-queue barriers as no-ops, and reserved bounded `MFC_Cmd` queue slots for barrier entries.
+- [x] Blocked all tag-status publication behind resident barriers, drained older pending commands before removing a barrier, and delayed later writes until the barrier reaches the head and retires.
+- [x] Added component coverage for queue occupancy, all-tag hiding, later-write blocking, older pending/list ordering, and interpreter/JIT differential parity.
+
+**Verification:** focused MFC/JIT tests passed; default full CTest passed 2,085 tests; CPU-only full CTest passed 2,085 tests with four Vulkan tests skipped.
+
+**Acceptance:** met for explicit barrier-command residency and draining. Proxy barrier/MMIO ordering, transfer shuffling, scheduler timing, full asynchronous MFC behavior, deeper decrementer fidelity, remaining channel waits, and dedicated parked interrupt-thread loops remain deferred.
 
 ### SPU-06 - Fence tag publication for resident MFC commands.
 

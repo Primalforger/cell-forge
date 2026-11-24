@@ -120,10 +120,15 @@ u32 visible_mfc_completed(const SpuState& s)
 	u32 fenced = 0;
 	for (u32 i = 0; i < s.mfc_size; ++i)
 	{
-		if (s.mfc_queue[i].active)
+		if (!s.mfc_queue[i].active)
 		{
-			fenced |= 1u << (s.mfc_queue[i].cmd.tag & 0x1f);
+			continue;
 		}
+		if (s.mfc_queue[i].barrier)
+		{
+			return 0;
+		}
+		fenced |= 1u << (s.mfc_queue[i].cmd.tag & 0x1f);
 	}
 	for (u32 i = 0; i < s.mfc_pending_count; ++i)
 	{
@@ -131,6 +136,43 @@ u32 visible_mfc_completed(const SpuState& s)
 		fenced |= 1u << (pending.cmd.tag & 0x1f);
 	}
 	return s.mfc_tag_completed & ~fenced;
+}
+
+MfcListStall* first_active_mfc_barrier(SpuState& s)
+{
+	for (u32 i = 0; i < s.mfc_size; ++i)
+	{
+		if (s.mfc_queue[i].active && s.mfc_queue[i].barrier)
+		{
+			return &s.mfc_queue[i];
+		}
+	}
+	return nullptr;
+}
+
+bool mfc_barrier_resident(const SpuState& s)
+{
+	for (u32 i = 0; i < s.mfc_size; ++i)
+	{
+		if (s.mfc_queue[i].active && s.mfc_queue[i].barrier)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+bool mfc_barrier_at_head(const SpuState& s, const MfcListStall& barrier)
+{
+	for (u32 i = 0; i < s.mfc_size; ++i)
+	{
+		if (!s.mfc_queue[i].active)
+		{
+			continue;
+		}
+		return &s.mfc_queue[i] == &barrier;
+	}
+	return false;
 }
 
 void publish_list_stall(SpuState& s, const MfcCommand& cmd, u32 ea)
@@ -149,7 +191,7 @@ void sync_mfc_stall_state(SpuState& s)
 	for (u32 i = 0; i < s.mfc_size; ++i)
 	{
 		const MfcListStall& slot = s.mfc_queue[i];
-		if (!slot.active)
+		if (!slot.active || slot.barrier)
 		{
 			continue;
 		}
@@ -180,6 +222,21 @@ bool enqueue_stalled_list(SpuState& s, const MfcCommand& cmd, u32 ea, u32 lsa, u
 	slot.lsa = lsa;
 	slot.bytes_left = bytes_left;
 	sync_mfc_stall_state(s);
+	return true;
+}
+
+bool enqueue_mfc_barrier(SpuState& s, const MfcCommand& cmd)
+{
+	if (s.mfc_size >= s.mfc_queue.size())
+	{
+		return false;
+	}
+	MfcListStall& slot = s.mfc_queue[s.mfc_size++];
+	slot = {};
+	slot.active = true;
+	slot.barrier = true;
+	slot.cmd = cmd;
+	slot.pending_before = s.mfc_pending_count;
 	return true;
 }
 
@@ -709,16 +766,33 @@ void spu_execute_mfc(SpuState& s, const MfcCommand& cmd, bool clear_mfc_param)
 
 void spu_submit_mfc(SpuState& s, const MfcCommand& cmd)
 {
-	if (!s.mfc_async_enabled)
+	const MfcKind kind = classify(cmd.cmd);
+	const bool blocked = mfc_barrier_resident(s);
+	if (kind == MfcKind::Barrier)
 	{
-		spu_execute_mfc(s, cmd);
+		if (s.mfc_size + s.mfc_pending_count == 0)
+		{
+			spu_execute_mfc(s, cmd);
+			return;
+		}
+		if (s.mfc_size + s.mfc_pending_count >= s.mfc_queue.size() || !enqueue_mfc_barrier(s, cmd))
+		{
+			fault(s, false);
+		}
 		return;
 	}
-	const MfcKind kind = classify(cmd.cmd);
-	if (kind != MfcKind::Put && kind != MfcKind::Get)
+	if (!blocked)
 	{
-		spu_execute_mfc(s, cmd);
-		return;
+		if (!s.mfc_async_enabled)
+		{
+			spu_execute_mfc(s, cmd);
+			return;
+		}
+		if (kind != MfcKind::Put && kind != MfcKind::Get)
+		{
+			spu_execute_mfc(s, cmd);
+			return;
+		}
 	}
 	if (s.mfc_pending_count >= s.mfc_pending.size())
 	{
@@ -732,8 +806,7 @@ void spu_submit_mfc(SpuState& s, const MfcCommand& cmd)
 
 u32 spu_progress_mfc(SpuState& s, u32 max_completions)
 {
-	u32 completed = 0;
-	while (completed < max_completions && s.mfc_pending_count != 0)
+	auto execute_pending = [&]()
 	{
 		const MfcPendingCommand pending = s.mfc_pending[s.mfc_pending_head];
 		s.mfc_pending[s.mfc_pending_head] = {};
@@ -743,6 +816,41 @@ u32 spu_progress_mfc(SpuState& s, u32 max_completions)
 		s.pc = pending.issue_pc;
 		spu_execute_mfc(s, pending.cmd, false);
 		s.pc = resume_pc;
+	};
+
+	u32 completed = 0;
+	while (completed < max_completions)
+	{
+		MfcListStall* barrier = first_active_mfc_barrier(s);
+		if (barrier != nullptr && barrier->pending_before != 0)
+		{
+			if (s.mfc_pending_count == 0)
+			{
+				break;
+			}
+			execute_pending();
+			--barrier->pending_before;
+			++completed;
+			continue;
+		}
+		if (barrier != nullptr)
+		{
+			if (!mfc_barrier_at_head(s, *barrier))
+			{
+				break;
+			}
+			const MfcCommand barrier_cmd = barrier->cmd;
+			*barrier = {};
+			compact_mfc_queue(s);
+			complete_command(s, barrier_cmd, false);
+			++completed;
+			continue;
+		}
+		if (s.mfc_pending_count == 0)
+		{
+			break;
+		}
+		execute_pending();
 		++completed;
 	}
 	if (s.mfc_size + s.mfc_pending_count < s.mfc_queue.size())
@@ -977,14 +1085,14 @@ void spu_write_channel(SpuState& s, u32 ch, u32 value)
 		s.mfc_stall_mask &= ~tag_mask;
 		for (u32 i = 0; i < s.mfc_size; ++i)
 		{
-			if (s.mfc_queue[i].active && !s.mfc_queue[i].resumed && s.mfc_queue[i].cmd.tag == tag)
+			if (s.mfc_queue[i].active && !s.mfc_queue[i].barrier && !s.mfc_queue[i].resumed && s.mfc_queue[i].cmd.tag == tag)
 			{
 				s.mfc_queue[i].resumed = true;
 			}
 		}
 		for (u32 i = 0; i < s.mfc_size; ++i)
 		{
-			if (!s.mfc_queue[i].resumed)
+			if (!s.mfc_queue[i].active || s.mfc_queue[i].barrier || !s.mfc_queue[i].resumed)
 			{
 				continue;
 			}

@@ -100,10 +100,12 @@ struct MfcListStall
 {
 	bool active = false;
 	bool resumed = false;
+	bool barrier = false;
 	MfcCommand cmd{};
 	u32 ea = 0;
 	u32 lsa = 0;
 	u32 bytes_left = 0;
+	u32 pending_before = 0;
 };
 
 struct MfcPendingCommand
