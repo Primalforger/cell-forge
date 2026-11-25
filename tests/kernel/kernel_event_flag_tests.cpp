@@ -497,3 +497,32 @@ TEST(SyncRunEventFlag, SingleWaiterSecondAttemptFaultsEperm)
 	EXPECT_EQ(r.exit_code, static_cast<std::int32_t>(0x1D00u + kCellEperm + 4));
 	EXPECT_EQ(r.steps, 48u);
 }
+
+TEST(SyncRunEventFlag, SignalEventFlagWakesBlockedWaiter)
+{
+	MemorySpace mem;
+	ef_attr(mem, 0x1000, kSyncProtocolFifo, kSyncWaiterMultiple);
+	program(mem, 0x400, {
+		lwz(3, 0, 0x2000), li(4, 0b0011), li(5, kEventFlagWaitOr | kEventFlagWaitClear),
+		li(6, 0x4010), li(7, 0), li(11, kSysEventFlagWait), sc_inst(),
+		li(3, 4), li(11, kSysPpuThreadExit), sc_inst(),
+	});
+	program(mem, 0x100, {
+		li(3, 0x2000), li(4, 0x1000), li(5, 0), li(11, kSysEventFlagCreate), sc_inst(),
+		li(3, 0x3000), li(4, 0x400), li(5, 0), li(6, 100), li(7, 0x1000), lis(8, 0x1000), li(9, 0),
+		li(11, kSysPpuThreadCreate), sc_inst(),
+		li(11, kSysPpuThreadYield), sc_inst(),
+		ld(3, 0, 0x3000), li(4, 0x3008), li(11, kSysPpuThreadJoin), sc_inst(),
+		li(11, kSysProcessExit), sc_inst(),
+	});
+	PpuState st{mem};
+	st.nia = 0x100;
+	PpuKernel k;
+
+	const KernelRunResult blocked = k.run(st, 256);
+	EXPECT_TRUE(blocked.deadlock);
+	EXPECT_FALSE(blocked.illegal);
+	ASSERT_TRUE(k.signal_event_flag(1, 0x1));
+	EXPECT_EQ(rdu64(mem.raw() + 0x4010), 0x1u);
+	EXPECT_EQ(k.event_flag_at(0).pattern, 0u);
+}

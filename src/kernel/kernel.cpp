@@ -3515,6 +3515,44 @@ DispatchResult PpuKernel::handle_event_flag_set(ppu::PpuState& s)
 	return DispatchResult::Continue;
 }
 
+bool PpuKernel::signal_event_flag(u32 id, u64 bitptn)
+{
+	const s32 i = find_event_flag(id);
+	if (i < 0)
+	{
+		return false;
+	}
+	KernelEventFlag& f = event_flags_[static_cast<std::size_t>(i)];
+	if ((f.pattern & bitptn) == bitptn)
+	{
+		return true;
+	}
+	f.pattern |= bitptn;
+
+	std::vector<EventFlagWaiter> remaining;
+	remaining.reserve(f.waiters.size());
+	for (const EventFlagWaiter& w : f.waiters)
+	{
+		ppu::PpuState& wt = threads_[w.thread].ctx;
+		u64 result = 0;
+		if (event_flag_check_pattern(f.pattern, wt.gpr[4], static_cast<u32>(wt.gpr[5]), result))
+		{
+			if (w.result_ea != 0)
+			{
+				write_be_u64(wt, w.result_ea, result);
+			}
+			wt.gpr[6] = result;
+			wake_thread(w.thread);
+		}
+		else
+		{
+			remaining.push_back(w);
+		}
+	}
+	f.waiters = std::move(remaining);
+	return true;
+}
+
 DispatchResult PpuKernel::handle_event_flag_clear(ppu::PpuState& s)
 {
 	// sys_event_flag_clear(id, bitptn). NOTE: RPCS3 (subjectively incorrectly)

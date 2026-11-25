@@ -1384,6 +1384,7 @@ public:
 	const KernelEventPort& event_port_at(std::size_t i) const;
 	std::size_t event_flag_count() const;
 	const KernelEventFlag& event_flag_at(std::size_t i) const;
+	bool signal_event_flag(u32 id, u64 bitptn);
 	std::size_t lwmutex_count() const;
 	const KernelLwmutex& lwmutex_at(std::size_t i) const;
 	std::size_t lwcond_count() const;
