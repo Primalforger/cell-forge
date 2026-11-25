@@ -1143,6 +1143,44 @@ TEST(CellSpurs, CreateTasksetInitializesContext)
 	EXPECT_EQ(result, 0x80410910u);
 }
 
+TEST(CellSpurs, LfQueueInitializeWritesQueueLayout)
+{
+	constexpr std::uint32_t kQueue = 0x10000;
+	constexpr std::uint32_t kBuffer = 0x20000;
+	constexpr std::uint32_t kSignal = 0x30000;
+	MemorySpace mem;
+	DeviceRegistry reg;
+	register_cell_spurs_exports(reg);
+	const CallContext ctx{&mem, 0, nullptr, nullptr};
+
+	CallArgs args;
+	args.set(0, kSignal);
+	args.set(1, kQueue);
+	args.set(2, kBuffer);
+	args.set(3, 64);
+	args.set(4, 8);
+	args.set(5, 3);
+
+	std::uint64_t result = 0;
+	ASSERT_TRUE(reg.call("cellSpurs", "_cellSpursLFQueueInitialize", args, ctx, result));
+	EXPECT_EQ(result, kCellOk);
+	EXPECT_EQ(rd32(mem.raw() + kQueue + 0x10), 64u);
+	EXPECT_EQ(rd32(mem.raw() + kQueue + 0x14), 8u);
+	EXPECT_EQ(rdu64(mem.raw() + kQueue + 0x18), kBuffer | 1u);
+	EXPECT_EQ(rd32(mem.raw() + kQueue + 0x20), 0xffffffffu);
+	EXPECT_EQ(rd32(mem.raw() + kQueue + 0x24), 3u);
+	EXPECT_EQ(rd32(mem.raw() + kQueue + 0x28), 0xffffffffu);
+	EXPECT_EQ(mem.raw()[kQueue + 0x30], 0xffu);
+	EXPECT_EQ(mem.raw()[kQueue + 0x31], 0xffu);
+	EXPECT_EQ(mem.raw()[kQueue + 0x50], 0xffu);
+	EXPECT_EQ(mem.raw()[kQueue + 0x51], 0xffu);
+	EXPECT_EQ(rdu64(mem.raw() + kQueue + 0x70), kSignal);
+
+	args.set(5, 4);
+	ASSERT_TRUE(reg.call("cellSpurs", "_cellSpursLFQueueInitialize", args, ctx, result));
+	EXPECT_EQ(result, 0x80410902u);
+}
+
 TEST(CellSpurs, JobChainAttributeInitializeReadsStackArguments)
 {
 	MemorySpace mem;
