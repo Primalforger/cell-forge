@@ -81,6 +81,9 @@ bool is_i7_form(SpuOpcode op)
 	case SpuOpcode::ROTHMI:
 	case SpuOpcode::ROTMAHI:
 	case SpuOpcode::SHLHI:
+	case SpuOpcode::ROTQBYI:
+	case SpuOpcode::ROTQMBYI:
+	case SpuOpcode::SHLQBYI:
 		return true;
 	default:
 		return false;

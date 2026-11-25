@@ -10184,28 +10184,6 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 					performance_.spu_dma_faults += spu.state->dma_counters.faults - dma_before.faults;
 					if (spu.state->memory_fault)
 					{
-						for (u32 dis_pc = 0; dis_pc < 0x40000; dis_pc += 4)
-						{
-							const std::string text =
-							    spu::spu_disassemble(spu.state->ls.read_word(dis_pc), dis_pc);
-							if (dis_pc >= spu.state->illegal_pc - 0x40 ||
-							    text.find("r82") != std::string::npos)
-							{
-								std::fprintf(stderr, "[spu-code] %08x %s\n", dis_pc, text.c_str());
-							}
-						}
-						std::fprintf(stderr, "[spu-regs] r81=0x%08x r82=0x%08x r83=0x%08x r4=0x%08x\n",
-						             spu.state->r[81].u32(3), spu.state->r[82].u32(3),
-						             spu.state->r[83].u32(3), spu.state->r[4].u32(3));
-						const u32 fault_word = spu.state->ls.read_word(spu.state->illegal_pc);
-						std::fprintf(stderr, "[spu-fault] slot=%u pc=0x%08x illegal_pc=0x%08x %s\n",
-						             static_cast<unsigned>(index), spu.state->pc,
-						             spu.state->illegal_pc,
-						             spu::spu_disassemble(fault_word, spu.state->illegal_pc).c_str());
-						std::fprintf(stderr, "[spu-mfc] lsa=0x%04x eah=0x%08x eal=0x%08x size=%u tag=%u\n",
-						             spu.state->mfc_param.lsa, spu.state->mfc_param.eah,
-						             spu.state->mfc_param.eal, spu.state->mfc_param.size,
-						             spu.state->mfc_param.tag);
 						total.memory_fault = true;
 					}
 					active_spu_ = index;
@@ -11228,11 +11206,6 @@ bool PpuKernel::load_and_start_spu_elf(memory::MemorySpace& mem, u32 elf_ea, u32
 	{
 		release_spu(spu);
 		return false;
-	}
-	for (u32 dis_pc = loaded.entry; dis_pc < loaded.entry + 0x40; dis_pc += 4)
-	{
-		std::fprintf(stderr, "[spu-entry] slot=%u %s\n", slot,
-		             spu::spu_disassemble(spu.state->ls.read_word(dis_pc), dis_pc).c_str());
 	}
 	spu.state->r[0].set_u32(3, 0);
 	spu.state->r[1].set_u32(3, 0x3ffb0);

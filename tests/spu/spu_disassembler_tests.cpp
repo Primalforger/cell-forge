@@ -40,6 +40,7 @@ TEST(SpuDisassembler, OpcodeNamesAndOperandForms)
 	EXPECT_EQ(spu_disassemble(0x40911104u), "IL r4,0x2222 raw=0x40911104");
 	EXPECT_EQ(spu_disassemble(0x04ffc386u), "ORI r6,r7,-0x1 raw=0x04ffc386");
 	EXPECT_EQ(spu_disassemble(0x21a00e03u), "WRCH r3,ch=28(OUT_MAILBOX) raw=0x21a00e03");
+	EXPECT_EQ(spu_disassemble(0x3fe128d2u), "SHLQBYI r82,r81,0x04 raw=0x3fe128d2");
 	EXPECT_EQ(spu_disassemble(0x20000108u, 0), "BRZ target=0x00000008 disp=0x2 raw=0x20000108");
 	EXPECT_EQ(spu_disassemble(0xe0818287u), "FMA r4,r5,r6,r7 raw=0xe0818287");
 }
