@@ -351,18 +351,39 @@ TEST(SpuArithmetic, QuadByteShift)
 {
 	SpuState st;
 	const VReg a = VReg::from64(0x0001020304050607ull, 0x08090A0B0C0D0E0Full);
+	const VReg rotated_left = VReg::from64(0x030405060708090Aull, 0x0B0C0D0E0F000102ull);
+	const VReg shifted_left = VReg::from64(0x030405060708090Aull, 0x0B0C0D0E0F000000ull);
+	const VReg rotated_masked = VReg::from64(0x0000000001020304ull, 0x05060708090A0B0Cull);
 	st.r[10] = a;
 
 	run_inst(st, enc_rri(SpuOpcode::ROTQBYI, 11, 10, 0x0003, 7));
-	EXPECT_EQ(st.r[11], VReg::from64(0x0D0E0F0001020304ull, 0x05060708090A0B0Cull));
+	EXPECT_EQ(st.r[11], rotated_left);
 
 	run_inst(st, enc_rri(SpuOpcode::SHLQBYI, 12, 10, 0x0003, 7));
-	EXPECT_EQ(st.r[12], VReg::from64(0x0000000001020304ull, 0x05060708090A0B0Cull));
+	EXPECT_EQ(st.r[12], shifted_left);
 
-	// ROTQBY rotates byte-wise by rb.u32(3) & 0xf (0 == identity).
-	st.r[11] = VReg::from32r(0x00000000);
+	run_inst(st, enc_rri(SpuOpcode::ROTQMBYI, 13, 10, 0x001d, 7));
+	EXPECT_EQ(st.r[13], rotated_masked);
+
+	st.r[11] = VReg::from32r(0x00000003);
+	run_inst(st, enc3(SpuOpcode::SHLQBY, 12, 10, 11));
+	EXPECT_EQ(st.r[12], shifted_left);
 	run_inst(st, enc3(SpuOpcode::ROTQBY, 13, 10, 11));
-	EXPECT_EQ(st.r[13], a);
+	EXPECT_EQ(st.r[13], rotated_left);
+
+	st.r[11] = VReg::from32r(0x00000018);
+	run_inst(st, enc3(SpuOpcode::SHLQBYBI, 12, 10, 11));
+	EXPECT_EQ(st.r[12], shifted_left);
+	run_inst(st, enc3(SpuOpcode::ROTQBYBI, 13, 10, 11));
+	EXPECT_EQ(st.r[13], rotated_left);
+
+	st.r[11] = VReg::from32r(0x000000e8);
+	run_inst(st, enc3(SpuOpcode::ROTQMBYBI, 13, 10, 11));
+	EXPECT_EQ(st.r[13], rotated_masked);
+
+	st.r[11] = VReg::from32r(0xfffffffd);
+	run_inst(st, enc3(SpuOpcode::ROTQMBY, 13, 10, 11));
+	EXPECT_EQ(st.r[13], rotated_masked);
 }
 
 // ---------------------------------------------------------------------------

@@ -772,7 +772,7 @@ bool op_shiftq_rotqby(SpuState& s, const SpuInstruction& op)
 	VReg out;
 	for (unsigned i = 0; i < 16; i++)
 	{
-		out.set_byte(i, a.byte((i + 16 - n) & 0xf));
+		out.set_byte(i, a.byte((i + n) & 0xf));
 	}
 	reg(s, op.rt) = out;
 	return true;
@@ -785,7 +785,7 @@ bool op_shiftq_rotqbybi(SpuState& s, const SpuInstruction& op)
 	VReg out;
 	for (unsigned i = 0; i < 16; i++)
 	{
-		out.set_byte(i, a.byte((i + 16 - n) & 0xf));
+		out.set_byte(i, a.byte((i + n) & 0xf));
 	}
 	reg(s, op.rt) = out;
 	return true;
@@ -798,7 +798,7 @@ bool op_shiftq_rotqbyi(SpuState& s, const SpuInstruction& op)
 	VReg out;
 	for (unsigned i = 0; i < 16; i++)
 	{
-		out.set_byte(i, a.byte((i + 16 - n) & 0xf));
+		out.set_byte(i, a.byte((i + n) & 0xf));
 	}
 	reg(s, op.rt) = out;
 	return true;
@@ -807,12 +807,11 @@ bool op_shiftq_rotqbyi(SpuState& s, const SpuInstruction& op)
 bool op_shiftq_rotqmby(SpuState& s, const SpuInstruction& op)
 {
 	const VReg a = reg(s, op.ra);
-	const s32 n = (0 - word3(s, op.rb)) & 0x1f;
+	const u32 n = (0 - word3(s, op.rb)) & 0x1f;
 	VReg out;
 	for (unsigned i = 0; i < 16; i++)
 	{
-		const u32 src = static_cast<u32>(i) + static_cast<u32>(n);
-		out.set_byte(i, src < 16 ? a.byte(src) : 0);
+		out.set_byte(i, i >= n ? a.byte(i - n) : 0);
 	}
 	reg(s, op.rt) = out;
 	return true;
@@ -821,12 +820,11 @@ bool op_shiftq_rotqmby(SpuState& s, const SpuInstruction& op)
 bool op_shiftq_rotqmbybi(SpuState& s, const SpuInstruction& op)
 {
 	const VReg a = reg(s, op.ra);
-	const s32 n = ((0 - word3(s, op.rb)) >> 3) & 0x1f;
+	const u32 n = (0 - (word3(s, op.rb) >> 3)) & 0x1f;
 	VReg out;
 	for (unsigned i = 0; i < 16; i++)
 	{
-		const u32 src = static_cast<u32>(i) + static_cast<u32>(n);
-		out.set_byte(i, src < 16 ? a.byte(src) : 0);
+		out.set_byte(i, i >= n ? a.byte(i - n) : 0);
 	}
 	reg(s, op.rt) = out;
 	return true;
@@ -835,12 +833,11 @@ bool op_shiftq_rotqmbybi(SpuState& s, const SpuInstruction& op)
 bool op_shiftq_rotqmbyi(SpuState& s, const SpuInstruction& op)
 {
 	const VReg a = reg(s, op.ra);
-	const s32 n = (0 - op.i7u) & 0x1f;
+	const u32 n = (0 - op.i7u) & 0x1f;
 	VReg out;
 	for (unsigned i = 0; i < 16; i++)
 	{
-		const u32 src = static_cast<u32>(i) + static_cast<u32>(n);
-		out.set_byte(i, src < 16 ? a.byte(src) : 0);
+		out.set_byte(i, i >= n ? a.byte(i - n) : 0);
 	}
 	reg(s, op.rt) = out;
 	return true;
@@ -853,7 +850,7 @@ bool op_shiftq_shlqby(SpuState& s, const SpuInstruction& op)
 	VReg out;
 	for (unsigned i = 0; i < 16; i++)
 	{
-		out.set_byte(i, i >= n ? a.byte(i - n) : 0);
+		out.set_byte(i, i + n < 16 ? a.byte(i + n) : 0);
 	}
 	reg(s, op.rt) = out;
 	return true;
@@ -866,7 +863,7 @@ bool op_shiftq_shlqbybi(SpuState& s, const SpuInstruction& op)
 	VReg out;
 	for (unsigned i = 0; i < 16; i++)
 	{
-		out.set_byte(i, i >= n ? a.byte(i - n) : 0);
+		out.set_byte(i, i + n < 16 ? a.byte(i + n) : 0);
 	}
 	reg(s, op.rt) = out;
 	return true;
@@ -879,7 +876,7 @@ bool op_shiftq_shlqbyi(SpuState& s, const SpuInstruction& op)
 	VReg out;
 	for (unsigned i = 0; i < 16; i++)
 	{
-		out.set_byte(i, i >= n ? a.byte(i - n) : 0);
+		out.set_byte(i, i + n < 16 ? a.byte(i + n) : 0);
 	}
 	reg(s, op.rt) = out;
 	return true;

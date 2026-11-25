@@ -1397,6 +1397,8 @@ public:
 	const KernelIntServ& int_serv_at(std::size_t i) const;
 	std::size_t spu_count() const;
 	const KernelSpu& spu_at(std::size_t i) const;
+	bool load_and_start_spu_elf(memory::MemorySpace& mem, u32 elf_ea, u32 arg_ea,
+	                            u32 spu_num);
 	bool spu_limits_set() const;   // sys_spu_initialize has run
 	u32 spu_max_raw() const;       // current max_raw limit from sys_spu_initialize
 	std::size_t mem_alloc_count() const; // live sys_memory_allocate blocks
@@ -2245,6 +2247,7 @@ private:
 	std::vector<KernelIntTag> int_tags_;
 	std::vector<KernelIntServ> int_servs_;
 	std::vector<KernelSpu> spus_;         // raw/isolated spu slots (id == index)
+	std::vector<u64> launched_spu_elfs_;
 	std::size_t active_spu_ = 0;          // last stepped raw spu slot
 	bool spu_initialized_ = false;        // sys_spu_initialize has run
 	u32 spu_max_raw_ = 0;                 // max_raw limit from sys_spu_initialize

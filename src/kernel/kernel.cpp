@@ -11,6 +11,7 @@
 #include "../ppu/interpreter.h"
 #include "../spu/disassembler.h"
 #include "../spu/interpreter.h"
+#include "../spu/loader.h"
 #include "../ppu/loader.h"
 #include "../ppu/state.h"
 #include "../spu/mmio.h"
@@ -880,6 +881,7 @@ void PpuKernel::reset_run_state()
 		release_spu(spu);
 	}
 	spus_.clear();
+	launched_spu_elfs_.clear();
 	spu_initialized_ = false;
 	spu_max_raw_ = 0;
 	reset_memory();
@@ -10182,6 +10184,28 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 					performance_.spu_dma_faults += spu.state->dma_counters.faults - dma_before.faults;
 					if (spu.state->memory_fault)
 					{
+						for (u32 dis_pc = 0; dis_pc < 0x40000; dis_pc += 4)
+						{
+							const std::string text =
+							    spu::spu_disassemble(spu.state->ls.read_word(dis_pc), dis_pc);
+							if (dis_pc >= spu.state->illegal_pc - 0x40 ||
+							    text.find("r82") != std::string::npos)
+							{
+								std::fprintf(stderr, "[spu-code] %08x %s\n", dis_pc, text.c_str());
+							}
+						}
+						std::fprintf(stderr, "[spu-regs] r81=0x%08x r82=0x%08x r83=0x%08x r4=0x%08x\n",
+						             spu.state->r[81].u32(3), spu.state->r[82].u32(3),
+						             spu.state->r[83].u32(3), spu.state->r[4].u32(3));
+						const u32 fault_word = spu.state->ls.read_word(spu.state->illegal_pc);
+						std::fprintf(stderr, "[spu-fault] slot=%u pc=0x%08x illegal_pc=0x%08x %s\n",
+						             static_cast<unsigned>(index), spu.state->pc,
+						             spu.state->illegal_pc,
+						             spu::spu_disassemble(fault_word, spu.state->illegal_pc).c_str());
+						std::fprintf(stderr, "[spu-mfc] lsa=0x%04x eah=0x%08x eal=0x%08x size=%u tag=%u\n",
+						             spu.state->mfc_param.lsa, spu.state->mfc_param.eah,
+						             spu.state->mfc_param.eal, spu.state->mfc_param.size,
+						             spu.state->mfc_param.tag);
 						total.memory_fault = true;
 					}
 					active_spu_ = index;
@@ -11104,6 +11128,126 @@ std::size_t PpuKernel::spu_count() const
 const KernelSpu& PpuKernel::spu_at(std::size_t i) const
 {
 	return spus_.at(i);
+}
+
+bool PpuKernel::load_and_start_spu_elf(memory::MemorySpace& mem, u32 elf_ea, u32 arg_ea,
+                                       u32 spu_num)
+{
+	const u64 launch_key = (static_cast<u64>(elf_ea) << 32) | spu_num;
+	if (std::find(launched_spu_elfs_.begin(), launched_spu_elfs_.end(), launch_key) !=
+	    launched_spu_elfs_.end())
+	{
+		return true;
+	}
+	if (!mem.valid(elf_ea, 52))
+	{
+		return false;
+	}
+	const u8* const header = mem.cptr(elf_ea);
+	const auto be16 = [](const u8* p) {
+		return static_cast<std::uint16_t>((static_cast<std::uint16_t>(p[0]) << 8) |
+		                                  static_cast<std::uint16_t>(p[1]));
+	};
+	const auto be32 = [](const u8* p) {
+		return (static_cast<u32>(p[0]) << 24) | (static_cast<u32>(p[1]) << 16) |
+		       (static_cast<u32>(p[2]) << 8) | static_cast<u32>(p[3]);
+	};
+	if (header[0] != 0x7f || header[1] != 'E' || header[2] != 'L' || header[3] != 'F' ||
+	    header[4] != 1 || header[5] != 2 || be16(header + 16) != 2 || be16(header + 18) != 23 ||
+	    be16(header + 40) != 52 || be16(header + 42) != 32)
+	{
+		return false;
+	}
+	const u32 phoff = be32(header + 28);
+	const std::uint16_t phnum = be16(header + 44);
+	if (phnum == 0 || phnum > 16)
+	{
+		return false;
+	}
+	const u64 table_end = static_cast<u64>(phoff) + static_cast<u64>(phnum) * 32;
+	if (table_end > 0x100000 || !mem.valid(elf_ea, static_cast<u32>(table_end)))
+	{
+		return false;
+	}
+	u32 image_size = static_cast<u32>(table_end);
+	for (std::uint16_t i = 0; i < phnum; ++i)
+	{
+		const u8* const ph = mem.cptr(elf_ea + phoff + static_cast<u32>(i) * 32);
+		if (be32(ph) != 1)
+		{
+			continue;
+		}
+		const u64 end = static_cast<u64>(be32(ph + 4)) + static_cast<u64>(be32(ph + 16));
+		if (end > 0x100000)
+		{
+			return false;
+		}
+		image_size = std::max(image_size, static_cast<u32>(end));
+	}
+	if (!mem.valid(elf_ea, image_size))
+	{
+		return false;
+	}
+	std::vector<u8> image(image_size);
+	std::memcpy(image.data(), mem.cptr(elf_ea), image.size());
+
+	u32 slot = kRawSpuSlotCount;
+	for (u32 candidate = 0; candidate < kRawSpuSlotCount; ++candidate)
+	{
+		bool used = false;
+		for (const KernelSpu& spu : spus_)
+		{
+			if (spu.alive && !spu.isolated && spu.id == candidate)
+			{
+				used = true;
+				break;
+			}
+		}
+		if (!used)
+		{
+			slot = candidate;
+			break;
+		}
+	}
+	if (slot == kRawSpuSlotCount)
+	{
+		return false;
+	}
+	KernelSpu spu;
+	spu.id = slot;
+	spu.alive = true;
+	spu.state = std::make_unique<spu::SpuState>();
+	spu.state->attach_memory(&mem);
+	spu.state->reset_dec(guest_time_ns_);
+	spu.regs = std::make_unique<spu::SpuControlRegisters>(*spu.state, slot);
+	spu.mmio_mem = &mem;
+	mem.attach_mmio(slot, spu.regs.get());
+	mem.attach_local_store(slot, spu.state->ls.data.data());
+	const spu::SpuLoadResult loaded = spu::spu_load_elf(*spu.state, image.data(), image.size());
+	if (!loaded.ok)
+	{
+		release_spu(spu);
+		return false;
+	}
+	for (u32 dis_pc = loaded.entry; dis_pc < loaded.entry + 0x40; dis_pc += 4)
+	{
+		std::fprintf(stderr, "[spu-entry] slot=%u %s\n", slot,
+		             spu::spu_disassemble(spu.state->ls.read_word(dis_pc), dis_pc).c_str());
+	}
+	spu.state->r[0].set_u32(3, 0);
+	spu.state->r[1].set_u32(3, 0x3ffb0);
+	spu.state->r[3].set_u32(3, spu_num);
+	spu.state->r[4].set_u32(2, static_cast<u32>(static_cast<u64>(arg_ea) >> 32));
+	spu.state->r[4].set_u32(3, arg_ea);
+	spu.state->r[5].set_u32(3, 0);
+	if (!spu::spu_try_start(*spu.state))
+	{
+		release_spu(spu);
+		return false;
+	}
+	spus_.push_back(std::move(spu));
+	launched_spu_elfs_.push_back(launch_key);
+	return true;
 }
 
 bool PpuKernel::spu_limits_set() const

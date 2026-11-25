@@ -2,6 +2,7 @@
 
 #include "memory_space.h"
 
+#include <cstdio>
 #include <cstring>
 #include <limits>
 
@@ -1013,6 +1014,10 @@ void spu_write_channel(SpuState& s, u32 ch, u32 value)
 		s.mfc_param_valid = true;
 		break;
 	case spuch::MFC_EAL:
+		if (value >= 0xe0000000u)
+		{
+			std::fprintf(stderr, "[spu-eal] pc=0x%08x value=0x%08x\n", s.pc, value);
+		}
 		s.mfc_param.eal = value;
 		s.mfc_param_valid = true;
 		break;

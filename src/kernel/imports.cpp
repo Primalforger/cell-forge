@@ -74,6 +74,17 @@ constexpr u32 kDwgFsEventFlagBase = 658;
 constexpr u32 kDwgFsEventFlagCount = 5;
 constexpr u32 kDwgFsEventFlagStride = 3;
 constexpr u64 kDwgFsEventFlagWakeBits = 0x1;
+constexpr u32 kDwgSpursKernelElfEa = 0x005c3a80u;
+constexpr u32 kDwgSpursKernelEntry = 0x3050u;
+constexpr u32 kSpursWklFlagEa = 0x6c;
+constexpr u32 kSpursWklSignal1Ea = 0x70;
+constexpr u32 kSpursWklSignal2Ea = 0x78;
+constexpr u32 kSpursWklEnabledEa = 0xb0;
+constexpr u32 kSpursSysSrvPreemptWklIdEa = 0xc0;
+constexpr u32 kSpursWklInfoSysSrvEa = 0xd00;
+constexpr u32 kSpursSysSrvWorkloadLs = 0x100;
+constexpr u32 kSpursSysSrvWorkloadSize = 0x2200;
+constexpr u32 kSpursSpuImgEa = 0xd70;
 
 u32 check_spurs_attribute(const CallContext& ctx, u32 attr)
 {
@@ -753,14 +764,40 @@ u32 write_spurs_fields(const CallContext& ctx, u32 spurs, u32 revision, u32 sdk_
 	                            static_cast<u8>(prefix_size)) ||
 	    !device::guest_write(*ctx.memory, spurs + 0xd8c, prefix_size,
 	                         prefix.data()) ||
-	    !device::guest_write_be64(*ctx.memory, spurs + 0xd20, 0xffffffffffffffffull) ||
-	    !device::guest_write_be64(*ctx.memory, spurs + 0xd28, 0xffffffffffffffffull) ||
+	    !device::guest_write_be32(*ctx.memory, spurs + kSpursWklFlagEa, 0xffffffffu) ||
+	    !device::guest_write_be16(*ctx.memory, spurs + kSpursWklSignal1Ea, 0xffffu) ||
+	    !device::guest_write_be16(*ctx.memory, spurs + kSpursWklSignal2Ea, 0xffffu) ||
+	    !device::guest_write_be32(*ctx.memory, spurs + kSpursWklEnabledEa, 0xffffu) ||
+	    !device::guest_write_be64(*ctx.memory, spurs + kSpursWklInfoSysSrvEa,
+	                              kSpursSysSrvWorkloadLs) ||
+	    !device::guest_write_be32(*ctx.memory, spurs + kSpursWklInfoSysSrvEa + 0x10,
+	                              kSpursSysSrvWorkloadSize) ||
+	    !device::guest_write_u8(*ctx.memory, spurs + kSpursWklInfoSysSrvEa + 0x14, 0xff) ||
+	    !device::guest_write_be64(*ctx.memory, spurs + 0xd20, 0x00000000ffffffffull) ||
+	    !device::guest_write_be64(*ctx.memory, spurs + 0xd28, 0x00000000ffffffffull) ||
+	    !device::guest_write_be32(*ctx.memory, spurs + kSpursSpuImgEa, 0) ||
+	    !device::guest_write_be32(*ctx.memory, spurs + kSpursSpuImgEa + 0x04,
+	                              kDwgSpursKernelEntry) ||
 	    !device::guest_write_u8(*ctx.memory, spurs + 0x74,
 	                            static_cast<u8>((exit_if_no_work ? kSpursFlags1ExitIfNoWork : 0) |
 	                                            (second ? kSpursFlags1ThirtyTwoWorkloads : 0))) ||
 	    !device::guest_write_u8(*ctx.memory, spurs + 0x77, 0xff))
 	{
 		return device::kCellEfault;
+	}
+	for (u32 i = 0; i < 8; ++i)
+	{
+		if (!device::guest_write_u8(*ctx.memory, spurs + kSpursSysSrvPreemptWklIdEa + i, 0xff))
+		{
+			return device::kCellEfault;
+		}
+	}
+	if (ctx.kernel != nullptr && ctx.memory != nullptr)
+	{
+		for (u32 i = 0; i < n_spus; ++i)
+		{
+			ctx.kernel->load_and_start_spu_elf(*ctx.memory, kDwgSpursKernelElfEa, spurs, i);
+		}
 	}
 	return device::kCellOk;
 }
