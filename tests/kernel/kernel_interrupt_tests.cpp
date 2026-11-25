@@ -227,7 +227,7 @@ TEST(SyncRunInterrupt, EstablishAndDisestablishBindsThread)
 	st.nia = 0x100;
 	PpuKernel k;
 
-	const KernelRunResult r = k.run(st, 256);
+	const KernelRunResult r = k.run(st, 512);
 	ASSERT_TRUE(r.exited);
 	EXPECT_FALSE(r.deadlock);
 	EXPECT_FALSE(r.illegal);
@@ -291,13 +291,13 @@ TEST(SyncRunInterrupt, EstablishRejectionsAndRebind)
 	ASSERT_TRUE(r.exited);
 	EXPECT_FALSE(r.deadlock);
 	EXPECT_FALSE(r.illegal);
-	EXPECT_EQ(r.exit_code, 0x2000); EXPECT_EQ(r.steps, 80u);
+	EXPECT_EQ(r.exit_code, 0x2000); EXPECT_EQ(r.steps, 77u);
 	EXPECT_EQ(rdu64(mem.raw() + 0x3030), static_cast<std::uint64_t>(kCellOk));
 	EXPECT_EQ(rdu64(mem.raw() + 0x3038), static_cast<std::uint64_t>(kCellEagain));
 	EXPECT_EQ(rdu64(mem.raw() + 0x3040), static_cast<std::uint64_t>(kCellEstat));
 	EXPECT_EQ(rdu64(mem.raw() + 0x3048), static_cast<std::uint64_t>(kCellOk));
 	EXPECT_EQ(rdu64(mem.raw() + 0x3050), static_cast<std::uint64_t>(kCellOk));
-	EXPECT_EQ(rdu64(mem.raw() + 0x3058), 5u);
+	EXPECT_EQ(rdu64(mem.raw() + 0x3058), 0u);
 	EXPECT_EQ(rdu64(mem.raw() + 0x3060), 6u);
 	ASSERT_EQ(k.int_serv_count(), 2u);              // A (torn down) and B
 	EXPECT_FALSE(k.int_serv_at(0).alive);
@@ -435,4 +435,100 @@ TEST(DispatchInterrupt, InterruptCreateFlagsParkAndRejectJoinable)
 	EXPECT_TRUE(k.thread_at(0).interrupt_parked);
 	EXPECT_EQ(k.thread_at(0).ctx.nia, k.thread_at(0).interrupt_entry);
 	EXPECT_EQ(k.thread_at(0).ctx.gpr[1], k.thread_at(0).interrupt_stack_top);
+}
+
+TEST(DispatchInterrupt, DisestablishByThreadIdFinishesHandler)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	put32(mem.raw() + 0x4000, 0);
+	put32(mem.raw() + 0x4004, 0x400);
+	put32(mem.raw() + 0x4008, 0x7000);
+	{
+		PpuState s{mem};
+		s.gpr[3] = 0x3000;
+		s.gpr[4] = 0x4000;
+		s.gpr[5] = 0;
+		s.gpr[6] = 0;
+		s.gpr[7] = 100;
+		s.gpr[8] = 0x1000;
+		s.gpr[9] = kThreadCreateInterrupt;
+		s.gpr[10] = 0;
+		setup_syscall(s, kSysPpuThreadCreateDebug);
+		ASSERT_TRUE(k.dispatch(s).handled);
+		ASSERT_EQ(s.gpr[3], kCellOk);
+	}
+	const u64 tid = rdu64(mem.raw() + 0x3000);
+	{
+		PpuState s{mem};
+		s.gpr[3] = tid;
+		s.gpr[4] = 0x3010;
+		setup_syscall(s, kSysInterruptThreadDisestablish);
+		const DispatchOutcome out = k.dispatch(s);
+		EXPECT_TRUE(out.handled);
+		EXPECT_EQ(out.result, DispatchResult::Continue);
+		EXPECT_EQ(s.gpr[3], kCellOk);
+	}
+	EXPECT_EQ(rdu64(mem.raw() + 0x3010), 0x7000u);
+	EXPECT_TRUE(k.thread_at(0).exited);
+	EXPECT_FALSE(k.thread_at(0).interrupt_thread);
+	EXPECT_EQ(k.int_serv_count(), 0u);
+	{
+		PpuState s{mem};
+		s.gpr[3] = tid;
+		s.gpr[4] = 0x3018;
+		setup_syscall(s, kSysInterruptThreadDisestablish);
+		ASSERT_TRUE(k.dispatch(s).handled);
+		EXPECT_EQ(s.gpr[3], kCellEsrch);
+	}
+}
+
+TEST(SyncRunInterrupt, DisestablishWaitsForEoiAndFinishesHandler)
+{
+	MemorySpace mem;
+	put32(mem.raw() + 0x4000, 0);
+	put32(mem.raw() + 0x4004, 0x400);
+	put32(mem.raw() + 0x4008, 0x7000);
+	program(mem, 0x400, {
+		li(11, kSysPpuThreadYield), sc_inst(),
+		li(11, kSysInterruptThreadEoi), sc_inst(),
+		li(3, 5), li(11, kSysPpuThreadExit), sc_inst(),
+	});
+	program(mem, 0x100, {
+		li(3, 6), li(4, 5), li(11, kSysSpuInitialize), sc_inst(),
+		li(3, 0x2000), li(11, kSysRawSpuCreate), sc_inst(),
+		lwz(3, 0, 0x2000), li(4, 2), li(5, 0), li(6, 0x2100),
+		li(11, kSysRawSpuCreateInterruptTag), sc_inst(),
+		lwz(3, 0, 0x2000), li(4, 2), li(5, 1), li(6, 0),
+		li(11, kSysRawSpuSetIntMask), sc_inst(),
+		li(3, 0x3000), li(4, 0x4000), li(5, 0), li(6, 0), li(7, 100), li(8, 0x1000),
+		li(9, kThreadCreateInterrupt), li(10, 0), li(11, kSysPpuThreadCreateDebug), sc_inst(),
+		ld(3, 0, 0x3000), li(11, kSysPpuThreadStart), sc_inst(),
+		ld(5, 0, 0x3000), lwz(4, 0, 0x2100), li(3, 0x3010), li(6, 1), li(7, 2),
+		li(11, kSysInterruptThreadEstablish), sc_inst(),
+		lwz(3, 0, 0x2000), li(4, 2), li(5, 1), li(6, 0),
+		li(11, kSysRawSpuSetIntStat), sc_inst(),
+		li(11, kSysPpuThreadYield), sc_inst(),
+		lwz(3, 0, 0x3010), li(4, 0x3020),
+		li(11, kSysInterruptThreadDisestablish), sc_inst(),
+		li(3, 0x2000), li(11, kSysProcessExit), sc_inst(),
+	});
+	PpuState st{mem};
+	st.nia = 0x100;
+	PpuKernel k;
+
+	const KernelRunResult r = k.run(st, 512);
+	ASSERT_TRUE(r.exited);
+	EXPECT_FALSE(r.deadlock);
+	EXPECT_FALSE(r.illegal);
+	EXPECT_EQ(r.exit_code, 0x2000);
+	EXPECT_EQ(rdu64(mem.raw() + 0x3020), 0x7000u);
+	ASSERT_EQ(k.int_serv_count(), 1u);
+	EXPECT_FALSE(k.int_serv_at(0).alive);
+	EXPECT_FALSE(k.int_serv_at(0).joining);
+	ASSERT_EQ(k.int_tag_count(), 1u);
+	EXPECT_EQ(k.int_tag_at(0).handler, 0u);
+	ASSERT_EQ(k.thread_count(), 2u);
+	EXPECT_TRUE(k.thread_at(1).exited);
+	EXPECT_FALSE(k.thread_at(1).interrupt_thread);
 }

@@ -965,6 +965,10 @@ struct KernelIntServ
 	u64 toc = 0;
 	u32 pending = 0;
 	bool executing = false;
+	bool joining = false;
+	bool joiner_blocked = false;
+	u32 joiner = 0;
+	u32 joiner_r13_ea = 0;
 };
 
 // One raw or isolated SPU (ids 150/151/160/161, 233/234), kernel side. The slot
@@ -2034,6 +2038,8 @@ private:
 	bool collect_spu_interrupts();
 	bool arm_interrupt_handler(std::size_t serv_idx);
 	void finish_interrupt_handler(std::size_t thread_idx, std::size_t serv_idx);
+	void finish_interrupt_thread(std::size_t thread_idx, u32 r13_ea, u32 joiner_idx);
+	void complete_interrupt_join(std::size_t serv_idx);
 	s32 find_raw_spu(u32 id) const;     // index into `spus_`, or -1
 	std::size_t live_raw_spu_count() const; // live non-isolated spus (g_raw_spu_ctr)
 	void complete_joins(u32 exited_idx); // resume joiners of an exited thread

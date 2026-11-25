@@ -4403,11 +4403,15 @@ DispatchResult PpuKernel::handle_interrupt_thread_eoi(ppu::PpuState&)
 	for (std::size_t i = 0; i < int_servs_.size(); ++i)
 	{
 		KernelIntServ& v = int_servs_[i];
-		if (!v.alive || v.thread != tid || !v.executing)
+		if (v.thread != tid || !v.executing || (!v.alive && !v.joining))
 		{
 			continue;
 		}
 		finish_interrupt_handler(current_, i);
+		if (v.joining)
+		{
+			complete_interrupt_join(i);
+		}
 		return DispatchResult::InterruptEoi;
 	}
 	return DispatchResult::Continue;
@@ -4416,38 +4420,53 @@ DispatchResult PpuKernel::handle_interrupt_thread_eoi(ppu::PpuState&)
 DispatchResult PpuKernel::handle_interrupt_thread_disestablish(ppu::PpuState& s)
 {
 	// _sys_interrupt_thread_disestablish(u32 ih, u64* r13)
-	const s32 si = find_int_serv(static_cast<u32>(s.gpr[3]));
-	if (si < 0)
-	{
-		s.gpr[3] = kCellEsrch;
-		return DispatchResult::Continue;
-	}
+	const u32 ih = static_cast<u32>(s.gpr[3]);
 	const u32 r13_ptr = static_cast<u32>(s.gpr[4]);
-	if (r13_ptr == 0 || !s.mem.valid(r13_ptr, 8))
+	const s32 si = find_int_serv(ih);
+	if (si >= 0)
 	{
-		s.gpr[3] = kCellEfault;
+		KernelIntServ& v = int_servs_[static_cast<std::size_t>(si)];
+		const s32 thi = find_thread(v.thread);
+		if (thi < 0)
+		{
+			s.gpr[3] = kCellEsrch;
+			return DispatchResult::Continue;
+		}
+		const u32 joiner = current_ < threads_.size() ? current_ : 0;
+		v.alive = false;
+		v.joining = true;
+		v.joiner = joiner;
+		v.joiner_r13_ea = r13_ptr;
+		const s32 ti = find_int_tag(v.tag_id);
+		if (ti >= 0)
+		{
+			int_tags_[static_cast<std::size_t>(ti)].handler = 0;
+		}
+		s.gpr[3] = kCellOk;
+		if (v.executing)
+		{
+			v.joiner_blocked = true;
+			return DispatchResult::Blocked;
+		}
+		complete_interrupt_join(static_cast<std::size_t>(si));
 		return DispatchResult::Continue;
 	}
-	KernelIntServ& v = int_servs_[static_cast<std::size_t>(si)];
-	const s32 thi = find_thread(v.thread);
+	s32 thi = -1;
+	for (std::size_t i = 0; i < threads_.size(); ++i)
+	{
+		if (!threads_[i].exited && threads_[i].id == ih)
+		{
+			thi = static_cast<s32>(i);
+			break;
+		}
+	}
 	if (thi < 0)
 	{
 		s.gpr[3] = kCellEsrch;
 		return DispatchResult::Continue;
 	}
-	if (v.executing)
-	{
-		s.gpr[3] = kCellEbusy;
-		return DispatchResult::Continue;
-	}
 	write_be_u64(s, r13_ptr, threads_[static_cast<std::size_t>(thi)].ctx.gpr[13]);
-	const s32 ti = find_int_tag(v.tag_id);
-	if (ti >= 0)
-	{
-		int_tags_[static_cast<std::size_t>(ti)].handler = 0;
-	}
-	threads_[static_cast<std::size_t>(thi)].interrupt_thread = false;
-	v.alive = false;
+	finish_interrupt_thread(static_cast<std::size_t>(thi), 0, 0);
 	s.gpr[3] = kCellOk;
 	return DispatchResult::Continue;
 }
@@ -4604,6 +4623,68 @@ void PpuKernel::finish_interrupt_handler(std::size_t thread_idx, std::size_t ser
 	}
 	th.interrupt_armed = false;
 	int_servs_[serv_idx].executing = false;
+}
+
+void PpuKernel::finish_interrupt_thread(std::size_t thread_idx, u32 r13_ea, u32 joiner_idx)
+{
+	PpuVirtualThread& th = threads_[thread_idx];
+	if (joiner_idx < threads_.size() && r13_ea != 0)
+	{
+		write_be_u64(threads_[joiner_idx].ctx, r13_ea, th.ctx.gpr[13]);
+	}
+	th.interrupt_thread = false;
+	th.interrupt_parked = false;
+	th.interrupt_armed = false;
+	th.exited = true;
+	const auto it = std::find(ready_.begin(), ready_.end(), static_cast<u32>(thread_idx));
+	if (it != ready_.end())
+	{
+		ready_.erase(it);
+	}
+	complete_joins(static_cast<u32>(thread_idx));
+}
+
+void PpuKernel::complete_interrupt_join(std::size_t serv_idx)
+{
+	KernelIntServ& v = int_servs_[serv_idx];
+	const u32 joiner = v.joiner;
+	const u32 r13_ea = v.joiner_r13_ea;
+	const bool wake_joiner = v.joiner_blocked;
+	const u32 thread_id = v.thread;
+	v.alive = false;
+	v.joining = false;
+	v.joiner_blocked = false;
+	v.joiner = 0;
+	v.joiner_r13_ea = 0;
+	v.pending = 0;
+	const s32 ti = find_int_tag(v.tag_id);
+	if (ti >= 0)
+	{
+		int_tags_[static_cast<std::size_t>(ti)].handler = 0;
+	}
+	const s32 thi = find_thread(thread_id);
+	if (thi >= 0)
+	{
+		finish_interrupt_thread(static_cast<std::size_t>(thi), r13_ea, joiner);
+	}
+	else if (joiner < threads_.size() && r13_ea != 0)
+	{
+		write_be_u64(threads_[joiner].ctx, r13_ea, 0);
+	}
+	if (wake_joiner && joiner < threads_.size() && !threads_[joiner].exited)
+	{
+		PpuVirtualThread& jt = threads_[joiner];
+		jt.ctx.gpr[3] = kCellOk;
+		jt.ctx.nia += 4;
+		jt.ctx.syscall = 0;
+		jt.ctx.halted = false;
+		jt.ctx.blocked = false;
+		const auto it = std::find(ready_.begin(), ready_.end(), joiner);
+		if (it == ready_.end())
+		{
+			ready_.push_back(joiner);
+		}
+	}
 }
 
 void PpuKernel::pump_interrupts()
