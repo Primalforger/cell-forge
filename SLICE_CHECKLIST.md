@@ -78,8 +78,8 @@ relevant-memory, thread, illegal-context, and unresolved-import evidence. CLI
 output now separates normal exit, unsupported import, memory fault, illegal
 instruction, deadlock, and step-limit terminations while retaining the existing
 process exit codes. The suite now exposes unit, component, integration, and
-differential tiers as labeled CTest targets and presets, with counts of 576,
-1,425, 114, and 19 covering all 2,134 existing tests without renaming any of
+differential tiers as labeled CTest targets and presets, with counts of 577,
+1,425, 114, and 19 covering all 2,135 existing tests without renaming any of
 them. Mutation checks sweep PPU/SPU decoder fields, ELF header bounds, 64-bit
 endian round-trips, and SPU status lifecycles. Reusable differential harnesses
 now cover PPU/SPU interpreter-versus-JIT parity and generic CPU-reference frame
@@ -173,10 +173,20 @@ an advanced decrementer. Full asynchronous MFC completion, transfer shuffling, s
 remaining channel waits, and dedicated host command-loop/scanner behavior remain deferred.
 PPU-05 remains open only for deferred broad VMX parity. VSCR transfer is now modeled,
 the first SPURS initialization import is bound, taskset creation initializes the
-guest-visible context, and lock-free queue initialization is available to the local
-commercial title.
+guest-visible context, lock-free queue initialization is available, and task creation
+is registered with the local commercial title.
 
 ## Last completed slice
+
+### SYS-12 - Create SPURS tasks.
+
+- [x] Added `cellSpursCreateTask` with FNID `0xbeb600ac` and the RPCS3 task-id allocation and pending-ready bitset behavior.
+- [x] Initialized task-info ELF, context, argument, and local-store pattern fields from guest memory.
+- [x] Added focused registry and FNID vector coverage.
+
+**Verification:** focused `Fnid` and `CellSpurs` tests passed; full CTest was not run for this slice at the user's request.
+
+**Acceptance:** met for task registration. Actual SPURS task dispatch and execution remain out of scope.
 
 ### SYS-12 - Initialize SPURS lock-free queues.
 

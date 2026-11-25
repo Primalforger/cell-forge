@@ -1181,6 +1181,67 @@ TEST(CellSpurs, LfQueueInitializeWritesQueueLayout)
 	EXPECT_EQ(result, 0x80410902u);
 }
 
+TEST(CellSpurs, CreateTaskInitializesTaskInfo)
+{
+	constexpr std::uint32_t kSpurs = 0x8000;
+	constexpr std::uint32_t kTaskset = 0x10000;
+	constexpr std::uint32_t kPriority = 0x20000;
+	constexpr std::uint32_t kElf = 0x30000;
+	constexpr std::uint32_t kContext = 0x40000;
+	constexpr std::uint32_t kPattern = 0x50000;
+	constexpr std::uint32_t kArgument = 0x60000;
+	constexpr std::uint32_t kTaskId = 0x70000;
+	MemorySpace mem;
+	DeviceRegistry reg;
+	register_cell_spurs_exports(reg);
+	const CallContext ctx{&mem, 0, nullptr, nullptr};
+
+	for (int i = 0; i < 8; ++i)
+	{
+		mem.raw()[kPriority + i] = static_cast<std::uint8_t>(i + 1);
+	}
+	for (int i = 0; i < 16; ++i)
+	{
+		mem.raw()[kArgument + i] = static_cast<std::uint8_t>(0xa0 + i);
+		mem.raw()[kPattern + i] = static_cast<std::uint8_t>(0x10 + i);
+	}
+
+	CallArgs setup;
+	setup.set(0, kSpurs);
+	setup.set(1, kTaskset);
+	setup.set(2, 0x1122334455667788ull);
+	setup.set(3, kPriority);
+	setup.set(4, 8);
+	std::uint64_t result = 0;
+	ASSERT_TRUE(reg.call("cellSpurs", "cellSpursCreateTaskset", setup, ctx, result));
+	ASSERT_EQ(result, kCellOk);
+
+	CallArgs args;
+	args.set(0, kTaskset);
+	args.set(1, kTaskId);
+	args.set(2, kElf);
+	args.set(3, kContext);
+	args.set(4, 0x1800u);
+	args.set(5, kPattern);
+	args.set(6, kArgument);
+	ASSERT_TRUE(reg.call("cellSpurs", "cellSpursCreateTask", args, ctx, result));
+	EXPECT_EQ(result, kCellOk);
+	EXPECT_EQ(rd32(mem.raw() + kTaskId), 0u);
+	EXPECT_EQ(rd32(mem.raw() + kTaskset + 0x20), 0x80000000u);
+	EXPECT_EQ(rd32(mem.raw() + kTaskset + 0x30), 0x80000000u);
+	EXPECT_EQ(rdu64(mem.raw() + kTaskset + 0x80 + 0x10), kElf);
+	EXPECT_EQ(rdu64(mem.raw() + kTaskset + 0x80 + 0x18), kContext | 2u);
+	for (int i = 0; i < 16; ++i)
+	{
+		EXPECT_EQ(mem.raw()[kTaskset + 0x80 + i], static_cast<std::uint8_t>(0xa0 + i));
+		EXPECT_EQ(mem.raw()[kTaskset + 0x80 + 0x20 + i], static_cast<std::uint8_t>(0x10 + i));
+	}
+
+	args.set(3, kContext + 1);
+	ASSERT_TRUE(reg.call("cellSpurs", "cellSpursCreateTask", args, ctx, result));
+	EXPECT_EQ(result, 0x80410910u);
+}
+
 TEST(CellSpurs, JobChainAttributeInitializeReadsStackArguments)
 {
 	MemorySpace mem;

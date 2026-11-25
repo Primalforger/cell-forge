@@ -126,7 +126,7 @@ Only currently backed RawSPU slots are served. The broader decoded slot space re
 
 Default features remain `host-interface` and `vulkan`; the CPU-only preset sets
 `VCPKG_MANIFEST_NO_DEFAULT_FEATURES=ON`. Both configurations run the full
-2,134-test suite. No timing or throughput claims are made here.
+2,135-test suite. No timing or throughput claims are made here.
 
 ## Evidence anchors
 

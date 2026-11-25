@@ -65,6 +65,9 @@ constexpr u32 kSpursSize = 4096;
 constexpr u32 kSpursSize2 = 8192;
 constexpr u32 kSpursTasksetSize = 128 * 50;
 constexpr u32 kSpursLfQueueSize = 128;
+constexpr u32 kSpursTaskInfoBase = 0x80;
+constexpr u32 kSpursTaskInfoSize = 48;
+constexpr u32 kSpursMaxTasks = 128;
 constexpr u8 kSpursFlags1ExitIfNoWork = 0x80;
 constexpr u8 kSpursFlags1ThirtyTwoWorkloads = 0x40;
 
@@ -200,6 +203,103 @@ u32 initialize_spurs_lf_queue(const CallContext& ctx, u32 signal, u32 queue, u32
 	    !device::guest_write_be64(*ctx.memory, queue + 0x70, signal) ||
 	    !device::guest_write_be32(*ctx.memory, queue + 0x78, 0) ||
 	    !device::guest_write_be32(*ctx.memory, queue + 0x7c, 0))
+	{
+		return device::kCellEfault;
+	}
+	return device::kCellOk;
+}
+
+u32 create_spurs_task(const CallContext& ctx, u32 taskset, u32 task_id_ea, u32 elf,
+                      u32 context, u32 size, u32 ls_pattern, u32 argument)
+{
+	if (ctx.memory == nullptr)
+	{
+		return device::kCellEfault;
+	}
+	if (taskset == 0 || elf == 0 || task_id_ea == 0 || argument == 0)
+	{
+		return kSpursTaskErrorNullPointer;
+	}
+	if ((taskset & 127u) != 0 || (elf & 15u) != 0 || (context & 127u) != 0)
+	{
+		return kSpursTaskErrorAlign;
+	}
+	if (context != 0 && size < 1024)
+	{
+		return kSpursTaskErrorInval;
+	}
+	if (!ctx.memory->valid(taskset, kSpursTasksetSize) ||
+	    !ctx.memory->valid(task_id_ea, sizeof(u32)) ||
+	    !ctx.memory->valid(argument, 16) ||
+	    (context != 0 && !ctx.memory->valid(context, size)) ||
+	    (ls_pattern != 0 && !ctx.memory->valid(ls_pattern, 16)))
+	{
+		return device::kCellEfault;
+	}
+	u32 enabled[4] = {};
+	for (u32 i = 0; i < 4; ++i)
+	{
+		if (!device::guest_read_be32(*ctx.memory, taskset + 0x30 + i * 4, enabled[i]))
+		{
+			return device::kCellEfault;
+		}
+	}
+	u32 task_id = kSpursMaxTasks;
+	for (u32 i = 0; i < 4 && task_id == kSpursMaxTasks; ++i)
+	{
+		for (u32 bit = 0; bit < 32; ++bit)
+		{
+			const u32 mask = 0x80000000u >> bit;
+			if ((enabled[i] & mask) == 0)
+			{
+				enabled[i] |= mask;
+				task_id = i * 32 + bit;
+				break;
+			}
+		}
+	}
+	if (task_id == kSpursMaxTasks)
+	{
+		return kSpursTaskErrorAgain;
+	}
+	const u32 entry = taskset + kSpursTaskInfoBase + task_id * kSpursTaskInfoSize;
+	const u32 alloc_ls_blocks =
+	    context != 0 ? (size > 0x3d400u ? 0x7au : ((size - 0x400u) >> 11)) : 0u;
+	std::array<u8, 16> arg_bytes{};
+	std::array<u8, 16> pattern_bytes{};
+	std::array<u8, 16> zero_pattern{};
+	if (!device::guest_read(*ctx.memory, argument, 16, arg_bytes.data()))
+	{
+		return device::kCellEfault;
+	}
+	if (ls_pattern != 0 && !device::guest_read(*ctx.memory, ls_pattern, 16, pattern_bytes.data()))
+	{
+		return device::kCellEfault;
+	}
+	const u8* pattern = ls_pattern != 0 ? pattern_bytes.data() : zero_pattern.data();
+	u32 pending[4] = {};
+	for (u32 i = 0; i < 4; ++i)
+	{
+		if (!device::guest_read_be32(*ctx.memory, taskset + 0x20 + i * 4, pending[i]))
+		{
+			return device::kCellEfault;
+		}
+	}
+	pending[task_id / 32] |= 0x80000000u >> (task_id % 32);
+	for (u32 i = 0; i < 4; ++i)
+	{
+		if (!device::guest_write_be32(*ctx.memory, taskset + 0x20 + i * 4, pending[i]) ||
+		    !device::guest_write_be32(*ctx.memory, taskset + 0x30 + i * 4, enabled[i]))
+		{
+			return device::kCellEfault;
+		}
+	}
+	if (!device::guest_write(*ctx.memory, entry, 16, arg_bytes.data()) ||
+	    !device::guest_write_be64(*ctx.memory, entry + 0x10, elf) ||
+	    !device::guest_write_be64(*ctx.memory, entry + 0x18,
+	                              static_cast<u64>(context) | alloc_ls_blocks) ||
+	    !device::guest_write(*ctx.memory, entry + 0x20, 16, pattern) ||
+	    !device::guest_write_be32(*ctx.memory, task_id_ea, task_id))
 	{
 		return device::kCellEfault;
 	}
@@ -1807,6 +1907,11 @@ void register_cell_spurs_exports(device::DeviceRegistry& registry)
 	        [](const CallContext& ctx, const CallArgs& a) -> u32 {
 		return initialize_spurs_lf_queue(ctx, a.u32_at(0), a.u32_at(1), a.u32_at(2),
 		                                 a.u32_at(3), a.u32_at(4), a.u32_at(5));
+	});
+
+	mod.add("cellSpursCreateTask", [](const CallContext& ctx, const CallArgs& a) -> u32 {
+		return create_spurs_task(ctx, a.u32_at(0), a.u32_at(1), a.u32_at(2), a.u32_at(3),
+		                         a.u32_at(4), a.u32_at(5), a.u32_at(6));
 	});
 
 	const auto spurs_no_op = [](const CallContext&, const CallArgs&) -> u32 {
