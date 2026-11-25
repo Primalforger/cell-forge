@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 
 #include "../../src/memory/memory_space.h"
+#include "../../src/spu/jit/jit.h"
 #include "../../src/spu/mfc.h"
 #include "../../src/spu/mmio.h"
 #include "test_helpers.h"
@@ -119,6 +120,27 @@ void stage_interrupt_vector(SpuState& st, u32 target, u32 signal)
 {
 	st.ls.write_word(0x00, enc_ri16(SpuOpcode::BRA, 0, target >> 2));
 	st.ls.write_word(target, signal);
+}
+
+void stage_deferred_stall_state(SpuState& st, MemorySpace& mem)
+{
+	st.attach_memory(&mem);
+	u8 data[16];
+	for (u32 i = 0; i < 16; i++)
+	{
+		data[i] = static_cast<u8>(0x40 + i);
+	}
+	write_ram(mem, 0x00300000, data, 16);
+	stage_list_element(mem, 0x00200000, 0x80, 16, 0x00300000);
+	stage_interrupt_vector(st, 0x180, 9u);
+	st.event_mask = spevent::DMA_CMD_STALL_NOTIFY;
+	st.mfc_async_enabled = true;
+	st.ls.write_word(0x100, 6u);
+	st.pc = 0x100;
+	st.interrupt_enabled = true;
+	spu_submit_mfc(st, MfcCommand{mfccmd::PUT, 4, 16, 0x1000, 0x00300000, 0});
+	spu_submit_mfc(st, MfcCommand{mfccmd::BARRIER_CMD, 0, 0, 0, 0, 0});
+	spu_submit_mfc(st, MfcCommand{mfccmd::GETL, 5, 16, 0x1000, 0x00200000, 0});
 }
 
 void stage_tag_put_program(SpuState& st)
@@ -4101,4 +4123,47 @@ TEST(SpuMfc, TmFreezeUsesPostCollectionCountAndWrDecUnfreezes)
 	EXPECT_FALSE(st.dec_frozen);
 	EXPECT_EQ(st.event_status & spevent::DECREMENTER, 0u);
 	EXPECT_EQ(spu_read_channel(st, spuch::DEC_R), 100u);
+}
+
+TEST(SpuMfc, DeferredMfcProgressRedispatchesInterrupt)
+{
+	SpuState st;
+	MemorySpace mem;
+	stage_deferred_stall_state(st, mem);
+
+	const SpuRunResult r = spu_run(st, 16);
+	EXPECT_TRUE(r.halted);
+	EXPECT_EQ(r.signal, 9u);
+	EXPECT_EQ(st.pc, 0x184u);
+	EXPECT_EQ(st.srr0, 0x100u);
+	EXPECT_FALSE(st.interrupt_enabled);
+	EXPECT_NE(st.event_status & spevent::DMA_CMD_STALL_NOTIFY, 0u);
+	EXPECT_TRUE(st.event_count);
+	EXPECT_TRUE(st.mfc_list_stalled);
+}
+
+TEST(SpuMfc, DeferredMfcProgressInterruptMatchesJit)
+{
+	SpuState interp;
+	MemorySpace interp_mem;
+	stage_deferred_stall_state(interp, interp_mem);
+	SpuState jit;
+	MemorySpace jit_mem;
+	stage_deferred_stall_state(jit, jit_mem);
+
+	const SpuRunResult ri = spu_run(interp, 16);
+	const SpuRunResult rj = spu_run_jit(jit, 16);
+	EXPECT_EQ(ri.halted, rj.halted);
+	EXPECT_EQ(ri.signal, rj.signal);
+	EXPECT_EQ(ri.steps, rj.steps);
+	EXPECT_EQ(interp.pc, jit.pc);
+	EXPECT_EQ(interp.srr0, jit.srr0);
+	EXPECT_EQ(interp.interrupt_enabled, jit.interrupt_enabled);
+	EXPECT_EQ(interp.event_status, jit.event_status);
+	EXPECT_EQ(interp.event_count, jit.event_count);
+	EXPECT_EQ(interp.event_mask, jit.event_mask);
+	EXPECT_EQ(interp.mfc_list_stalled, jit.mfc_list_stalled);
+	EXPECT_EQ(interp.mfc_stall_ea, jit.mfc_stall_ea);
+	EXPECT_EQ(interp.mfc_stall_lsa, jit.mfc_stall_lsa);
+	EXPECT_EQ(interp.mfc_stall_bytes_left, jit.mfc_stall_bytes_left);
 }

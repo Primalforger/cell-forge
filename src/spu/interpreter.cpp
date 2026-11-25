@@ -188,7 +188,7 @@ bool op_system_stopd(SpuState& s, const SpuInstruction&)
 	return false;
 }
 
-bool try_deliver_interrupt(SpuState& s, u32 next_pc)
+bool deliver_interrupt_internal(SpuState& s, u32 next_pc)
 {
 	if (!s.interrupt_enabled || !s.event_count)
 	{
@@ -222,7 +222,7 @@ void set_interrupt_status(SpuState& s, const SpuInstruction& op)
 		}
 		s.interrupt_enabled = true;
 	}
-	try_deliver_interrupt(s, s.pc);
+	deliver_interrupt_internal(s, s.pc);
 }
 
 template <typename T>
@@ -1273,6 +1273,10 @@ bool op_chan_rdch(SpuState& s, const SpuInstruction& op)
 	else if (op.ra == spuch::MFC_RD_TAG_STAT)
 	{
 		spu_progress_mfc(s);
+		if (deliver_interrupt_internal(s, s.pc + 4))
+		{
+			return false;
+		}
 		if (!s.mfc_tag_stat_valid)
 		{
 			s.set_channel_wait(SpuChannelWaitKind::TagStat);
@@ -1283,6 +1287,10 @@ bool op_chan_rdch(SpuState& s, const SpuInstruction& op)
 	else if (op.ra == spuch::MFC_RD_LIST_STALL)
 	{
 		spu_progress_mfc(s);
+		if (deliver_interrupt_internal(s, s.pc + 4))
+		{
+			return false;
+		}
 		if (!s.mfc_stall_stat_valid)
 		{
 			s.set_channel_wait(SpuChannelWaitKind::ListStall);
@@ -1293,6 +1301,10 @@ bool op_chan_rdch(SpuState& s, const SpuInstruction& op)
 	else if (op.ra == spuch::MFC_RD_ATOMIC_STAT)
 	{
 		spu_progress_mfc(s);
+		if (deliver_interrupt_internal(s, s.pc + 4))
+		{
+			return false;
+		}
 		if (!s.mfc_atomic_stat_valid)
 		{
 			s.set_channel_wait(SpuChannelWaitKind::AtomicStat);
@@ -1332,7 +1344,7 @@ bool op_chan_wrch(SpuState& s, const SpuInstruction& op)
 	const bool event_redispatch = op.ra == spuch::EVENT_MASK_W || op.ra == spuch::EVENT_ACK ||
 	                              op.ra == spuch::MFC_CMD || op.ra == spuch::MFC_WR_LIST_STALL_ACK;
 	spu_write_channel(s, op.ra, reg(s, op.rt).u32(3));
-	if (event_redispatch && !s.halted && try_deliver_interrupt(s, s.pc + 4))
+	if (event_redispatch && !s.halted && deliver_interrupt_internal(s, s.pc + 4))
 	{
 		return false;
 	}
@@ -2562,6 +2574,11 @@ bool dispatch(SpuState& s, const SpuInstruction& op)
 
 namespace cellforge::spu {
 
+bool try_deliver_interrupt(SpuState& s, u32 next_pc)
+{
+	return deliver_interrupt_internal(s, next_pc);
+}
+
 bool spu_try_start(SpuState& state)
 {
 	if (state.status & kSpuStatusRunning)
@@ -2710,7 +2727,13 @@ SpuRunResult spu_run(SpuState& state, u64 max_steps, debug::TraceRecorder* trace
 		}
 		if (result.steps < max_steps || state.channel_waiting())
 		{
-			spu_progress_mfc(state);
+			const u32 completed = spu_progress_mfc(state);
+			if (completed != 0 && result.steps < max_steps && !state.channel_waiting() &&
+			    deliver_interrupt_internal(state, state.pc))
+			{
+				++result.steps;
+				continue;
+			}
 		}
 		if (state.channel_waiting())
 		{

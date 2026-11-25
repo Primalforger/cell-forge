@@ -79,7 +79,7 @@ output now separates normal exit, unsupported import, memory fault, illegal
 instruction, deadlock, and step-limit terminations while retaining the existing
 process exit codes. The suite now exposes unit, component, integration, and
 differential tiers as labeled CTest targets and presets, with counts of 569,
-1,418, 114, and 19 covering all 2,120 existing tests without renaming any of
+1,420, 114, and 19 covering all 2,122 existing tests without renaming any of
 them. Mutation checks sweep PPU/SPU decoder fields, ELF header bounds, 64-bit
 endian round-trips, and SPU status lifecycles. Reusable differential harnesses
 now cover PPU/SPU interpreter-versus-JIT parity and generic CPU-reference frame
@@ -165,11 +165,23 @@ MFC transfers to the RawSPU window now address the target slot's local store for
 accesses; PPU proxy transfers remain on the RAM/RSX path. Bounded pending bulk transfers now drain from both run loops and
 MFC status reads, resident commands gate tag publication, and explicit barrier entries reserve queue slots while hiding all
 tags until older work retires. Proxy barrier commits use the reference's sequentially consistent fence without changing
-guest state. SPU reset now clears the event mask and interrupt control and stamps the decrementer timebase, RawSPU creation publishes that stamp, and list-stall SN events re-arm only after unread stall status is consumed. Class-2 status now latches an unread interrupt mailbox lazily, remains level-triggered across EOI, and EOI leaves `r3` unchanged. Interrupt-created PPU threads now park until establish, reject joinable flags, and run class-2 handlers from their saved context. Disestablish now withdraws the service, accepts a live thread-id fallback, blocks while an executing handler reaches EOI, and writes the joined handler's `r13` to the caller. Full asynchronous MFC completion, transfer shuffling, scheduler timing,
+guest state. SPU reset now clears the event mask and interrupt control and stamps the decrementer timebase, RawSPU creation publishes that stamp, and list-stall SN events re-arm only after unread stall status is consumed. Class-2 status now latches an unread interrupt mailbox lazily, remains level-triggered across EOI, and EOI leaves `r3` unchanged. Interrupt-created PPU threads now park until establish, reject joinable flags, and run class-2 handlers from their saved context. Disestablish now withdraws the service, accepts a live thread-id fallback, blocks while an executing handler reaches EOI, and writes the joined handler's `r13` to the caller. Deferred MFC progress now checks pending masked events before executing the next
+instruction in both `spu_run` and `spu_run_jit`, using the LS:0 vector and saving the next PC in `srr0`. Full asynchronous MFC completion, transfer shuffling, scheduler timing,
 remaining channel waits, live timebase advancement, and dedicated host command-loop/scanner behavior remain deferred.
 PPU-05 remains open only for deferred broad VMX parity.
 
 ## Last completed slice
+
+### SPU-06 - Redispatch interrupts after deferred MFC progress.
+
+- [x] Added a shared interrupt redispatch helper for interpreter and JIT callers.
+- [x] Checked pending interrupt events after deferred MFC progress drains only when a command completed, vectoring through the LS:0 handler with the next PC in `srr0`.
+- [x] Added redispatch after `RDCH` drains MFC status channels in the interpreter.
+- [x] Added direct deferred-progress and interpreter-versus-JIT parity coverage.
+
+**Verification:** focused `SpuMfc`, `SpuJit`, and `KernelSpu` tests passed 214/214 in the default configuration; default full CTest passed 2,122 tests; CPU-only full CTest passed 2,122 tests with four Vulkan tests skipped.
+
+**Acceptance:** met for bounded deferred MFC progress redispatch. Full asynchronous MFC completion, transfer shuffling, scheduler timing, remaining channel waits, live timebase advancement, and dedicated host command-loop/scanner behavior remain out of scope.
 
 ### SPU-06 - Join interrupt handlers on disestablish.
 

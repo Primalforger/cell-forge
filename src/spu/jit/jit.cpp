@@ -1,6 +1,7 @@
 #include "jit.h"
 
 #include "../../ppu/jit/emitter.h"
+#include "../interpreter.h"
 #include "../mfc.h"
 
 #include <cstdio>
@@ -874,7 +875,13 @@ SpuRunResult spu_run_jit(SpuState& state, u64 max_steps)
 		}
 		if (result.steps < max_steps || state.channel_waiting())
 		{
-			spu_progress_mfc(state);
+			const u32 completed = spu_progress_mfc(state);
+			if (completed != 0 && result.steps < max_steps && !state.channel_waiting() &&
+			    try_deliver_interrupt(state, state.pc))
+			{
+				++result.steps;
+				continue;
+			}
 		}
 		if (state.channel_waiting())
 		{

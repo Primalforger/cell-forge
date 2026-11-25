@@ -70,6 +70,8 @@ bool spu_try_stop(SpuState& state);
 // and as the interpreter single-step fallback for the SPU JIT.
 bool spu_step(SpuState& state, debug::TraceRecorder* trace = nullptr, u32 slot = 0);
 
+bool try_deliver_interrupt(SpuState& s, u32 next_pc);
+
 // Executes instructions starting at `state.pc` (instructions are fetched
 // big-endian from the local store). Stops when the SPU halts (STOP/STOPD/H*),
 // hits an unknown or unimplemented instruction, exceeds `max_steps`, or is found
