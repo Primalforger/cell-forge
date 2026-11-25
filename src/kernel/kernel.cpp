@@ -1665,6 +1665,15 @@ DispatchResult PpuKernel::handle_ppu_thread_create_debug(ppu::PpuState& s)
 	const u64 flags = s.gpr[9];
 	const u64 name_ea = s.gpr[10];
 
+	const u32 create_flags = static_cast<u32>(flags) &
+	                         (kThreadCreateJoinable | kThreadCreateInterrupt);
+	if (create_flags == (kThreadCreateJoinable | kThreadCreateInterrupt))
+	{
+		s.gpr[3] = kCellEperm;
+		return DispatchResult::Continue;
+	}
+	const bool interrupt_created = (create_flags & kThreadCreateInterrupt) != 0;
+
 	// param / param->entry may not be null. Struct is {u64 entry; u32 tls}:
 	// `tls`, when non-null, is the pre-built TLS pointer the runtime hands the
 	// child (its r13 value, e.g. a block built by sys 60). The kernel presets
@@ -1768,7 +1777,8 @@ DispatchResult PpuKernel::handle_ppu_thread_create_debug(ppu::PpuState& s)
 	child.id = tid;
 	child.pid = current_pid();
 	child.priority = static_cast<u32>(prio);
-	child.joinable = (flags & kThreadCreateJoinable) != 0;
+	child.joinable = !interrupt_created && (create_flags & kThreadCreateJoinable) != 0;
+	child.interrupt_created = interrupt_created;
 	child.started = false; // created stopped; sys (53) sys_ppu_thread_start runs it
 	child.stack_base = base;
 	child.stack_size = static_cast<u32>(stack_size);
@@ -1793,6 +1803,12 @@ DispatchResult PpuKernel::handle_ppu_thread_create_debug(ppu::PpuState& s)
 		child.ctx.gpr[13] = tls;
 		child.tls_ea = static_cast<u32>(tls);
 		child.tls_external = true;
+	}
+	child.ctx.far_jumps = s.far_jumps;
+	child.ctx.kernel = s.kernel;
+	if (interrupt_created)
+	{
+		copy_interrupt_state(child.interrupt_saved, child.ctx);
 	}
 
 	const u32 idx = static_cast<u32>(threads_.size());
@@ -1823,7 +1839,10 @@ DispatchResult PpuKernel::handle_ppu_thread_start(ppu::PpuState& s)
 		return DispatchResult::Continue;
 	}
 	th.started = true;
-	ready_.push_back(static_cast<u32>(idx));
+	if (!th.interrupt_created)
+	{
+		ready_.push_back(static_cast<u32>(idx));
+	}
 	s.gpr[3] = kCellOk;
 	return DispatchResult::Continue;
 }
@@ -4345,17 +4364,29 @@ DispatchResult PpuKernel::handle_interrupt_thread_establish(ppu::PpuState& s)
 		return DispatchResult::Continue;
 	}
 
+	PpuVirtualThread& th = threads_[static_cast<std::size_t>(thi)];
 	KernelIntServ v;
 	v.alive = true;
 	v.id = next_sync_id_++;
 	v.tag_id = int_tags_[static_cast<std::size_t>(ti)].id;
-	v.thread = threads_[static_cast<std::size_t>(thi)].id;
+	v.thread = th.id;
 	v.arg1 = s.gpr[6];
 	v.arg2 = s.gpr[7];
-	v.entry = threads_[static_cast<std::size_t>(thi)].interrupt_entry;
-	v.toc = threads_[static_cast<std::size_t>(thi)].interrupt_toc;
+	v.entry = th.interrupt_entry;
+	v.toc = th.interrupt_toc;
 	int_tags_[static_cast<std::size_t>(ti)].handler = v.id;
-	threads_[static_cast<std::size_t>(thi)].interrupt_thread = true;
+	th.interrupt_thread = true;
+	if (th.interrupt_created)
+	{
+		const auto it = std::find(ready_.begin(), ready_.end(), static_cast<u32>(thi));
+		if (it != ready_.end())
+		{
+			ready_.erase(it);
+		}
+		copy_interrupt_state(th.ctx, th.interrupt_saved);
+		th.started = true;
+		th.interrupt_parked = true;
+	}
 	write_be_u32(s, ih_ptr, v.id);
 	s.gpr[3] = kCellOk;
 	int_servs_.push_back(v);
@@ -4519,7 +4550,14 @@ bool PpuKernel::arm_interrupt_handler(std::size_t serv_idx)
 	{
 		return false;
 	}
-	copy_interrupt_state(th.interrupt_saved, th.ctx);
+	if (th.interrupt_parked)
+	{
+		copy_interrupt_state(th.ctx, th.interrupt_saved);
+	}
+	else
+	{
+		copy_interrupt_state(th.interrupt_saved, th.ctx);
+	}
 	constexpr u64 kReturnSentinel = 0x10000000ull;
 	th.ctx.lr = kReturnSentinel;
 	th.ctx.nia = v.entry;
@@ -4554,8 +4592,17 @@ bool PpuKernel::arm_interrupt_handler(std::size_t serv_idx)
 
 void PpuKernel::finish_interrupt_handler(std::size_t thread_idx, std::size_t serv_idx)
 {
-	copy_interrupt_state(threads_[thread_idx].ctx, threads_[thread_idx].interrupt_saved);
-	threads_[thread_idx].interrupt_armed = false;
+	PpuVirtualThread& th = threads_[thread_idx];
+	copy_interrupt_state(th.ctx, th.interrupt_saved);
+	if (th.interrupt_parked)
+	{
+		const auto it = std::find(ready_.begin(), ready_.end(), static_cast<u32>(thread_idx));
+		if (it != ready_.end())
+		{
+			ready_.erase(it);
+		}
+	}
+	th.interrupt_armed = false;
 	int_servs_[serv_idx].executing = false;
 }
 

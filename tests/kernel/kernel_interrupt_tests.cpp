@@ -383,3 +383,56 @@ TEST(DispatchInterrupt, PostedInterruptEntersBoundHandler)
 	EXPECT_EQ(k.thread_at(0).ctx.gpr[3], 0u);
 	EXPECT_EQ(k.thread_at(0).ctx.nia, 0x400u);
 }
+
+TEST(DispatchInterrupt, InterruptCreateFlagsParkAndRejectJoinable)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	put32(mem.raw() + 0x4000, 0);
+	put32(mem.raw() + 0x4004, 0x400);
+	put32(mem.raw() + 0x4008, 0);
+
+	auto create = [&](u32 tid_ea, u64 flags) {
+		PpuState s{mem};
+		s.gpr[3] = tid_ea;
+		s.gpr[4] = 0x4000;
+		s.gpr[5] = 0;
+		s.gpr[6] = 0;
+		s.gpr[7] = 100;
+		s.gpr[8] = 0x1000;
+		s.gpr[9] = flags;
+		s.gpr[10] = 0;
+		setup_syscall(s, kSysPpuThreadCreateDebug);
+		EXPECT_TRUE(k.dispatch(s).handled);
+		return s.gpr[3];
+	};
+	auto syscall = [&](u32 number, u64 a, u64 b, u64 c, u64 d) {
+		PpuState s{mem};
+		s.gpr[3] = a;
+		s.gpr[4] = b;
+		s.gpr[5] = c;
+		s.gpr[6] = d;
+		setup_syscall(s, number);
+		EXPECT_TRUE(k.dispatch(s).handled);
+		return s.gpr[3];
+	};
+
+	EXPECT_EQ(create(0x3000, kThreadCreateJoinable | kThreadCreateInterrupt), kCellEperm);
+	EXPECT_EQ(k.thread_count(), 0u);
+	ASSERT_EQ(create(0x3000, kThreadCreateInterrupt), kCellOk);
+	ASSERT_EQ(k.thread_count(), 1u);
+	const u64 tid = rdu64(mem.raw() + 0x3000);
+	EXPECT_FALSE(k.thread_at(0).joinable);
+	EXPECT_TRUE(k.thread_at(0).interrupt_created);
+	EXPECT_FALSE(k.thread_at(0).interrupt_parked);
+	EXPECT_FALSE(k.thread_at(0).started);
+
+	ASSERT_EQ(syscall(kSysInterruptTagCreate, 0x2000, 0, 0, 0), kCellOk);
+	const u32 tag = rd32(mem.raw() + 0x2000);
+	ASSERT_EQ(syscall(kSysInterruptThreadEstablish, 0x3010, tag, tid, 0), kCellOk);
+	EXPECT_TRUE(k.thread_at(0).started);
+	EXPECT_TRUE(k.thread_at(0).interrupt_thread);
+	EXPECT_TRUE(k.thread_at(0).interrupt_parked);
+	EXPECT_EQ(k.thread_at(0).ctx.nia, k.thread_at(0).interrupt_entry);
+	EXPECT_EQ(k.thread_at(0).ctx.gpr[1], k.thread_at(0).interrupt_stack_top);
+}

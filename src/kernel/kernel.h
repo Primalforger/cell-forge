@@ -722,6 +722,8 @@ struct PpuVirtualThread
 	u32 reacquire_locks = 0;
 
 	bool interrupt_thread = false;
+	bool interrupt_created = false;
+	bool interrupt_parked = false;
 	bool interrupt_armed = false;
 	u64 interrupt_entry = 0;
 	u64 interrupt_toc = 0;
