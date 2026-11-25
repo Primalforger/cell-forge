@@ -276,49 +276,14 @@ u64 spurs_stack_arg(const CallContext& ctx, u32 index)
 	return value;
 }
 
-u32 initialize_spurs(const CallContext& ctx, u32 spurs, u32 attr_ea, bool second)
+u32 write_spurs_fields(const CallContext& ctx, u32 spurs, u32 revision, u32 sdk_version,
+                       u32 n_spus, u32 spu_priority, u32 ppu_priority, u32 flags,
+                       u8 exit_if_no_work, u32 prefix_size,
+                       const std::array<u8, kSpursNameMaxLength>& prefix, bool second)
 {
-	const u32 check = check_spurs_attribute(ctx, attr_ea);
-	if (check != device::kCellOk)
-	{
-		return check;
-	}
-	u32 revision = 0;
-	u32 sdk_version = 0;
-	u32 n_spus = 0;
-	u32 spu_priority = 0;
-	u32 ppu_priority = 0;
-	u32 flags = 0;
-	u32 prefix_size = 0;
-	u8 exit_if_no_work = 0;
-	std::array<u8, kSpursNameMaxLength> prefix{};
-	if (!device::guest_read_be32(*ctx.memory, attr_ea + 0x00, revision) ||
-	    !device::guest_read_be32(*ctx.memory, attr_ea + 0x04, sdk_version) ||
-	    !device::guest_read_be32(*ctx.memory, attr_ea + 0x08, n_spus) ||
-	    !device::guest_read_be32(*ctx.memory, attr_ea + 0x0c, spu_priority) ||
-	    !device::guest_read_be32(*ctx.memory, attr_ea + 0x10, ppu_priority) ||
-	    !device::guest_read_u8(*ctx.memory, attr_ea + 0x14, exit_if_no_work) ||
-	    !device::guest_read_be32(*ctx.memory, attr_ea + 0x24, prefix_size) ||
-	    !device::guest_read_be32(*ctx.memory, attr_ea + 0x28, flags))
-	{
-		return device::kCellEfault;
-	}
-	if (revision > 2)
+	if (revision > 2 || prefix_size > kSpursNameMaxLength || n_spus == 0 || n_spus > 8)
 	{
 		return kSpursCoreErrorInval;
-	}
-	if (prefix_size > kSpursNameMaxLength)
-	{
-		return kSpursCoreErrorInval;
-	}
-	if (n_spus == 0 || n_spus > 8)
-	{
-		return kSpursCoreErrorInval;
-	}
-	if (prefix_size != 0 &&
-	    !device::guest_read(*ctx.memory, attr_ea + 0x15, prefix_size, prefix.data()))
-	{
-		return device::kCellEfault;
 	}
 	const u32 spurs_check = check_spurs_context(ctx, spurs, second);
 	if (spurs_check != device::kCellOk)
@@ -351,6 +316,43 @@ u32 initialize_spurs(const CallContext& ctx, u32 spurs, u32 attr_ea, bool second
 		return device::kCellEfault;
 	}
 	return device::kCellOk;
+}
+
+u32 initialize_spurs(const CallContext& ctx, u32 spurs, u32 attr_ea, bool second)
+{
+	const u32 check = check_spurs_attribute(ctx, attr_ea);
+	if (check != device::kCellOk)
+	{
+		return check;
+	}
+	u32 revision = 0;
+	u32 sdk_version = 0;
+	u32 n_spus = 0;
+	u32 spu_priority = 0;
+	u32 ppu_priority = 0;
+	u32 flags = 0;
+	u32 prefix_size = 0;
+	u8 exit_if_no_work = 0;
+	std::array<u8, kSpursNameMaxLength> prefix{};
+	if (!device::guest_read_be32(*ctx.memory, attr_ea + 0x00, revision) ||
+	    !device::guest_read_be32(*ctx.memory, attr_ea + 0x04, sdk_version) ||
+	    !device::guest_read_be32(*ctx.memory, attr_ea + 0x08, n_spus) ||
+	    !device::guest_read_be32(*ctx.memory, attr_ea + 0x0c, spu_priority) ||
+	    !device::guest_read_be32(*ctx.memory, attr_ea + 0x10, ppu_priority) ||
+	    !device::guest_read_u8(*ctx.memory, attr_ea + 0x14, exit_if_no_work) ||
+	    !device::guest_read_be32(*ctx.memory, attr_ea + 0x24, prefix_size) ||
+	    !device::guest_read_be32(*ctx.memory, attr_ea + 0x28, flags))
+	{
+		return device::kCellEfault;
+	}
+	if (prefix_size != 0 &&
+	    !device::guest_read(*ctx.memory, attr_ea + 0x15, prefix_size, prefix.data()))
+	{
+		return device::kCellEfault;
+	}
+	return write_spurs_fields(ctx, spurs, revision, sdk_version, n_spus, spu_priority,
+	                          ppu_priority, flags, exit_if_no_work, prefix_size, prefix,
+	                          second);
 }
 
 } // namespace
@@ -1418,6 +1420,17 @@ void register_cell_spurs_exports(device::DeviceRegistry& registry)
 	mod.add("cellSpursEventFlagWait",
 	        [](const CallContext& ctx, const CallArgs& a) -> u32 {
 		return spurs_event_flag_trywait(ctx, a);
+	});
+
+	mod.add("cellSpursInitialize",
+	        [](const CallContext& ctx, const CallArgs& a) -> u32 {
+		const u32 n_spus = a.u32_at(1);
+		const u32 spu_priority = a.u32_at(2);
+		const u32 ppu_priority = a.u32_at(3);
+		const u8 exit_if_no_work = a.u32_at(4) != 0 ? 1u : 0u;
+		std::array<u8, kSpursNameMaxLength> prefix{};
+		return write_spurs_fields(ctx, a.u32_at(0), 0, 0, n_spus, spu_priority,
+		                          ppu_priority, 0, exit_if_no_work, 0, prefix, false);
 	});
 
 	mod.add("cellSpursInitializeWithAttribute",

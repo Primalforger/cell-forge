@@ -72,7 +72,7 @@ enum class PpuOpcode : u16
 	LSWX, LSWI, STSWX, STSWI,
 	DCBZ, DCBI, DCBF, DCBST, DCBT, DCBTST, ICBI,
 	EIEIO, SYNC, SYNC_L, ISYNC,
-	MFVSCR, MTVSCR, // reserved (out of scope)
+	MFVSCR, MTVSCR,
 	NOP,            // ori r0,r0,0 is decoded as ADDI/ORI; NOP unused placeholder
 
 	// XL-form branch (primary 19)

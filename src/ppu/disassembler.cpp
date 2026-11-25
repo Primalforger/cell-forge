@@ -665,6 +665,14 @@ std::string ppu_disassemble(std::uint32_t word, std::uint64_t pc)
     {
         append_parts(out, ' ', 'f', inst.frd, ",f", inst.fra, ",f", inst.frb, ",f", inst.frc);
     }
+    else if (inst.op == PpuOpcode::MFVSCR)
+    {
+        append_parts(out, ' ', 'v', inst.rd);
+    }
+    else if (inst.op == PpuOpcode::MTVSCR)
+    {
+        append_parts(out, ' ', 'v', inst.rb);
+    }
     else if (is_vector_form(inst.op))
     {
         append_parts(out, ' ', 'v', inst.rd, ",v", inst.ra, ",v", inst.rb);

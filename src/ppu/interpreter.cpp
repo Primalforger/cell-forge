@@ -2994,6 +2994,20 @@ std::array<u64, 2> vr_from_words(const std::array<u32, 4>& w)
 	return {(u64{w[0]} << 32) | w[1], (u64{w[2]} << 32) | w[3]};
 }
 
+bool op_MFVSCR(PpuState& s, const PpuInstruction& op)
+{
+	std::array<u32, 4> words = vr_words(s.vr[op.rd]);
+	words[3] = s.vscr;
+	s.vr[op.rd] = vr_from_words(words);
+	return true;
+}
+
+bool op_MTVSCR(PpuState& s, const PpuInstruction& op)
+{
+	s.vscr = vr_words(s.vr[op.rb])[3] & 0x10001u;
+	return true;
+}
+
 std::array<u8, 16> vr_bytes(const std::array<u64, 2>& v)
 {
 	std::array<u8, 16> out{};
@@ -3585,7 +3599,7 @@ bool dispatch(PpuState& s, const PpuInstruction& op)
 		CASE(LVX); CASE(STVX); CASE(LVLX); CASE(LVRX); CASE(STVLX); CASE(STVRX);
 		CASE(STVEWX);
 		CASE2(EIEIO, op_SYNC); CASE2(SYNC, op_SYNC); CASE2(SYNC_L, op_SYNC); CASE2(ISYNC, op_SYNC);
-		CASE2(MFVSCR, op_NOOP); CASE2(MTVSCR, op_NOOP);
+		CASE(MFVSCR); CASE(MTVSCR);
 		CASE(FADD); CASE(FADDS); CASE(FSUB); CASE(FSUBS);
 		CASE(FMUL); CASE(FMULS); CASE(FDIV); CASE(FDIVS); CASE(FSQRT); CASE(FSQRTS);
 		CASE(FMADD); CASE(FMADDS); CASE(FMSUB); CASE(FMSUBS);

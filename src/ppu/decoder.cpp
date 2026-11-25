@@ -123,6 +123,8 @@ PpuInstruction ppu_decode(u32 w)
 		case 0x18e: i.op = PpuOpcode::VPKSHSS; break;
 		case 0x00c: i.op = PpuOpcode::VMRGHB; break;
 		case 0x208: i.op = PpuOpcode::VMULEUB; break;
+		case 0x604: i.op = PpuOpcode::MFVSCR; break;
+		case 0x644: i.op = PpuOpcode::MTVSCR; break;
 		case 0x04a: i.op = PpuOpcode::VSUBFP; break;
 		case 0x044: case 0x444: i.op = PpuOpcode::VANDC; break;
 		case 0x0c6: case 0x4c6: i.op = PpuOpcode::VCMPEQFP; break;

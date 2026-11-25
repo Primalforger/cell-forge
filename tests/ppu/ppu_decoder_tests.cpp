@@ -278,6 +278,24 @@ TEST(PpuDecoder, VXByteArithmetic)
 	EXPECT_EQ(b.rb, 5u);
 }
 
+TEST(PpuDecoder, VectorStatusControl)
+{
+	const u32 mf = vx_form(0x604, 3, 0, 0);
+	const u32 mt = vx_form(0x644, 0, 0, 2);
+	EXPECT_EQ(mf, 0x10600604u);
+	EXPECT_EQ(mt, 0x10001644u);
+
+	const auto a = ppu_decode(mf);
+	EXPECT_EQ(a.op, PpuOpcode::MFVSCR);
+	EXPECT_EQ(a.xo, 0x604u);
+	EXPECT_EQ(a.rd, 3u);
+
+	const auto b = ppu_decode(mt);
+	EXPECT_EQ(b.op, PpuOpcode::MTVSCR);
+	EXPECT_EQ(b.xo, 0x644u);
+	EXPECT_EQ(b.rb, 2u);
+}
+
 TEST(PpuDecoder, VXSignedHalfwordSaturatingPack)
 {
 	const u32 word = vx_form(0x18e, 3, 4, 5);

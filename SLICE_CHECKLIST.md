@@ -78,8 +78,8 @@ relevant-memory, thread, illegal-context, and unresolved-import evidence. CLI
 output now separates normal exit, unsupported import, memory fault, illegal
 instruction, deadlock, and step-limit terminations while retaining the existing
 process exit codes. The suite now exposes unit, component, integration, and
-differential tiers as labeled CTest targets and presets, with counts of 570,
-1,425, 114, and 19 covering all 2,128 existing tests without renaming any of
+differential tiers as labeled CTest targets and presets, with counts of 574,
+1,425, 114, and 19 covering all 2,132 existing tests without renaming any of
 them. Mutation checks sweep PPU/SPU decoder fields, ELF header bounds, 64-bit
 endian round-trips, and SPU status lifecycles. Reusable differential harnesses
 now cover PPU/SPU interpreter-versus-JIT parity and generic CPU-reference frame
@@ -171,9 +171,30 @@ now advance the decrementer timebase by an opt-in per-instruction step in both r
 retired instruction, the kernel wires its configured step time into running SPUs, and host timebase publication no longer rewinds
 an advanced decrementer. Full asynchronous MFC completion, transfer shuffling, scheduler timing,
 remaining channel waits, and dedicated host command-loop/scanner behavior remain deferred.
-PPU-05 remains open only for deferred broad VMX parity.
+PPU-05 remains open only for deferred broad VMX parity. VSCR transfer is now modeled,
+and the first SPURS initialization import on the local commercial title is bound.
 
 ## Last completed slice
+
+### SYS-12 - Initialize SPURS from the default attribute.
+
+- [x] Added `cellSpursInitialize` with FNID `0xacfc8dbc`, using the Cell SDK wrapper's default revision 0 and SDK version 0 values.
+- [x] Reused the existing attribute-to-context writer so default and attribute-based initialization share validation and guest-memory layout.
+- [x] Added focused registry and FNID vector coverage.
+
+**Verification:** focused `Fnid` and `CellSpurs` tests passed; default full CTest passed 2,132 tests; CPU-only full CTest passed 2,132 tests with four Vulkan tests skipped.
+
+**Acceptance:** met for default SPURS context initialization. Full SPURS scheduling, workload execution, and task completion remain out of scope.
+
+### PPU-05 - Model VSCR transfers for VMX state.
+
+- [x] Decoded `MFVSCR` XO `0x604` and `MTVSCR` XO `0x644` from primary opcode `0x04`.
+- [x] Added `vscr` state, `MTVSCR` writes of the SAT/NJ bits, and `MFVSCR` reads into vector word 3.
+- [x] Added focused decoder, disassembler, and load/store tests.
+
+**Verification:** focused VSCR tests passed 3/3; default full CTest passed 2,132 tests; CPU-only full CTest passed 2,132 tests with four Vulkan tests skipped.
+
+**Acceptance:** met for VSCR transfer. Broader VMX parity and SAT-producing arithmetic remain out of scope.
 
 ### SPU-06 - Advance the decrementer with retired SPU instructions.
 
@@ -431,8 +452,8 @@ skipped.
 
 **Status:** partial. PPU-05 remains active because broad VMX parity is still pending. No
 broad compatibility claim, performance claim, new dependency, runtime coupling, capture
-artifact, benchmark schema change, or speculative opcode was added. VSCR/SAT state is
-outside the modeled subset.
+artifact, benchmark schema change, or speculative opcode was added. VSCR/SAT state was
+outside the modeled subset at this slice; VSCR transfer was added later.
 
 ### PPU-05 (partial) - Implement even unsigned byte low multiply with independent architectural references.
 

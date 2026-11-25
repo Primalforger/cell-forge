@@ -568,6 +568,28 @@ TEST(PpuLoadStore, VectorLoadStore)
 	EXPECT_EQ(s.vr[1][1], 0xdcfe98ba54761032ull);
 }
 
+TEST(PpuLoadStore, VectorStatusControl)
+{
+	MemorySpace mem;
+	PpuState s{mem};
+
+	s.vr[2] = {0x0123456789abcdefull, 0xffffffff00010001ull};
+	auto r = run_inst(s, vx_form(0x644, 0, 0, 2));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.vscr, 0x10001u);
+
+	s.vr[5] = {0x1122334455667788ull, 0x99aabbccddeeff00ull};
+	r = run_inst(s, vx_form(0x604, 5, 0, 0));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.vr[5][0], 0x1122334455667788ull);
+	EXPECT_EQ(s.vr[5][1], 0x99aabbcc00010001ull);
+
+	s.vr[2] = {0ull, 0xffffffff00000000ull};
+	r = run_inst(s, vx_form(0x644, 0, 0, 2));
+	EXPECT_TRUE(executed_ok(r));
+	EXPECT_EQ(s.vscr, 0u);
+}
+
 TEST(PpuLoadStore, VectorLeftRightIndexed)
 {
 	MemorySpace mem;

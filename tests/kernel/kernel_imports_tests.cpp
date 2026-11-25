@@ -1075,6 +1075,37 @@ TEST(CellSpurs, AttributeInitializeWritesXdrLayout)
 	EXPECT_EQ(result, 0x80410711u);
 }
 
+TEST(CellSpurs, InitializeUsesDefaultAttribute)
+{
+	constexpr std::uint32_t kSpurs = 0x8000;
+	MemorySpace mem;
+	DeviceRegistry reg;
+	register_cell_spurs_exports(reg);
+	const CallContext ctx{&mem, 0, nullptr, nullptr};
+
+	CallArgs args;
+	args.set(0, kSpurs);
+	args.set(1, 6);
+	args.set(2, 0x100);
+	args.set(3, 0x200);
+	args.set(4, 1);
+
+	std::uint64_t result = 0;
+	ASSERT_TRUE(reg.call("cellSpurs", "cellSpursInitialize", args, ctx, result));
+	EXPECT_EQ(result, kCellOk);
+	EXPECT_EQ(rd32(mem.raw() + kSpurs + 0xda0), 0u);
+	EXPECT_EQ(rd32(mem.raw() + kSpurs + 0xda4), 0u);
+	EXPECT_EQ(mem.raw()[kSpurs + 0x76], 6u);
+	EXPECT_EQ(rd32(mem.raw() + kSpurs + 0xd80), 0x00000001u);
+	EXPECT_EQ(rd32(mem.raw() + kSpurs + 0xd84), 0x100u);
+	EXPECT_EQ(rd32(mem.raw() + kSpurs + 0xd88), 0x200u);
+	EXPECT_EQ(mem.raw()[kSpurs + 0x74], 0x80u);
+
+	args.set(1, 0);
+	ASSERT_TRUE(reg.call("cellSpurs", "cellSpursInitialize", args, ctx, result));
+	EXPECT_EQ(result, 0x80410702u);
+}
+
 TEST(CellSpurs, JobChainAttributeInitializeReadsStackArguments)
 {
 	MemorySpace mem;

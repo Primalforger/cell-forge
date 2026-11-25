@@ -99,6 +99,7 @@ struct PpuState
 	kernel::PpuKernel* kernel = nullptr;
 
 	std::array<std::array<u64, 2>, 32> vr{};
+	u32 vscr = 0;
 
 	// Set by an export handler that cannot finish synchronously (a far jump
 	// reached a blocking service such as sys_lwcond_wait). The driver stops the
@@ -247,6 +248,7 @@ struct PpuState
 		{
 			reg = {};
 		}
+		vscr = 0;
 	}
 };
 

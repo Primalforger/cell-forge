@@ -72,6 +72,15 @@ TEST(PpuDisassembler, FormatsVectorByteArithmetic)
     EXPECT_TRUE(contains(sub, "VSUBUBS v3,v4,v5"));
 }
 
+TEST(PpuDisassembler, FormatsVectorStatusControl)
+{
+    const std::string mf = ppu_disassemble(vx_form(0x604, 3, 0, 0));
+    EXPECT_TRUE(contains(mf, "MFVSCR v3"));
+
+    const std::string mt = ppu_disassemble(vx_form(0x644, 0, 0, 2));
+    EXPECT_TRUE(contains(mt, "MTVSCR v2"));
+}
+
 TEST(PpuDisassembler, FormatsAliasOpcodeNames)
 {
     const std::string twi = ppu_disassemble(d_form_trap(0x03, 0x10, 4, static_cast<u32>(-1)));
