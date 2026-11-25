@@ -1355,6 +1355,31 @@ TEST(SpuJit, DecRRdchNoWaitParity)
 	EXPECT_EQ(b.r[3].u32(3), 5000u);
 }
 
+TEST(SpuJit, RetiredInstructionDecrementerAdvanceMatchesInterpreter)
+{
+	SpuState a;
+	SpuState b;
+	for (SpuState* s : {&a, &b})
+	{
+		s->r[3] = VRegBuilder().w3(8u);
+		s->dec_step_ns = 1;
+		write_prog(*s, {enc3(SpuOpcode::WRCH, 3, spuch::DEC_W, 0),
+		                enc3(SpuOpcode::A, 2, 2, 2),
+		                enc3(SpuOpcode::A, 2, 2, 2),
+		                enc3(SpuOpcode::A, 2, 2, 2),
+		                enc3(SpuOpcode::RDCH, 4, spuch::DEC_R, 0), 6u});
+		s->pc = kProg;
+	}
+
+	SpuRunResult ri = spu_run(a, 16);
+	SpuRunResult rj = spu_run_jit(b, 16);
+	expect_same("dec-r-advance", ri, rj, a, b);
+	EXPECT_EQ(a.r[4].u32(3), 4u);
+	EXPECT_EQ(b.r[4].u32(3), 4u);
+	EXPECT_EQ(a.dec_now, 6u);
+	EXPECT_EQ(b.dec_now, 6u);
+}
+
 TEST(SpuJit, TagMaskReadParity)
 {
 	SpuState a;

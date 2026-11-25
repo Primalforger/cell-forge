@@ -229,6 +229,7 @@ struct SpuState
 	u32 dec_value = 0;
 	u64 dec_start_time = 0;
 	u64 dec_now = 0;
+	u64 dec_step_ns = 0;
 	bool dec_frozen = false;
 	bool dec_timebase_published = false;
 
@@ -248,6 +249,11 @@ struct SpuState
 		dec_timebase_published = true;
 	}
 
+	void advance_timebase(u64 steps = 1)
+	{
+		dec_now += dec_step_ns * steps;
+	}
+
 	void publish_timebase(u64 now)
 	{
 		if (!dec_timebase_published)
@@ -255,7 +261,7 @@ struct SpuState
 			reset_dec(now);
 			return;
 		}
-		dec_now = now;
+		dec_now = now > dec_now ? now : dec_now;
 	}
 
 	// MFC command parameter registers (WRCH #16..#21).
@@ -689,6 +695,7 @@ struct SpuState
 		dec_value = 0;
 		dec_start_time = 0;
 		dec_now = 0;
+		dec_step_ns = 0;
 		dec_frozen = false;
 		dec_timebase_published = false;
 		mfc_param = {};

@@ -1189,6 +1189,59 @@ TEST(SpuSlotWiring, ARunningSpuCanExecuteSimpleCode)
 	EXPECT_TRUE(true);
 }
 
+TEST(DispatchSpu, StepTimeAdvancesRawSpuDecrementerDuringKernelRun)
+{
+	MemorySpace mem;
+	PpuKernel k;
+	k.set_step_time(1);
+	k.set_quantum(8);
+
+	const std::uint32_t spu_program[] = {
+		spu::testutil::enc_ri16(spu::SpuOpcode::IL, 3, 8u),
+		spu::testutil::enc3(spu::SpuOpcode::WRCH, 3, spu::spuch::DEC_W, 0),
+		spu::testutil::enc3(spu::SpuOpcode::A, 2, 2, 2),
+		spu::testutil::enc3(spu::SpuOpcode::A, 2, 2, 2),
+		spu::testutil::enc3(spu::SpuOpcode::A, 2, 2, 2),
+		spu::testutil::enc3(spu::SpuOpcode::A, 2, 2, 2),
+		spu::testutil::enc3(spu::SpuOpcode::RDCH, 11, spu::spuch::DEC_R, 0),
+		6u,
+	};
+
+	std::vector<std::uint32_t> words{
+		li(3, 6), li(4, 5), li(11, kSysSpuInitialize), sc_inst(),
+		li(3, 0x2000), li(11, kSysRawSpuCreate), sc_inst(),
+		lis(4, 0xE000), ori(4, 4, 0x0000u),
+	};
+	for (std::size_t i = 0; i < sizeof(spu_program) / sizeof(spu_program[0]); ++i)
+	{
+		words.push_back(lis(5, static_cast<std::int16_t>(spu_program[i] >> 16)));
+		words.push_back(ori(5, 5, static_cast<std::uint16_t>(spu_program[i])));
+		words.push_back(stw(5, 4, static_cast<std::int16_t>(i * 4)));
+	}
+	words.push_back(lis(4, 0xE004));
+	words.push_back(ori(4, 4, reg::kSpuRunCntl));
+	words.push_back(li(3, 1));
+	words.push_back(stw(3, 4, 0));
+	words.push_back((18u << 26) | 0x03fffffcu);
+
+	std::uint32_t at = 0x100;
+	for (std::uint32_t word : words)
+	{
+		put32(mem.raw() + at, word);
+		at += 4;
+	}
+
+	PpuState ppu{mem};
+	ppu.nia = 0x100;
+	k.run(ppu, 1024);
+
+	ASSERT_EQ(k.spu_count(), 1u);
+	ASSERT_NE(k.spu_at(0).state.get(), nullptr);
+	EXPECT_EQ(k.spu_at(0).state->r[11].u32(3), 3u);
+	EXPECT_EQ(k.spu_at(0).state->dec_step_ns, 1u);
+	EXPECT_GE(k.spu_at(0).state->dec_now, 1024u);
+}
+
 TEST(SpuSlotWiring, TheKernelDetachesWhatItAttachedOnDestruction)
 {
 	MemorySpace mem;

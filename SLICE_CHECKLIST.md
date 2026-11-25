@@ -78,8 +78,8 @@ relevant-memory, thread, illegal-context, and unresolved-import evidence. CLI
 output now separates normal exit, unsupported import, memory fault, illegal
 instruction, deadlock, and step-limit terminations while retaining the existing
 process exit codes. The suite now exposes unit, component, integration, and
-differential tiers as labeled CTest targets and presets, with counts of 569,
-1,420, 114, and 19 covering all 2,122 existing tests without renaming any of
+differential tiers as labeled CTest targets and presets, with counts of 570,
+1,425, 114, and 19 covering all 2,128 existing tests without renaming any of
 them. Mutation checks sweep PPU/SPU decoder fields, ELF header bounds, 64-bit
 endian round-trips, and SPU status lifecycles. Reusable differential harnesses
 now cover PPU/SPU interpreter-versus-JIT parity and generic CPU-reference frame
@@ -166,11 +166,25 @@ accesses; PPU proxy transfers remain on the RAM/RSX path. Bounded pending bulk t
 MFC status reads, resident commands gate tag publication, and explicit barrier entries reserve queue slots while hiding all
 tags until older work retires. Proxy barrier commits use the reference's sequentially consistent fence without changing
 guest state. SPU reset now clears the event mask and interrupt control and stamps the decrementer timebase, RawSPU creation publishes that stamp, and list-stall SN events re-arm only after unread stall status is consumed. Class-2 status now latches an unread interrupt mailbox lazily, remains level-triggered across EOI, and EOI leaves `r3` unchanged. Interrupt-created PPU threads now park until establish, reject joinable flags, and run class-2 handlers from their saved context. Disestablish now withdraws the service, accepts a live thread-id fallback, blocks while an executing handler reaches EOI, and writes the joined handler's `r13` to the caller. Deferred MFC progress now checks pending masked events before executing the next
-instruction in both `spu_run` and `spu_run_jit`, using the LS:0 vector and saving the next PC in `srr0`. Full asynchronous MFC completion, transfer shuffling, scheduler timing,
-remaining channel waits, live timebase advancement, and dedicated host command-loop/scanner behavior remain deferred.
+instruction in both `spu_run` and `spu_run_jit`, using the LS:0 vector and saving the next PC in `srr0`. Retired SPU instructions
+now advance the decrementer timebase by an opt-in per-instruction step in both run loops; block execution charges one step per
+retired instruction, the kernel wires its configured step time into running SPUs, and host timebase publication no longer rewinds
+an advanced decrementer. Full asynchronous MFC completion, transfer shuffling, scheduler timing,
+remaining channel waits, and dedicated host command-loop/scanner behavior remain deferred.
 PPU-05 remains open only for deferred broad VMX parity.
 
 ## Last completed slice
+
+### SPU-06 - Advance the decrementer with retired SPU instructions.
+
+- [x] Added an opt-in per-instruction timebase step to `SpuState` and advanced `dec_now` after every retired interpreter and JIT instruction, including JIT block runs and interpreter fallbacks.
+- [x] Kept host timebase publication monotonic so a later guest stamp does not rewind an already-advanced decrementer.
+- [x] Wired the kernel's configured step time into each SPU slice before publication.
+- [x] Verified plain decrement reads, event-stat underflow, frozen decrement behavior, monotonic publication, reset state, JIT parity, and kernel-driven dispatch.
+
+**Verification:** focused timebase tests passed 8/8 in the default configuration; default full CTest passed 2,128 tests; CPU-only full CTest passed 2,128 tests with four Vulkan tests skipped.
+
+**Acceptance:** met for deterministic per-instruction decrementer advancement. Full asynchronous MFC completion, transfer shuffling, scheduler timing, remaining channel waits, and dedicated host command-loop/scanner behavior remain out of scope.
 
 ### SPU-06 - Redispatch interrupts after deferred MFC progress.
 
@@ -2207,7 +2221,7 @@ matches the CPU reference within the documented tolerance, and a
 direct and JIT-parity coverage; `MFC_SDCRT` and `MFC_SDCRTST` no-ops and `MFC_SDCRZ` zero-fill have
 direct and JIT-parity coverage; `EVENT_STAT` RCHCNT collection of hidden lost-reservation and decrementer
 events and `BISLED` collection of those events have direct and JIT-parity coverage. Full-faithful completion still requires event-mask fidelity, real MFC queue
-  occupancy/completion/stall state, remaining mailbox/event/wait semantics, live decrementer timebase, dedicated parked PPU interrupt-thread loops,
+  occupancy/completion/stall state, remaining mailbox/event/wait semantics, deeper decrementer timebase fidelity, dedicated parked PPU interrupt-thread loops,
   mid-batch status publication, and emulator-generated golden trace evidence.
 - [ ] SPU-07 — Add a shared SPU IR used by interpreter, CPU JIT, and future CUDA
   translation rather than maintaining separate semantic paths.

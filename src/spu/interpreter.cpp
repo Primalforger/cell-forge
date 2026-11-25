@@ -2732,6 +2732,7 @@ SpuRunResult spu_run(SpuState& state, u64 max_steps, debug::TraceRecorder* trace
 			    deliver_interrupt_internal(state, state.pc))
 			{
 				++result.steps;
+				state.advance_timebase();
 				continue;
 			}
 		}
@@ -2753,6 +2754,7 @@ SpuRunResult spu_run(SpuState& state, u64 max_steps, debug::TraceRecorder* trace
 			continue;
 		}
 		result.steps++;
+		state.advance_timebase();
 	}
 	result.illegal = state.illegal;
 	result.memory_fault = state.memory_fault;

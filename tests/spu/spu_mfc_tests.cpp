@@ -122,6 +122,21 @@ void stage_interrupt_vector(SpuState& st, u32 target, u32 signal)
 	st.ls.write_word(target, signal);
 }
 
+void stage_dec_program(SpuState& st, u32 value, u32 channel, u32 fillers)
+{
+	st.r[3] = VRegBuilder().w3(value);
+	st.ls.write_word(0x100, enc3(SpuOpcode::WRCH, 3, spuch::DEC_W, 0));
+	const u32 add = enc3(SpuOpcode::A, 2, 2, 2);
+	for (u32 i = 0; i < fillers; i++)
+	{
+		st.ls.write_word(0x104 + 4 * i, add);
+	}
+	st.ls.write_word(0x104 + 4 * fillers, enc3(SpuOpcode::RDCH, 11, channel, 0));
+	st.ls.write_word(0x108 + 4 * fillers, 6u);
+	st.pc = 0x100;
+	st.dec_step_ns = 1;
+}
+
 void stage_deferred_stall_state(SpuState& st, MemorySpace& mem)
 {
 	st.attach_memory(&mem);
@@ -2283,6 +2298,74 @@ TEST(SpuMfc, AcknowledgingTmWhileMaskedFreezesTheDecrementer)
 	EXPECT_EQ(spu_read_channel(st, spuch::DEC_R), 100u);
 }
 
+TEST(SpuMfc, RetiredInstructionsDecrementSpuDecWithoutManualDecNow)
+{
+	SpuState st;
+	stage_dec_program(st, 8u, spuch::DEC_R, 3);
+
+	const SpuRunResult r = spu_run(st, 16);
+	EXPECT_TRUE(r.halted);
+	EXPECT_EQ(r.signal, 6u);
+	EXPECT_EQ(r.steps, 6u);
+	EXPECT_EQ(st.r[11].u32(3), 4u);
+	EXPECT_EQ(st.dec_now, 6u);
+	EXPECT_EQ(st.dec_start_time, 0u);
+}
+
+TEST(SpuMfc, RetiredInstructionsRaiseTmOnEventStat)
+{
+	SpuState st;
+	spu_write_channel(st, spuch::EVENT_MASK_W, spevent::DECREMENTER);
+	stage_dec_program(st, 4u, spuch::EVENT_STAT, 4);
+
+	const SpuRunResult r = spu_run(st, 16);
+	EXPECT_TRUE(r.halted);
+	EXPECT_EQ(r.signal, 6u);
+	EXPECT_EQ(st.r[11].u32(3) & spevent::DECREMENTER, spevent::DECREMENTER);
+	EXPECT_NE(st.event_status & spevent::DECREMENTER, 0u);
+	EXPECT_EQ(st.dec_now, 7u);
+}
+
+TEST(SpuMfc, PublishTimebaseDoesNotRewindAdvancedDecrementer)
+{
+	SpuState st;
+	st.reset_dec(100u);
+	st.dec_step_ns = 1;
+	st.advance_timebase(5);
+	st.publish_timebase(101u);
+
+	EXPECT_EQ(st.dec_now, 105u);
+	st.publish_timebase(104u);
+	EXPECT_EQ(st.dec_now, 105u);
+	st.reset_dec(7u);
+	EXPECT_EQ(st.dec_now, 7u);
+}
+
+TEST(SpuMfc, FrozenDecrementerIgnoresRetiredStepAdvance)
+{
+	SpuState st;
+	spu_write_channel(st, spuch::EVENT_MASK_W, spevent::DECREMENTER);
+	spu_write_channel(st, spuch::DEC_W, 5000);
+	st.dec_now = 6000;
+	ASSERT_NE(spu_read_channel(st, spuch::EVENT_STAT) & spevent::DECREMENTER, 0u);
+	spu_write_channel(st, spuch::EVENT_MASK_W, 0);
+	spu_write_channel(st, spuch::EVENT_ACK, spevent::DECREMENTER);
+	ASSERT_TRUE(st.dec_frozen);
+	const u32 frozen = spu_read_channel(st, spuch::DEC_R);
+
+	st.ls.write_word(0x100, enc3(SpuOpcode::A, 2, 2, 2));
+	st.ls.write_word(0x104, enc3(SpuOpcode::RDCH, 11, spuch::DEC_R, 0));
+	st.ls.write_word(0x108, 6u);
+	st.pc = 0x100;
+	st.dec_step_ns = 1;
+
+	const SpuRunResult r = spu_run(st, 8);
+	EXPECT_TRUE(r.halted);
+	EXPECT_EQ(r.signal, 6u);
+	EXPECT_EQ(st.r[11].u32(3), frozen);
+	EXPECT_EQ(st.dec_now, 6003u);
+}
+
 // ---------------------------------------------------------------------------
 // Interpreter integration: real instructions issue DMA
 // ---------------------------------------------------------------------------
@@ -3952,6 +4035,7 @@ TEST(SpuMfc, ClearRestoresReferenceEventResetState)
 	st.dec_frozen = true;
 	st.dec_value = 123;
 	st.dec_now = 500;
+	st.dec_step_ns = 7;
 
 	st.clear();
 
@@ -3966,6 +4050,7 @@ TEST(SpuMfc, ClearRestoresReferenceEventResetState)
 	EXPECT_EQ(st.dec_value, 0u);
 	EXPECT_EQ(st.dec_start_time, 0u);
 	EXPECT_EQ(st.dec_now, 0u);
+	EXPECT_EQ(st.dec_step_ns, 0u);
 	EXPECT_FALSE(st.dec_timebase_published);
 	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), 0u);
 	EXPECT_EQ(spu_channel_count(st, spuch::EVENT_STAT), 0u);

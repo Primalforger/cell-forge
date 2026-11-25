@@ -10128,6 +10128,7 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 					// The decrementer counts against the guest's virtual clock, the
 					// same timebase the PPU timers use, so an SPU that runs for a
 					// quantum sees time advance with it.
+					spu.state->dec_step_ns = step_time_ns_;
 					spu.state->publish_timebase(guest_time_ns_);
 					spu.state->trace = &trace_;
 					spu.state->trace_slot = static_cast<u32>(index);

@@ -880,6 +880,7 @@ SpuRunResult spu_run_jit(SpuState& state, u64 max_steps)
 			    try_deliver_interrupt(state, state.pc))
 			{
 				++result.steps;
+				state.advance_timebase();
 				continue;
 			}
 		}
@@ -929,6 +930,7 @@ SpuRunResult spu_run_jit(SpuState& state, u64 max_steps)
 			if (spu_step(state))
 			{
 				result.steps++;
+				state.advance_timebase();
 			}
 			continue;
 		}
@@ -944,6 +946,7 @@ SpuRunResult spu_run_jit(SpuState& state, u64 max_steps)
 				if (spu_step(state))
 				{
 					result.steps++;
+					state.advance_timebase();
 				}
 				continue;
 			}
@@ -961,11 +964,14 @@ SpuRunResult spu_run_jit(SpuState& state, u64 max_steps)
 					break;
 				}
 				result.steps++;
+				state.advance_timebase();
 			}
 			continue;
 		}
 
-		result.steps += run_block(*blk, state, result.steps);
+		const u64 block_steps = run_block(*blk, state, result.steps);
+		result.steps += block_steps;
+		state.advance_timebase(block_steps);
 	}
 
 	result.illegal = state.illegal;
