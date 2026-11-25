@@ -882,6 +882,8 @@ struct KernelEventFlag
 	s32 type = static_cast<s32>(kSyncWaiterSingle);
 	u64 name = 0;
 	u64 pattern = 0;
+	u64 pending_bits = 0;
+	u32 pending_count = 0;
 	std::vector<EventFlagWaiter> waiters; // blocked sys_event_flag_wait (FIFO)
 };
 
@@ -1385,6 +1387,7 @@ public:
 	std::size_t event_flag_count() const;
 	const KernelEventFlag& event_flag_at(std::size_t i) const;
 	bool signal_event_flag(u32 id, u64 bitptn);
+	bool signal_event_flag_pending(u32 id, u64 bitptn);
 	std::size_t lwmutex_count() const;
 	const KernelLwmutex& lwmutex_at(std::size_t i) const;
 	std::size_t lwcond_count() const;

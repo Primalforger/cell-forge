@@ -130,7 +130,7 @@ u32 check_spurs_context(const CallContext& ctx, u32 spurs, bool second)
 }
 
 u32 create_spurs_taskset(const CallContext& ctx, u32 spurs, u32 taskset, u64 args,
-                         u32 priority_ea, u8 enable_clear_ls)
+                         u32 priority_ea, u8 enable_clear_ls, u32 max_contention)
 {
 	if (ctx.memory == nullptr)
 	{
@@ -176,16 +176,14 @@ u32 create_spurs_taskset(const CallContext& ctx, u32 spurs, u32 taskset, u64 arg
 	}
 	const u32 wid = 0;
 	const u32 workload = spurs + 0xb00 + wid * 0x20;
-	std::uint16_t signal = 0;
 	u32 enabled = 0;
-	if (!device::guest_read_be16(*ctx.memory, spurs + 0x70, signal) ||
-	    !device::guest_read_be32(*ctx.memory, spurs + 0xb0, enabled))
+	if (!device::guest_read_be32(*ctx.memory, spurs + 0xb0, enabled))
 	{
 		return device::kCellEfault;
 	}
-	signal |= static_cast<std::uint16_t>(0x8000u >> wid);
 	enabled |= 0x80000000u >> wid;
-	if (!device::guest_write_be16(*ctx.memory, spurs + 0x70, signal) ||
+	if (!device::guest_write_u8(*ctx.memory, spurs + 0x50 + wid,
+	                            static_cast<u8>(std::min(max_contention, 8u))) ||
 	    !device::guest_write_u8(*ctx.memory, spurs + 0x80 + wid, 2) ||
 	    !device::guest_write_be32(*ctx.memory, spurs + 0xb0, enabled) ||
 	    !device::guest_write_be64(*ctx.memory, workload, 0x200) ||
@@ -402,6 +400,23 @@ u32 signal_spurs_task_from_queue(const CallContext& ctx, u32 queue)
 	{
 		return device::kCellEfault;
 	}
+	u64 spurs_address = 0;
+	u32 wid = 0;
+	std::uint16_t workload_signal = 0;
+	if (!device::guest_read_be64(mem, taskset + 0x60, spurs_address) ||
+	    spurs_address == 0 || spurs_address > 0xffffffffull ||
+	    !device::guest_read_be32(mem, taskset + 0x74, wid) || wid >= 16 ||
+	    !device::guest_read_be16(mem, static_cast<u32>(spurs_address) + 0x70,
+	                             workload_signal))
+	{
+		return device::kCellEfault;
+	}
+	workload_signal |= static_cast<std::uint16_t>(0x8000u >> wid);
+	if (!device::guest_write_be16(mem, static_cast<u32>(spurs_address) + 0x70,
+	                              workload_signal))
+	{
+		return device::kCellEfault;
+	}
 	u32 selected = kSpursMaxTasks;
 	u32 pending_word = 0;
 	u32 running_word = 0;
@@ -447,8 +462,8 @@ u32 signal_spurs_task_from_queue(const CallContext& ctx, u32 queue)
 	{
 		for (u32 i = 0; i < kDwgFsEventFlagCount; ++i)
 		{
-			ctx.kernel->signal_event_flag(kDwgFsEventFlagBase + i * kDwgFsEventFlagStride,
-			                              kDwgFsEventFlagWakeBits);
+			ctx.kernel->signal_event_flag_pending(
+			    kDwgFsEventFlagBase + i * kDwgFsEventFlagStride, kDwgFsEventFlagWakeBits);
 		}
 	}
 	return device::kCellOk;
@@ -2151,7 +2166,7 @@ void register_cell_spurs_exports(device::DeviceRegistry& registry)
 	mod.add("cellSpursCreateTaskset",
 	        [](const CallContext& ctx, const CallArgs& a) -> u32 {
 		return create_spurs_taskset(ctx, a.u32_at(0), a.u32_at(1), a.address_at(2),
-		                            a.u32_at(3), 0);
+		                            a.u32_at(3), 0, a.u32_at(4));
 	});
 
 	mod.add("cellSpursCreateTasksetWithAttribute",
@@ -2175,9 +2190,11 @@ void register_cell_spurs_exports(device::DeviceRegistry& registry)
 		}
 		u32 revision = 0;
 		u64 args = 0;
+		u32 max_contention = 0;
 		u32 enable_clear_ls = 0;
 		if (!device::guest_read_be32(*ctx.memory, attr + 0x00, revision) ||
 		    !device::guest_read_be64(*ctx.memory, attr + 0x08, args) ||
+		    !device::guest_read_be32(*ctx.memory, attr + 0x18, max_contention) ||
 		    !device::guest_read_be32(*ctx.memory, attr + 0x24, enable_clear_ls))
 		{
 			return device::kCellEfault;
@@ -2187,7 +2204,7 @@ void register_cell_spurs_exports(device::DeviceRegistry& registry)
 			return kSpursTaskErrorInval;
 		}
 		return create_spurs_taskset(ctx, a.u32_at(0), a.u32_at(1), args, attr + 0x10,
-		                            enable_clear_ls > 0 ? 1u : 0u);
+		                            enable_clear_ls > 0 ? 1u : 0u, max_contention);
 	});
 
 	mod.add("_cellSpursLFQueueInitialize",

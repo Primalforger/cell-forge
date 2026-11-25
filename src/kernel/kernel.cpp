@@ -3412,6 +3412,21 @@ DispatchResult PpuKernel::handle_event_flag_wait(ppu::PpuState& s)
 	}
 
 	KernelEventFlag& f = event_flags_[static_cast<std::size_t>(i)];
+	if (f.pending_count != 0)
+	{
+		const u64 pending_pattern = f.pattern | f.pending_bits;
+		u64 check_pattern = pending_pattern;
+		u64 pending_result = 0;
+		if (event_flag_check_pattern(check_pattern, s.gpr[4], mode, pending_result))
+		{
+			f.pattern = pending_pattern;
+			--f.pending_count;
+			if (f.pending_count == 0)
+			{
+				f.pending_bits = 0;
+			}
+		}
+	}
 	u64 result = 0;
 	if (event_flag_check_pattern(f.pattern, s.gpr[4], mode, result))
 	{
@@ -3552,6 +3567,37 @@ bool PpuKernel::signal_event_flag(u32 id, u64 bitptn)
 		}
 	}
 	f.waiters = std::move(remaining);
+	return true;
+}
+
+bool PpuKernel::signal_event_flag_pending(u32 id, u64 bitptn)
+{
+	const s32 i = find_event_flag(id);
+	if (i < 0)
+	{
+		return false;
+	}
+	KernelEventFlag& f = event_flags_[static_cast<std::size_t>(i)];
+	if (f.pending_count < 0xffffu)
+	{
+		++f.pending_count;
+	}
+	f.pending_bits |= bitptn;
+	if (f.waiters.empty())
+	{
+		return true;
+	}
+	const std::size_t before = f.waiters.size();
+	signal_event_flag(id, f.pending_bits);
+	const std::size_t woken = before - f.waiters.size();
+	for (std::size_t n = 0; n < woken && f.pending_count != 0; ++n)
+	{
+		--f.pending_count;
+	}
+	if (f.pending_count == 0)
+	{
+		f.pending_bits = 0;
+	}
 	return true;
 }
 
