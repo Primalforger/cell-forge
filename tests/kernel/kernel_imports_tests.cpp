@@ -1181,6 +1181,103 @@ TEST(CellSpurs, LfQueueInitializeWritesQueueLayout)
 	EXPECT_EQ(result, 0x80410902u);
 }
 
+TEST(CellSpurs, LfQueuePushBodyCopiesEntryAndAdvancesTail)
+{
+	constexpr std::uint32_t kQueue = 0x10000;
+	constexpr std::uint32_t kBuffer = 0x20000;
+	constexpr std::uint32_t kSignal = 0x30000;
+	constexpr std::uint32_t kRing = 0x40000;
+	MemorySpace mem;
+	DeviceRegistry reg;
+	register_cell_spurs_exports(reg);
+	const CallContext ctx{&mem, 0, nullptr, nullptr};
+
+	CallArgs setup;
+	setup.set(0, kSignal);
+	setup.set(1, kQueue);
+	setup.set(2, kRing);
+	setup.set(3, 16);
+	setup.set(4, 4);
+	setup.set(5, 2);
+	std::uint64_t result = 0;
+	ASSERT_TRUE(reg.call("cellSpurs", "_cellSpursLFQueueInitialize", setup, ctx, result));
+	ASSERT_EQ(result, kCellOk);
+
+	for (int i = 0; i < 16; ++i)
+	{
+		mem.raw()[kBuffer + i] = static_cast<std::uint8_t>(0xa0 + i);
+	}
+
+	CallArgs args;
+	args.set(0, kQueue);
+	args.set(1, kBuffer);
+	args.set(2, 0);
+	ASSERT_TRUE(reg.call("cellSpurs", "_cellSpursLFQueuePushBody", args, ctx, result));
+	EXPECT_EQ(result, kCellOk);
+	for (int i = 0; i < 16; ++i)
+	{
+		EXPECT_EQ(mem.raw()[kRing + i], static_cast<std::uint8_t>(0xa0 + i));
+	}
+	EXPECT_EQ(mem.raw()[kQueue + 0xf], 1u);
+	EXPECT_EQ(mem.raw()[kQueue + 9], 1u);
+
+	ASSERT_TRUE(reg.call("cellSpurs", "_cellSpursLFQueuePushBody", args, ctx, result));
+	EXPECT_EQ(result, kCellOk);
+	EXPECT_EQ(mem.raw()[kRing + 16], 0xa0u);
+	EXPECT_EQ(mem.raw()[kQueue + 0xf], 2u);
+	ASSERT_TRUE(reg.call("cellSpurs", "_cellSpursLFQueuePushBody", args, ctx, result));
+	EXPECT_EQ(result, kCellOk);
+	ASSERT_TRUE(reg.call("cellSpurs", "_cellSpursLFQueuePushBody", args, ctx, result));
+	EXPECT_EQ(result, kCellOk);
+	args.set(2, 1);
+	ASSERT_TRUE(reg.call("cellSpurs", "_cellSpursLFQueuePushBody", args, ctx, result));
+	EXPECT_EQ(result, 0x8041090au);
+}
+
+TEST(CellSpurs, LfQueuePopBodyCopiesEntryAndAdvancesTail)
+{
+	constexpr std::uint32_t kQueue = 0x10000;
+	constexpr std::uint32_t kBuffer = 0x20000;
+	constexpr std::uint32_t kSignal = 0x30000;
+	constexpr std::uint32_t kRing = 0x40000;
+	MemorySpace mem;
+	DeviceRegistry reg;
+	register_cell_spurs_exports(reg);
+	const CallContext ctx{&mem, 0, nullptr, nullptr};
+
+	CallArgs setup;
+	setup.set(0, kSignal);
+	setup.set(1, kQueue);
+	setup.set(2, kRing);
+	setup.set(3, 16);
+	setup.set(4, 4);
+	setup.set(5, 1);
+	std::uint64_t result = 0;
+	ASSERT_TRUE(reg.call("cellSpurs", "_cellSpursLFQueueInitialize", setup, ctx, result));
+	ASSERT_EQ(result, kCellOk);
+	mem.raw()[kQueue + 9] = 1u;
+	for (int i = 0; i < 16; ++i)
+	{
+		mem.raw()[kRing + i] = static_cast<std::uint8_t>(0x50 + i);
+	}
+
+	CallArgs args;
+	args.set(0, kQueue);
+	args.set(1, kBuffer);
+	args.set(2, 0);
+	ASSERT_TRUE(reg.call("cellSpurs", "_cellSpursLFQueuePopBody", args, ctx, result));
+	EXPECT_EQ(result, kCellOk);
+	for (int i = 0; i < 16; ++i)
+	{
+		EXPECT_EQ(mem.raw()[kBuffer + i], static_cast<std::uint8_t>(0x50 + i));
+	}
+	EXPECT_EQ(mem.raw()[kQueue + 7], 1u);
+	EXPECT_EQ(mem.raw()[kQueue + 1], 1u);
+
+	ASSERT_TRUE(reg.call("cellSpurs", "_cellSpursLFQueuePopBody", args, ctx, result));
+	EXPECT_EQ(result, 0x80410901u);
+}
+
 TEST(CellSpurs, CreateTaskInitializesTaskInfo)
 {
 	constexpr std::uint32_t kSpurs = 0x8000;

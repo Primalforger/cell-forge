@@ -28,6 +28,8 @@ TEST(Fnid, MatchesTheReferenceVectors) {
     EXPECT_EQ(generate_fnid("cellSpursCreateTaskset"), 0x52cc6c82u);
     EXPECT_EQ(generate_fnid("_cellSpursLFQueueInitialize"), 0x011ee38bu);
     EXPECT_EQ(generate_fnid("cellSpursCreateTask"), 0xbeb600acu);
+    EXPECT_EQ(generate_fnid("_cellSpursLFQueuePushBody"), 0x8a85674du);
+    EXPECT_EQ(generate_fnid("_cellSpursLFQueuePopBody"), 0x35dae22bu);
 }
 
 TEST(Fnid, TheFirstFourDigestBytesAreReadLittleEndian) {

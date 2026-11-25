@@ -209,6 +209,135 @@ u32 initialize_spurs_lf_queue(const CallContext& ctx, u32 signal, u32 queue, u32
 	return device::kCellOk;
 }
 
+u32 spurs_lf_queue_push_body(const CallContext& ctx, u32 queue, u32 buffer, u32 is_blocking)
+{
+	if (ctx.memory == nullptr)
+	{
+		return device::kCellEfault;
+	}
+	if (queue == 0 || buffer == 0)
+	{
+		return kSpursTaskErrorNullPointer;
+	}
+	if ((queue & 127u) != 0 || (buffer & 15u) != 0)
+	{
+		return kSpursTaskErrorAlign;
+	}
+	u32 size = 0;
+	u32 depth = 0;
+	u32 direction = 0;
+	u64 ring = 0;
+	u32 pop01 = 0;
+	u32 push01 = 0;
+	u32 push23 = 0;
+	if (!device::guest_read_be32(*ctx.memory, queue + 0x10, size) ||
+	    !device::guest_read_be32(*ctx.memory, queue + 0x14, depth) ||
+	    !device::guest_read_be32(*ctx.memory, queue + 0x24, direction) ||
+	    !device::guest_read_be64(*ctx.memory, queue + 0x18, ring) ||
+	    !device::guest_read_be32(*ctx.memory, queue, pop01) ||
+	    !device::guest_read_be32(*ctx.memory, queue + 8, push01) ||
+	    !device::guest_read_be32(*ctx.memory, queue + 0xc, push23))
+	{
+		return device::kCellEfault;
+	}
+	if (size == 0 || size > 0x4000 || (size % 16) != 0 || depth == 0 || depth > 0x7fff)
+	{
+		return kSpursTaskErrorInval;
+	}
+	if (direction != 2)
+	{
+		return kSpursTaskErrorPerm;
+	}
+	const u32 capacity = depth * 2;
+	const u32 pop_head = pop01 >> 16;
+	const u32 push_tail = push23 & 0xffffu;
+	const u32 used = (push_tail + capacity - pop_head) % capacity;
+	if (used >= depth)
+	{
+		return is_blocking != 0 ? kSpursTaskErrorBusy : kSpursTaskErrorAgain;
+	}
+	const u32 slot = push_tail >= depth ? push_tail - depth : push_tail;
+	const u32 ring_ea = static_cast<u32>(ring & ~1ull) + size * slot;
+	const u32 next = (push_tail + 1) % capacity;
+	std::array<u8, 0x4000> bytes{};
+	if (size > bytes.size() || !ctx.memory->valid(buffer, size) ||
+	    !ctx.memory->valid(ring_ea, size) ||
+	    !device::guest_read(*ctx.memory, buffer, size, bytes.data()) ||
+	    !device::guest_write(*ctx.memory, ring_ea, size, bytes.data()) ||
+	    !device::guest_write_be32(*ctx.memory, queue + 0xc, (push23 & 0xffff0000u) | next) ||
+	    !device::guest_write_be16(*ctx.memory, queue + 8,
+	                              static_cast<std::uint16_t>(next)) ||
+	    !device::guest_write_be16(*ctx.memory, queue + 0xa, 0))
+	{
+		return device::kCellEfault;
+	}
+	return device::kCellOk;
+}
+
+u32 spurs_lf_queue_pop_body(const CallContext& ctx, u32 queue, u32 buffer, u32 is_blocking)
+{
+	if (ctx.memory == nullptr)
+	{
+		return device::kCellEfault;
+	}
+	if (queue == 0 || buffer == 0)
+	{
+		return kSpursTaskErrorNullPointer;
+	}
+	if ((queue & 127u) != 0 || (buffer & 15u) != 0)
+	{
+		return kSpursTaskErrorAlign;
+	}
+	u32 size = 0;
+	u32 depth = 0;
+	u32 direction = 0;
+	u64 ring = 0;
+	u32 pop01 = 0;
+	u32 pop23 = 0;
+	u32 push01 = 0;
+	if (!device::guest_read_be32(*ctx.memory, queue + 0x10, size) ||
+	    !device::guest_read_be32(*ctx.memory, queue + 0x14, depth) ||
+	    !device::guest_read_be32(*ctx.memory, queue + 0x24, direction) ||
+	    !device::guest_read_be64(*ctx.memory, queue + 0x18, ring) ||
+	    !device::guest_read_be32(*ctx.memory, queue, pop01) ||
+	    !device::guest_read_be32(*ctx.memory, queue + 4, pop23) ||
+	    !device::guest_read_be32(*ctx.memory, queue + 8, push01))
+	{
+		return device::kCellEfault;
+	}
+	if (size == 0 || size > 0x4000 || (size % 16) != 0 || depth == 0 || depth > 0x7fff)
+	{
+		return kSpursTaskErrorInval;
+	}
+	if (direction != 1)
+	{
+		return kSpursTaskErrorPerm;
+	}
+	const u32 capacity = depth * 2;
+	const u32 push_head = push01 >> 16;
+	const u32 pop_tail = pop23 & 0xffffu;
+	const u32 available = (push_head + capacity - pop_tail) % capacity;
+	if (available == 0)
+	{
+		return is_blocking != 0 ? kSpursTaskErrorBusy : kSpursTaskErrorAgain;
+	}
+	const u32 slot = pop_tail >= depth ? pop_tail - depth : pop_tail;
+	const u32 ring_ea = static_cast<u32>(ring & ~1ull) + size * slot;
+	const u32 next = (pop_tail + 1) % capacity;
+	std::array<u8, 0x4000> bytes{};
+	if (size > bytes.size() || !ctx.memory->valid(buffer, size) ||
+	    !ctx.memory->valid(ring_ea, size) ||
+	    !device::guest_read(*ctx.memory, ring_ea, size, bytes.data()) ||
+	    !device::guest_write(*ctx.memory, buffer, size, bytes.data()) ||
+	    !device::guest_write_be32(*ctx.memory, queue + 4, (pop23 & 0xffff0000u) | next) ||
+	    !device::guest_write_be16(*ctx.memory, queue, static_cast<std::uint16_t>(next)) ||
+	    !device::guest_write_be16(*ctx.memory, queue + 2, 0))
+	{
+		return device::kCellEfault;
+	}
+	return device::kCellOk;
+}
+
 u32 create_spurs_task(const CallContext& ctx, u32 taskset, u32 task_id_ea, u32 elf,
                       u32 context, u32 size, u32 ls_pattern, u32 argument)
 {
@@ -1914,6 +2043,16 @@ void register_cell_spurs_exports(device::DeviceRegistry& registry)
 		                         a.u32_at(4), a.u32_at(5), a.u32_at(6));
 	});
 
+	mod.add("_cellSpursLFQueuePushBody",
+	        [](const CallContext& ctx, const CallArgs& a) -> u32 {
+		return spurs_lf_queue_push_body(ctx, a.u32_at(0), a.u32_at(1), a.u32_at(2));
+	});
+
+	mod.add("_cellSpursLFQueuePopBody",
+	        [](const CallContext& ctx, const CallArgs& a) -> u32 {
+		return spurs_lf_queue_pop_body(ctx, a.u32_at(0), a.u32_at(1), a.u32_at(2));
+	});
+
 	const auto spurs_no_op = [](const CallContext&, const CallArgs&) -> u32 {
 		return device::kCellOk;
 	};
@@ -1922,8 +2061,7 @@ void register_cell_spurs_exports(device::DeviceRegistry& registry)
 	         "cellSpursSetMaxContention", "cellSpursJoinTaskset",
 	         "cellSpursShutdownTaskset", "_cellSpursTaskAttributeInitialize",
 	         "cellSpursLFQueueAttachLv2EventQueue",
-	         "cellSpursLFQueueDetachLv2EventQueue", "_cellSpursLFQueuePushBody",
-	         "_cellSpursLFQueuePopBody", "cellSpursQueueDetachLv2EventQueue",
+	         "cellSpursLFQueueDetachLv2EventQueue", "cellSpursQueueDetachLv2EventQueue",
 	         "_cellSpursQueueInitialize",
 	         "cellSpursTaskExitCodeGet", "cellSpursTaskExitCodeInitialize",
 	         "cellSpursDetachLv2EventQueue", "cellSpursQueuePopBody",

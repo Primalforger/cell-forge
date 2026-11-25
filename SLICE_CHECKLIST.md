@@ -79,7 +79,7 @@ output now separates normal exit, unsupported import, memory fault, illegal
 instruction, deadlock, and step-limit terminations while retaining the existing
 process exit codes. The suite now exposes unit, component, integration, and
 differential tiers as labeled CTest targets and presets, with counts of 577,
-1,425, 114, and 19 covering all 2,135 existing tests without renaming any of
+1,427, 114, and 19 covering all 2,137 existing tests without renaming any of
 them. Mutation checks sweep PPU/SPU decoder fields, ELF header bounds, 64-bit
 endian round-trips, and SPU status lifecycles. Reusable differential harnesses
 now cover PPU/SPU interpreter-versus-JIT parity and generic CPU-reference frame
@@ -173,10 +173,21 @@ an advanced decrementer. Full asynchronous MFC completion, transfer shuffling, s
 remaining channel waits, and dedicated host command-loop/scanner behavior remain deferred.
 PPU-05 remains open only for deferred broad VMX parity. VSCR transfer is now modeled,
 the first SPURS initialization import is bound, taskset creation initializes the
-guest-visible context, lock-free queue initialization is available, and task creation
-is registered with the local commercial title.
+guest-visible context, lock-free queue initialization is available, task creation
+is registered with the local commercial title, and lock-free queue push/pop copies
+entries through the guest-visible ring layout.
 
 ## Last completed slice
+
+### SYS-12 - Move SPURS lock-free queue entries.
+
+- [x] Added `_cellSpursLFQueuePushBody` with FNID `0x8a85674d` and `_cellSpursLFQueuePopBody` with FNID `0x35dae22b`.
+- [x] Copied `CellSyncLFQueue` entries through the ring buffer and advanced the push/pop tails for the observed queue directions.
+- [x] Added focused registry and FNID vector coverage.
+
+**Verification:** focused `Fnid` and `CellSpurs` tests passed in both native configurations; full CTest was not run for this slice at the user's request.
+
+**Acceptance:** met for guest-visible lock-free queue entry movement. Event-queue integration, blocking waits, and SPU-side queue consumers remain out of scope.
 
 ### SYS-12 - Create SPURS tasks.
 
