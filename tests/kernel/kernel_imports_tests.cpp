@@ -1106,6 +1106,43 @@ TEST(CellSpurs, InitializeUsesDefaultAttribute)
 	EXPECT_EQ(result, 0x80410702u);
 }
 
+TEST(CellSpurs, CreateTasksetInitializesContext)
+{
+	constexpr std::uint32_t kSpurs = 0x8000;
+	constexpr std::uint32_t kTaskset = 0x10000;
+	constexpr std::uint32_t kPriority = 0x20000;
+	MemorySpace mem;
+	DeviceRegistry reg;
+	register_cell_spurs_exports(reg);
+	const CallContext ctx{&mem, 0, nullptr, nullptr};
+
+	for (int i = 0; i < 8; ++i)
+	{
+		mem.raw()[kPriority + i] = static_cast<std::uint8_t>(i + 1);
+	}
+
+	CallArgs args;
+	args.set(0, kSpurs);
+	args.set(1, kTaskset);
+	args.set(2, 0x1122334455667788ull);
+	args.set(3, kPriority);
+	args.set(4, 8);
+
+	std::uint64_t result = 0;
+	ASSERT_TRUE(reg.call("cellSpurs", "cellSpursCreateTaskset", args, ctx, result));
+	EXPECT_EQ(result, kCellOk);
+	EXPECT_EQ(rdu64(mem.raw() + kTaskset + 0x60), kSpurs);
+	EXPECT_EQ(rdu64(mem.raw() + kTaskset + 0x68), 0x1122334455667788ull);
+	EXPECT_EQ(mem.raw()[kTaskset + 0x70], 0u);
+	EXPECT_EQ(mem.raw()[kTaskset + 0x72], 0x80u);
+	EXPECT_EQ(rd32(mem.raw() + kTaskset + 0x74), 1u);
+	EXPECT_EQ(rd32(mem.raw() + kTaskset + 0x1890), 6400u);
+
+	args.set(1, kTaskset + 1);
+	ASSERT_TRUE(reg.call("cellSpurs", "cellSpursCreateTaskset", args, ctx, result));
+	EXPECT_EQ(result, 0x80410910u);
+}
+
 TEST(CellSpurs, JobChainAttributeInitializeReadsStackArguments)
 {
 	MemorySpace mem;

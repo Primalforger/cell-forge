@@ -63,6 +63,7 @@ constexpr u32 kSpursFlagMemoryContainerSet = 0x40000000;
 constexpr u32 kSpursFlagSecondVersion = 0x00000004;
 constexpr u32 kSpursSize = 4096;
 constexpr u32 kSpursSize2 = 8192;
+constexpr u32 kSpursTasksetSize = 128 * 50;
 constexpr u8 kSpursFlags1ExitIfNoWork = 0x80;
 constexpr u8 kSpursFlags1ThirtyTwoWorkloads = 0x40;
 
@@ -103,6 +104,54 @@ u32 check_spurs_context(const CallContext& ctx, u32 spurs, bool second)
 		return kSpursCoreErrorAlign;
 	}
 	if (!ctx.memory->valid(spurs, size))
+	{
+		return device::kCellEfault;
+	}
+	return device::kCellOk;
+}
+
+u32 create_spurs_taskset(const CallContext& ctx, u32 spurs, u32 taskset, u64 args,
+                         u32 priority_ea, u8 enable_clear_ls)
+{
+	if (ctx.memory == nullptr)
+	{
+		return device::kCellEfault;
+	}
+	if (spurs == 0 || taskset == 0 || priority_ea == 0)
+	{
+		return kSpursTaskErrorNullPointer;
+	}
+	if ((spurs & 127u) != 0 || (taskset & 127u) != 0)
+	{
+		return kSpursTaskErrorAlign;
+	}
+	if (!ctx.memory->valid(spurs, kSpursSize) ||
+	    !ctx.memory->valid(taskset, kSpursTasksetSize))
+	{
+		return device::kCellEfault;
+	}
+	std::array<u8, 8> priority{};
+	for (u32 i = 0; i < priority.size(); ++i)
+	{
+		u8 value = 0;
+		if (!device::guest_read_u8(*ctx.memory, priority_ea + i, value))
+		{
+			return device::kCellEfault;
+		}
+		if (value > 0x0f)
+		{
+			return kSpursTaskErrorInval;
+		}
+		priority[i] = value;
+	}
+	std::array<u8, kSpursTasksetSize> zero{};
+	if (!device::guest_write(*ctx.memory, taskset, kSpursTasksetSize, zero.data()) ||
+	    !device::guest_write_be64(*ctx.memory, taskset + 0x60, spurs) ||
+	    !device::guest_write_be64(*ctx.memory, taskset + 0x68, args) ||
+	    !device::guest_write_u8(*ctx.memory, taskset + 0x70, enable_clear_ls) ||
+	    !device::guest_write_u8(*ctx.memory, taskset + 0x72, 0x80) ||
+	    !device::guest_write_be32(*ctx.memory, taskset + 0x74, 1) ||
+	    !device::guest_write_be32(*ctx.memory, taskset + 0x1890, kSpursTasksetSize))
 	{
 		return device::kCellEfault;
 	}
@@ -1664,6 +1713,48 @@ void register_cell_spurs_exports(device::DeviceRegistry& registry)
 		return device::kCellOk;
 	});
 
+	mod.add("cellSpursCreateTaskset",
+	        [](const CallContext& ctx, const CallArgs& a) -> u32 {
+		return create_spurs_taskset(ctx, a.u32_at(0), a.u32_at(1), a.address_at(2),
+		                            a.u32_at(3), 0);
+	});
+
+	mod.add("cellSpursCreateTasksetWithAttribute",
+	        [](const CallContext& ctx, const CallArgs& a) -> u32 {
+		const u32 attr = a.u32_at(2);
+		if (ctx.memory == nullptr)
+		{
+			return device::kCellEfault;
+		}
+		if (attr == 0)
+		{
+			return kSpursTaskErrorNullPointer;
+		}
+		if ((attr & 7u) != 0)
+		{
+			return kSpursTaskErrorAlign;
+		}
+		if (!ctx.memory->valid(attr, kSpursAttributeSize))
+		{
+			return device::kCellEfault;
+		}
+		u32 revision = 0;
+		u64 args = 0;
+		u32 enable_clear_ls = 0;
+		if (!device::guest_read_be32(*ctx.memory, attr + 0x00, revision) ||
+		    !device::guest_read_be64(*ctx.memory, attr + 0x08, args) ||
+		    !device::guest_read_be32(*ctx.memory, attr + 0x24, enable_clear_ls))
+		{
+			return device::kCellEfault;
+		}
+		if (revision != 1)
+		{
+			return kSpursTaskErrorInval;
+		}
+		return create_spurs_taskset(ctx, a.u32_at(0), a.u32_at(1), args, attr + 0x10,
+		                            enable_clear_ls > 0 ? 1u : 0u);
+	});
+
 	const auto spurs_no_op = [](const CallContext&, const CallArgs&) -> u32 {
 		return device::kCellOk;
 	};
@@ -1671,7 +1762,6 @@ void register_cell_spurs_exports(device::DeviceRegistry& registry)
 	         "cellSpursCreateTaskWithAttribute", "cellSpursSetPriorities",
 	         "cellSpursSetMaxContention", "cellSpursJoinTaskset",
 	         "cellSpursShutdownTaskset", "_cellSpursTaskAttributeInitialize",
-	         "cellSpursCreateTasksetWithAttribute",
 	         "cellSpursQueueDetachLv2EventQueue", "_cellSpursQueueInitialize",
 	         "cellSpursTaskExitCodeGet", "cellSpursTaskExitCodeInitialize",
 	         "cellSpursDetachLv2EventQueue", "cellSpursQueuePopBody",

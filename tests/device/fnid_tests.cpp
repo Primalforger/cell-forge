@@ -25,6 +25,7 @@ TEST(Fnid, MatchesTheReferenceVectors) {
     EXPECT_EQ(generate_fnid("cellPadGetInfo2"), 0xa703a51du);
     EXPECT_EQ(generate_fnid("cellPadLddDataInsert"), 0xbafd6409u);
     EXPECT_EQ(generate_fnid("cellSpursInitialize"), 0xacfc8dbcu);
+    EXPECT_EQ(generate_fnid("cellSpursCreateTaskset"), 0x52cc6c82u);
 }
 
 TEST(Fnid, TheFirstFourDigestBytesAreReadLittleEndian) {

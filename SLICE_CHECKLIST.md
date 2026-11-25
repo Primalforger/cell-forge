@@ -78,8 +78,8 @@ relevant-memory, thread, illegal-context, and unresolved-import evidence. CLI
 output now separates normal exit, unsupported import, memory fault, illegal
 instruction, deadlock, and step-limit terminations while retaining the existing
 process exit codes. The suite now exposes unit, component, integration, and
-differential tiers as labeled CTest targets and presets, with counts of 574,
-1,425, 114, and 19 covering all 2,132 existing tests without renaming any of
+differential tiers as labeled CTest targets and presets, with counts of 575,
+1,425, 114, and 19 covering all 2,133 existing tests without renaming any of
 them. Mutation checks sweep PPU/SPU decoder fields, ELF header bounds, 64-bit
 endian round-trips, and SPU status lifecycles. Reusable differential harnesses
 now cover PPU/SPU interpreter-versus-JIT parity and generic CPU-reference frame
@@ -172,9 +172,20 @@ retired instruction, the kernel wires its configured step time into running SPUs
 an advanced decrementer. Full asynchronous MFC completion, transfer shuffling, scheduler timing,
 remaining channel waits, and dedicated host command-loop/scanner behavior remain deferred.
 PPU-05 remains open only for deferred broad VMX parity. VSCR transfer is now modeled,
-and the first SPURS initialization import on the local commercial title is bound.
+the first SPURS initialization import is bound, and taskset creation initializes the
+guest-visible context used by the local commercial title.
 
 ## Last completed slice
+
+### SYS-12 - Create SPURS tasksets.
+
+- [x] Added `cellSpursCreateTaskset` with FNID `0x52cc6c82` and implemented `cellSpursCreateTasksetWithAttribute` from the same writer.
+- [x] Initialized the RPCS3 `CellSpursTaskset` layout with owner, argument, clear-LS flag, wait-task byte, workload id, and size fields.
+- [x] Added focused registry and FNID vector coverage.
+
+**Verification:** focused `Fnid` and `CellSpurs` tests passed; default full CTest passed 2,133 tests; CPU-only full CTest passed 2,133 tests with four Vulkan tests skipped.
+
+**Acceptance:** met for taskset context creation. Real SPURS scheduling, workload dispatch, task execution, and completion remain out of scope.
 
 ### SYS-12 - Initialize SPURS from the default attribute.
 
