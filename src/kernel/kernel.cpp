@@ -11832,7 +11832,7 @@ void hle_taskset_syscall(KernelSpu& k, memory::MemorySpace& mem)
 			rc |= 4u;
 		}
 		break;
-	case 6:
+	case 4:
 	{
 		const u8 flag_wait = rd8(mem, k.taskset_ea + 0x72);
 		if (flag_wait < 128)
