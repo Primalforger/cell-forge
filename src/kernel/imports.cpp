@@ -74,7 +74,6 @@ constexpr u32 kDwgFsEventFlagBase = 658;
 constexpr u32 kDwgFsEventFlagCount = 5;
 constexpr u32 kDwgFsEventFlagStride = 3;
 constexpr u64 kDwgFsEventFlagWakeBits = 0x1;
-constexpr u32 kDwgSpursKernelElfEa = 0x005c3a80u;
 constexpr u32 kDwgSpursKernelEntry = 0x3050u;
 constexpr u32 kSpursWklFlagEa = 0x6c;
 constexpr u32 kSpursWklSignal1Ea = 0x70;
@@ -811,7 +810,7 @@ u32 write_spurs_fields(const CallContext& ctx, u32 spurs, u32 revision, u32 sdk_
 	{
 		for (u32 i = 0; i < n_spus; ++i)
 		{
-			ctx.kernel->load_and_start_spu_elf(*ctx.memory, kDwgSpursKernelElfEa, spurs, i);
+			ctx.kernel->start_spurs_hle(*ctx.memory, spurs, i);
 		}
 	}
 	return device::kCellOk;

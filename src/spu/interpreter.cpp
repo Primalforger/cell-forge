@@ -188,6 +188,14 @@ bool op_system_stopd(SpuState& s, const SpuInstruction&)
 	return false;
 }
 
+bool op_syscall(SpuState& s, const SpuInstruction&)
+{
+	s.r[0].set_u32(3, s.pc + 4);
+	s.pc = 0xa70u;
+	s.npc = s.pc | (s.interrupt_enabled ? 1u : 0u);
+	return false;
+}
+
 bool deliver_interrupt_internal(SpuState& s, u32 next_pc)
 {
 	if (!s.interrupt_enabled || !s.event_count)
@@ -2466,6 +2474,7 @@ bool dispatch(SpuState& s, const SpuInstruction& op)
 	{
 		CASE2(STOP, op_system_stop);
 		CASE2(STOPD, op_system_stopd);
+		CASE2(SYSCALL, op_syscall);
 		CASE2(LNOP, [](SpuState&, const SpuInstruction&) { return true; });
 		CASE2(NOP, [](SpuState&, const SpuInstruction&) { return true; });
 		CASE2(SYNC, [](SpuState&, const SpuInstruction&) { return true; });

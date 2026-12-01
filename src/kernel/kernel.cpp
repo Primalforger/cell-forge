@@ -4,6 +4,7 @@
 #include "../rsx/guest_memory_bridge.h"
 
 #include "../device/fnid.h"
+#include "../device/guest_memory.h"
 #include "../memory/memory_space.h"
 #include "../memory/watchpoint.h"
 #include "../ppu/disassembler.h"
@@ -10219,10 +10220,12 @@ KernelRunResult PpuKernel::run(ppu::PpuState& state, u64 max_steps)
 					spu.state->trace = &trace_;
 					spu.state->trace_slot = static_cast<u32>(index);
 					const spu::SpuDmaCounters dma_before = spu.state->dma_counters;
+					u64 hle_steps = 0;
+					const bool hle_handled = spu.spurs_hle && handle_spurs_hle(spu, hle_steps);
 					const spu::SpuRunResult spu_part =
-					    spu::spu_run(*spu.state, budget, &trace_, static_cast<u32>(index));
+					    hle_handled ? spu::SpuRunResult{} : spu::spu_run(*spu.state, budget, &trace_, static_cast<u32>(index));
 					++performance_.spu_slices;
-					performance_.spu_steps += spu_part.steps;
+					performance_.spu_steps += hle_handled ? hle_steps : spu_part.steps;
 					performance_.spu_dma_get_bytes += spu.state->dma_counters.get_bytes - dma_before.get_bytes;
 					performance_.spu_dma_put_bytes += spu.state->dma_counters.put_bytes - dma_before.put_bytes;
 					performance_.spu_dma_zero_bytes += spu.state->dma_counters.zero_bytes - dma_before.zero_bytes;
@@ -11152,6 +11155,858 @@ std::size_t PpuKernel::spu_count() const
 const KernelSpu& PpuKernel::spu_at(std::size_t i) const
 {
 	return spus_.at(i);
+}
+
+namespace {
+
+using u16 = std::uint16_t;
+
+constexpr u32 kHleSpursEntry = 0x818u;
+constexpr u32 kHleSpursExit = 0x808u;
+constexpr u32 kHleSpursSelect = 0x290u;
+constexpr u32 kHlePmEntry = 0xa00u;
+constexpr u32 kHlePmSyscall = 0xa70u;
+constexpr u32 kHleSysWid = 32u;
+constexpr u32 kHleTaskTop = 0x3000u;
+constexpr u32 kHleTaskSize = 0x3d000u;
+constexpr u32 kHleStack = 0x3ffb0u;
+constexpr u32 kHleMaxWorkloads = 16u;
+
+u8 ls_u8(KernelSpu& k, u32 ea)
+{
+	return k.state->ls.read_byte(ea);
+}
+
+u16 ls_u16(KernelSpu& k, u32 ea)
+{
+	return static_cast<u16>((static_cast<u16>(ls_u8(k, ea)) << 8) | ls_u8(k, ea + 1));
+}
+
+u32 ls_u32(KernelSpu& k, u32 ea)
+{
+	return static_cast<u32>(ls_u16(k, ea)) << 16 | ls_u16(k, ea + 2);
+}
+
+u64 ls_u64(KernelSpu& k, u32 ea)
+{
+	return static_cast<u64>(ls_u32(k, ea)) << 32 | ls_u32(k, ea + 4);
+}
+
+void ls_set_u8(KernelSpu& k, u32 ea, u8 value)
+{
+	k.state->ls.write_byte(ea, value);
+}
+
+void ls_set_u16(KernelSpu& k, u32 ea, u16 value)
+{
+	ls_set_u8(k, ea, static_cast<u8>(value >> 8));
+	ls_set_u8(k, ea + 1, static_cast<u8>(value));
+}
+
+void ls_set_u32(KernelSpu& k, u32 ea, u32 value)
+{
+	ls_set_u16(k, ea, static_cast<u16>(value >> 16));
+	ls_set_u16(k, ea + 2, static_cast<u16>(value));
+}
+
+void ls_set_u64(KernelSpu& k, u32 ea, u64 value)
+{
+	ls_set_u32(k, ea, static_cast<u32>(value >> 32));
+	ls_set_u32(k, ea + 4, static_cast<u32>(value));
+}
+
+u8 rd8(memory::MemorySpace& mem, u32 ea)
+{
+	u8 value = 0;
+	device::guest_read_u8(mem, ea, value);
+	return value;
+}
+
+u16 rd16(memory::MemorySpace& mem, u32 ea)
+{
+	u16 value = 0;
+	device::guest_read_be16(mem, ea, value);
+	return value;
+}
+
+u32 rd32(memory::MemorySpace& mem, u32 ea)
+{
+	u32 value = 0;
+	device::guest_read_be32(mem, ea, value);
+	return value;
+}
+
+u64 rd64(memory::MemorySpace& mem, u32 ea)
+{
+	u64 value = 0;
+	device::guest_read_be64(mem, ea, value);
+	return value;
+}
+
+void wr8(memory::MemorySpace& mem, u32 ea, u8 value)
+{
+	device::guest_write_u8(mem, ea, value);
+}
+
+void wr16(memory::MemorySpace& mem, u32 ea, u16 value)
+{
+	device::guest_write_be16(mem, ea, value);
+}
+
+void wr32(memory::MemorySpace& mem, u32 ea, u32 value)
+{
+	device::guest_write_be32(mem, ea, value);
+}
+
+void wr64(memory::MemorySpace& mem, u32 ea, u64 value)
+{
+	device::guest_write_be64(mem, ea, value);
+}
+
+void hle_set_pc(KernelSpu& k, u32 pc)
+{
+	k.state->pc = pc;
+	k.state->npc = pc | (k.state->interrupt_enabled ? 1u : 0u);
+}
+
+u32 task_bit(u32 id)
+{
+	return 0x80000000u >> (id % 32u);
+}
+
+u32 bitset_get(const u32 bits[4], u32 id)
+{
+	return bits[id / 32u] & task_bit(id);
+}
+
+void bitset_set(u32 bits[4], u32 id)
+{
+	bits[id / 32u] |= task_bit(id);
+}
+
+void bitset_clear(u32 bits[4], u32 id)
+{
+	bits[id / 32u] &= ~task_bit(id);
+}
+
+void bitset_read(memory::MemorySpace& mem, u32 ea, u32 bits[4])
+{
+	for (u32 i = 0; i < 4; ++i)
+	{
+		bits[i] = rd32(mem, ea + i * 4);
+	}
+}
+
+void bitset_write(memory::MemorySpace& mem, u32 ea, const u32 bits[4])
+{
+	for (u32 i = 0; i < 4; ++i)
+	{
+		wr32(mem, ea + i * 4, bits[i]);
+	}
+}
+
+u32 bitset_count(const u32 bits[4])
+{
+	u32 count = 0;
+	for (u32 i = 0; i < 4; ++i)
+	{
+		for (u32 bit = 0; bit < 32; ++bit)
+		{
+			count += (bits[i] >> (31u - bit)) & 1u;
+		}
+	}
+	return count;
+}
+
+void update_ready_count(KernelSpu& k, memory::MemorySpace& mem)
+{
+	u32 ready[4] = {};
+	u32 pending[4] = {};
+	bitset_read(mem, k.taskset_ea + 0x10, ready);
+	bitset_read(mem, k.taskset_ea + 0x20, pending);
+	u32 count = 0;
+	for (u32 i = 0; i < 4; ++i)
+	{
+		count += bitset_count(ready) + bitset_count(pending);
+	}
+	const u32 wid = rd32(mem, k.taskset_ea + 0x74);
+	if (wid < kHleMaxWorkloads)
+	{
+		wr8(mem, k.spurs_ea + wid, static_cast<u8>(std::min(count, 0xffu)));
+	}
+}
+
+u64 hle_select_workload(KernelSpu& k, memory::MemorySpace& mem, bool is_poll)
+{
+	u8 contention[kHleMaxWorkloads] = {};
+	u8 pending[kHleMaxWorkloads] = {};
+	for (u32 i = 0; i < kHleMaxWorkloads; ++i)
+	{
+		contention[i] = static_cast<u8>(rd8(mem, k.spurs_ea + 0x20 + i) - ls_u8(k, 0x180 + i));
+		pending[i] = static_cast<u8>(rd8(mem, k.spurs_ea + 0x30 + i) - ls_u8(k, 0x190 + i));
+		if (is_poll && i != ls_u8(k, 0x1dc))
+		{
+			contention[i] = static_cast<u8>(contention[i] + pending[i]);
+		}
+	}
+	u32 selected = kHleSysWid;
+	u32 poll_status = 0;
+	const u16 sys_message = rd8(mem, k.spurs_ea + 0x72);
+	if ((sys_message & (1u << k.spu_num)) != 0)
+	{
+		ls_set_u8(k, 0x1eb, 0);
+		if (!is_poll || ls_u8(k, 0x1dc) == kHleSysWid)
+		{
+			wr8(mem, k.spurs_ea + 0x72, static_cast<u8>(sys_message & ~(1u << k.spu_num)));
+		}
+	}
+	else
+	{
+		u16 max_weight = 0;
+		for (u32 i = 0; i < kHleMaxWorkloads; ++i)
+		{
+			const u16 runnable = ls_u16(k, 0x1ec) & static_cast<u16>(0x8000u >> i);
+			const u16 signal = rd16(mem, k.spurs_ea + 0x70) & static_cast<u16>(0x8000u >> i);
+			const u8 flag = rd32(mem, k.spurs_ea + 0x60) == 0 && rd8(mem, k.spurs_ea + 0x77) == i ? 1 : 0;
+			const u8 ready = std::min<u8>(rd8(mem, k.spurs_ea + i), 8);
+			const u8 idle = std::min<u8>(rd8(mem, k.spurs_ea + 0x10 + i), 8);
+			const u8 request = static_cast<u8>(ready + idle);
+			if (runnable == 0 || ls_u8(k, 0x1a0 + i) == 0 ||
+			    rd8(mem, k.spurs_ea + 0x50 + i) <= contention[i])
+			{
+				continue;
+			}
+			if (!(flag || signal || (ready != 0 && request > contention[i])))
+			{
+				continue;
+			}
+			u16 weight = flag || signal || ready > contention[i] ? 0x8000u : 0;
+			weight |= static_cast<u16>((ls_u8(k, 0x1a0 + i) & 0x7fu) << 8);
+			weight |= i == ls_u8(k, 0x1dc) ? 0x80u : 0;
+			weight |= contention[i] > 0 && rd8(mem, k.spurs_ea + 0x40 + i) > contention[i] ? 0x40u : 0;
+			weight |= static_cast<u16>(((8u - contention[i]) & 0x0fu) << 2);
+			weight |= ls_u8(k, 0x220 + i) == ls_u8(k, 0x1dc) ? 0x02u : 0;
+			weight |= 1u;
+			if (weight > max_weight)
+			{
+				max_weight = weight;
+				selected = i;
+				poll_status = ready > contention[i] ? 1u : 0;
+				poll_status |= signal != 0 ? 2u : 0;
+				poll_status |= flag != 0 ? 4u : 0;
+			}
+		}
+		ls_set_u8(k, 0x1eb, selected == kHleSysWid ? 1 : 0);
+		if (!is_poll || selected == ls_u8(k, 0x1dc))
+		{
+			wr16(mem, k.spurs_ea + 0x70, static_cast<u16>(rd16(mem, k.spurs_ea + 0x70) & ~(0x8000u >> selected)));
+			if (selected == rd8(mem, k.spurs_ea + 0x77))
+			{
+				wr32(mem, k.spurs_ea + 0x60, 0xffffffffu);
+			}
+		}
+	}
+	if (!is_poll)
+	{
+		if (selected != kHleSysWid)
+		{
+			contention[selected] = static_cast<u8>(contention[selected] + 1);
+		}
+		for (u32 i = 0; i < kHleMaxWorkloads; ++i)
+		{
+			wr8(mem, k.spurs_ea + 0x20 + i, contention[i]);
+			wr8(mem, k.spurs_ea + 0x30 + i, static_cast<u8>(rd8(mem, k.spurs_ea + 0x30 + i) - ls_u8(k, 0x190 + i)));
+			ls_set_u8(k, 0x180 + i, 0);
+			ls_set_u8(k, 0x190 + i, 0);
+		}
+		if (selected != kHleSysWid)
+		{
+			ls_set_u8(k, 0x180 + selected, 1);
+		}
+		ls_set_u8(k, 0x1dc, static_cast<u8>(selected));
+	}
+	else if (selected != ls_u8(k, 0x1dc))
+	{
+		if (selected != kHleSysWid)
+		{
+			pending[selected] = static_cast<u8>(pending[selected] + 1);
+		}
+		for (u32 i = 0; i < kHleMaxWorkloads; ++i)
+		{
+			wr8(mem, k.spurs_ea + 0x30 + i, pending[i]);
+			ls_set_u8(k, 0x190 + i, 0);
+		}
+		if (selected != kHleSysWid)
+		{
+			ls_set_u8(k, 0x190 + selected, 1);
+		}
+	}
+	else
+	{
+		for (u32 i = 0; i < kHleMaxWorkloads; ++i)
+		{
+			wr8(mem, k.spurs_ea + 0x30 + i, static_cast<u8>(rd8(mem, k.spurs_ea + 0x30 + i) - ls_u8(k, 0x190 + i)));
+			ls_set_u8(k, 0x190 + i, 0);
+		}
+	}
+	if (mem.valid(k.spurs_ea, 0x80))
+	{
+		std::memcpy(k.state->ls.data.data() + 0x100, mem.cptr(k.spurs_ea), 0x80);
+	}
+	return static_cast<u64>(selected) << 32 | poll_status;
+}
+
+void hle_dispatch_workload(KernelSpu& k, memory::MemorySpace& mem, u64 selected)
+{
+	const u32 wid = static_cast<u32>(selected >> 32);
+	const u32 poll_status = static_cast<u32>(selected);
+	u32 info_ea = k.spurs_ea + 0xd00;
+	if (wid < kHleMaxWorkloads)
+	{
+		info_ea = k.spurs_ea + 0xb00 + wid * 0x20;
+	}
+	const u64 addr = rd64(mem, info_ea);
+	const u64 arg = rd64(mem, info_ea + 8);
+	const u32 size = rd32(mem, info_ea + 0x10);
+	const u8 unique = rd8(mem, info_ea + 0x14);
+	u8* const ls = k.state->ls.data.data();
+	if (mem.valid(info_ea, 0x20))
+	{
+		std::memcpy(ls + 0x3ffe0, mem.cptr(info_ea), 0x20);
+	}
+	if (ls_u64(k, 0x1d0) != addr)
+	{
+		if (addr != 0x100 && addr != 0x200 && mem.valid(static_cast<u32>(addr), size))
+		{
+			std::memcpy(ls + kHlePmEntry, mem.cptr(static_cast<u32>(addr)), size);
+		}
+		ls_set_u64(k, 0x1d0, addr);
+		ls_set_u8(k, 0x1d8, unique);
+	}
+	ls_set_u8(k, 0x1e8, 0);
+	ls_set_u8(k, 0x1e9, 0);
+	k.state->r[0].set_u32(3, ls_u32(k, 0x1e0));
+	k.state->r[1].set_u32(3, kHleStack);
+	k.state->r[3].set_u32(3, 0x100);
+	k.state->r[4].clear();
+	k.state->r[4].set_u64(1, arg);
+	k.state->r[5].set_u32(3, poll_status);
+	hle_set_pc(k, kHlePmEntry);
+}
+
+void hle_activate_workload(KernelSpu& k, memory::MemorySpace& mem)
+{
+	for (u32 i = 0; i < 0x200; ++i)
+	{
+		ls_set_u8(k, 0x30000 + i, rd8(mem, k.spurs_ea + 0xb00 + i));
+	}
+	u16 runnable = 0;
+	for (u32 i = 0; i < kHleMaxWorkloads; ++i)
+	{
+		const u8 priority = ls_u8(k, 0x30018 + i * 0x20 + k.spu_num);
+		ls_set_u8(k, 0x1a0 + i, static_cast<u8>(priority == 0 ? 0 : 0x10 - priority));
+		ls_set_u8(k, 0x220 + i, ls_u8(k, 0x30014 + i * 0x20));
+		const u8 state = rd8(mem, k.spurs_ea + 0x80 + i);
+		u8 status = rd8(mem, k.spurs_ea + 0x90 + i);
+		if (state == 2)
+		{
+			status |= static_cast<u8>(1u << k.spu_num);
+			runnable |= static_cast<u16>(0x8000u >> i);
+		}
+		else
+		{
+			status &= static_cast<u8>(~(1u << k.spu_num));
+		}
+		wr8(mem, k.spurs_ea + 0x90 + i, status);
+	}
+	ls_set_u16(k, 0x1ec, runnable);
+	ls_set_u16(k, 0x1ee, 0);
+	for (u32 i = 0; i < 0x80; ++i)
+	{
+		ls_set_u8(k, 0x2d80 + i, rd8(mem, k.spurs_ea + 0x80 + i));
+	}
+}
+
+void hle_system_service(KernelSpu& k, memory::MemorySpace& mem)
+{
+	if (ls_u8(k, 0x1ea) == 0)
+	{
+		ls_set_u8(k, 0x1ea, 1);
+		wr8(mem, k.spurs_ea + 0xc8, static_cast<u8>(rd8(mem, k.spurs_ea + 0xc8) | (1u << k.spu_num)));
+		for (u32 i = 0; i < 0x80; ++i)
+		{
+			ls_set_u8(k, 0x2d80 + i, rd8(mem, k.spurs_ea + 0x80 + i));
+		}
+	}
+	hle_activate_workload(k, mem);
+	const u64 selected = hle_select_workload(k, mem, true);
+	if (static_cast<u32>(selected >> 32) == kHleSysWid)
+	{
+		k.state->r[3].set_u32(3, 0);
+		hle_set_pc(k, ls_u32(k, 0x1e0));
+	}
+	else
+	{
+		hle_set_pc(k, ls_u32(k, 0x1e0));
+	}
+}
+
+u32 hle_select_task(KernelSpu& k, memory::MemorySpace& mem, u32& is_waiting)
+{
+	u32 running[4] = {};
+	u32 ready[4] = {};
+	u32 pending[4] = {};
+	u32 signalled[4] = {};
+	u32 waiting[4] = {};
+	u32 enabled[4] = {};
+	bitset_read(mem, k.taskset_ea + 0x00, running);
+	bitset_read(mem, k.taskset_ea + 0x10, ready);
+	bitset_read(mem, k.taskset_ea + 0x20, pending);
+	bitset_read(mem, k.taskset_ea + 0x30, enabled);
+	bitset_read(mem, k.taskset_ea + 0x40, signalled);
+	bitset_read(mem, k.taskset_ea + 0x50, waiting);
+	u32 available[4];
+	for (u32 i = 0; i < 4; ++i)
+	{
+		available[i] = (ready[i] | pending[i] | signalled[i]) & enabled[i] & ~running[i];
+	}
+	const u8 flag_wait = rd8(mem, k.taskset_ea + 0x72);
+	if (flag_wait < 128)
+	{
+		bitset_clear(available, flag_wait);
+	}
+	const u8 last = rd8(mem, k.taskset_ea + 0x73);
+	u32 selected = 128;
+	for (u32 i = 1; i <= 128 && selected == 128; ++i)
+	{
+		const u32 candidate = (last + i) % 128;
+		if (bitset_get(available, candidate))
+		{
+			selected = candidate;
+		}
+	}
+	if (selected == 128)
+	{
+		is_waiting = bitset_get(waiting, 127) != 0 ? 1 : 0;
+		return selected;
+	}
+	is_waiting = bitset_get(waiting, selected) != 0 ? 1 : 0;
+	bitset_set(running, selected);
+	bitset_clear(waiting, selected);
+	bitset_clear(pending, selected);
+	bitset_clear(signalled, selected);
+	bitset_write(mem, k.taskset_ea + 0x00, running);
+	bitset_write(mem, k.taskset_ea + 0x20, pending);
+	bitset_write(mem, k.taskset_ea + 0x40, signalled);
+	bitset_write(mem, k.taskset_ea + 0x50, waiting);
+	wr8(mem, k.taskset_ea + 0x73, static_cast<u8>(selected));
+	return selected;
+}
+
+void save_task_context(KernelSpu& k)
+{
+	u8* const ls = k.state->ls.data.data();
+	for (u32 i = 0; i < 128; ++i)
+	{
+		std::memcpy(k.hle_saved_regs[i].data(), &k.state->r[i], 16);
+	}
+	std::memcpy(k.hle_saved_ls.data(), ls + kHleTaskTop, kHleTaskSize);
+	k.hle_saved_task = k.hle_current_task;
+}
+
+void restore_task_context(KernelSpu& k)
+{
+	u8* const ls = k.state->ls.data.data();
+	for (u32 i = 0; i < 128; ++i)
+	{
+		std::memcpy(&k.state->r[i], k.hle_saved_regs[i].data(), 16);
+	}
+	std::memcpy(ls + kHleTaskTop, k.hle_saved_ls.data(), kHleTaskSize);
+}
+
+bool load_task_elf(KernelSpu& k, memory::MemorySpace& mem, u64 elf_ea)
+{
+	if (elf_ea == 0 || elf_ea > 0xffffffffull || !mem.valid(static_cast<u32>(elf_ea), 52))
+	{
+		return false;
+	}
+	const auto be16 = [](const u8* p) {
+		return static_cast<u16>((static_cast<u16>(p[0]) << 8) | p[1]);
+	};
+	const auto be32 = [](const u8* p) {
+		return static_cast<u32>(p[0]) << 24 | static_cast<u32>(p[1]) << 16 |
+		       static_cast<u32>(p[2]) << 8 | p[3];
+	};
+	const u8* const header = mem.cptr(static_cast<u32>(elf_ea));
+	const u32 phoff = be32(header + 28);
+	const u16 phnum = be16(header + 44);
+	const u16 phentsize = be16(header + 42);
+	u64 image_size = static_cast<u64>(phoff) + static_cast<u64>(phnum) * phentsize;
+	for (u32 i = 0; i < phnum; ++i)
+	{
+		const u8* const ph = mem.cptr(static_cast<u32>(elf_ea) + phoff + i * phentsize);
+		if (be32(ph) == 1)
+		{
+			image_size = std::max(image_size, static_cast<u64>(be32(ph + 4)) + be32(ph + 16));
+		}
+	}
+	if (image_size > 0x100000 || !mem.valid(static_cast<u32>(elf_ea), static_cast<u32>(image_size)))
+	{
+		return false;
+	}
+	std::vector<u8> image(static_cast<std::size_t>(image_size));
+	std::memcpy(image.data(), mem.cptr(static_cast<u32>(elf_ea)), image.size());
+	std::memset(k.state->ls.data.data() + kHleTaskTop, 0, kHleTaskSize);
+	const spu::SpuLoadResult loaded = spu::spu_load_elf(*k.state, image.data(), image.size());
+	return loaded.ok;
+}
+
+void hle_dispatch_task(KernelSpu& k, memory::MemorySpace& mem)
+{
+	u32 is_waiting = 0;
+	const u32 task_id = hle_select_task(k, mem, is_waiting);
+	(void)is_waiting;
+	if (task_id >= 128)
+	{
+		k.hle_current_task = 0xff;
+		k.hle_task_active = false;
+		hle_set_pc(k, ls_u32(k, 0x1e0));
+		return;
+	}
+	const u32 info_ea = k.taskset_ea + 0x80 + task_id * 48;
+	const u64 elf_ea = rd64(mem, info_ea + 0x10);
+	u8* const ls = k.state->ls.data.data();
+	if (k.hle_task_active && k.hle_saved_task == task_id)
+	{
+		restore_task_context(k);
+		k.hle_return_pc = k.state->r[0].u32(3);
+		k.state->r[3].clear();
+		hle_set_pc(k, k.hle_return_pc);
+	}
+	else
+	{
+		if (!load_task_elf(k, mem, elf_ea))
+		{
+			k.hle_current_task = task_id;
+			hle_set_pc(k, ls_u32(k, 0x1e0));
+			return;
+		}
+		k.state->r[0].set_u32(3, ls_u32(k, 0x1e0));
+		k.state->r[1].set_u32(3, 0x3fd90);
+		k.state->r[2].clear();
+		for (u32 word = 0; word < 4; ++word)
+		{
+			k.state->r[3].set_u32(word, ls_u32(k, 0x2780 + word * 4));
+		}
+		k.state->r[4].clear();
+		k.state->r[4].set_u64(0, rd64(mem, k.taskset_ea + 0x60));
+		k.state->r[4].set_u64(1, rd64(mem, k.taskset_ea + 0x68));
+		for (u32 reg = 5; reg < 128; ++reg)
+		{
+			k.state->r[reg].clear();
+		}
+		ls[0x2840] = 'T';
+		ls[0x2841] = 'K';
+		ls[0x2842] = 'S';
+		ls[0x2843] = 'T';
+	}
+	if (mem.valid(k.taskset_ea, 0x80))
+	{
+		std::memcpy(ls + 0x2700, mem.cptr(k.taskset_ea), 0x80);
+	}
+	if (mem.valid(info_ea, 48))
+	{
+		std::memcpy(ls + 0x2780, mem.cptr(info_ea), 48);
+	}
+	ls_set_u32(k, 0x27c0, 0x100);
+	ls_set_u32(k, 0x27c4, kHlePmSyscall);
+	ls_set_u32(k, 0x27cc, k.spu_num);
+	ls_set_u32(k, 0x27d0, 31);
+	ls_set_u32(k, 0x27d4, task_id);
+	k.hle_current_task = task_id;
+	k.hle_task_active = true;
+	update_ready_count(k, mem);
+}
+
+void hle_taskset_entry(KernelSpu& k, memory::MemorySpace& mem)
+{
+	k.taskset_ea = static_cast<u32>(k.state->r[4].u64(1));
+	ls_set_u64(k, 0x27b8, k.taskset_ea);
+	ls_set_u32(k, 0x27c0, 0x100);
+	ls_set_u32(k, 0x27c4, kHlePmSyscall);
+	ls_set_u32(k, 0x27cc, k.spu_num);
+	ls_set_u32(k, 0x27d0, 31);
+	ls_set_u32(k, 0x27d4, 0xffffffffu);
+	ls_set_u8(k, 0x1e8, 'T');
+	ls_set_u8(k, 0x1e9, 'K');
+	hle_dispatch_task(k, mem);
+}
+
+bool hle_task_ready(KernelSpu& k, memory::MemorySpace& mem)
+{
+	u32 running[4] = {};
+	u32 ready[4] = {};
+	u32 pending[4] = {};
+	u32 signalled[4] = {};
+	u32 enabled[4] = {};
+	bitset_read(mem, k.taskset_ea + 0x00, running);
+	bitset_read(mem, k.taskset_ea + 0x10, ready);
+	bitset_read(mem, k.taskset_ea + 0x20, pending);
+	bitset_read(mem, k.taskset_ea + 0x30, enabled);
+	bitset_read(mem, k.taskset_ea + 0x40, signalled);
+	for (u32 i = 0; i < 4; ++i)
+	{
+		const u32 available = (ready[i] | pending[i] | signalled[i]) & enabled[i] & ~running[i];
+		if (available != 0)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+void hle_taskset_syscall(KernelSpu& k, memory::MemorySpace& mem)
+{
+	const u32 syscall_num = k.state->r[3].u32(3) & 0x0fu;
+	const u32 return_pc = k.state->r[0].u32(3);
+	u32 running[4] = {};
+	u32 ready[4] = {};
+	u32 pending[4] = {};
+	u32 signalled[4] = {};
+	u32 waiting[4] = {};
+	u32 enabled[4] = {};
+	bitset_read(mem, k.taskset_ea + 0x00, running);
+	bitset_read(mem, k.taskset_ea + 0x10, ready);
+	bitset_read(mem, k.taskset_ea + 0x20, pending);
+	bitset_read(mem, k.taskset_ea + 0x40, signalled);
+	bitset_read(mem, k.taskset_ea + 0x50, waiting);
+	bitset_read(mem, k.taskset_ea + 0x30, enabled);
+	bool deschedule = false;
+	u32 rc = 0;
+	switch (syscall_num)
+	{
+	case 0:
+		if (k.hle_current_task < 128)
+		{
+			bitset_clear(running, k.hle_current_task);
+			bitset_clear(enabled, k.hle_current_task);
+			bitset_clear(signalled, k.hle_current_task);
+			bitset_clear(ready, k.hle_current_task);
+			bitset_clear(pending, k.hle_current_task);
+			bitset_clear(waiting, k.hle_current_task);
+		}
+		bitset_write(mem, k.taskset_ea + 0x00, running);
+		bitset_write(mem, k.taskset_ea + 0x10, ready);
+		bitset_write(mem, k.taskset_ea + 0x20, pending);
+		bitset_write(mem, k.taskset_ea + 0x30, enabled);
+		bitset_write(mem, k.taskset_ea + 0x40, signalled);
+		bitset_write(mem, k.taskset_ea + 0x50, waiting);
+		k.hle_saved_task = 0xff;
+		k.hle_task_active = false;
+		deschedule = true;
+		break;
+	case 1:
+		if (hle_task_ready(k, mem))
+		{
+			save_task_context(k);
+			bitset_clear(running, k.hle_current_task);
+			bitset_set(waiting, k.hle_current_task);
+			deschedule = true;
+		}
+		break;
+	case 2:
+		if (bitset_get(signalled, k.hle_current_task) == 0)
+		{
+			save_task_context(k);
+			bitset_clear(running, k.hle_current_task);
+			bitset_set(waiting, k.hle_current_task);
+			bitset_clear(signalled, k.hle_current_task);
+			bitset_clear(ready, k.hle_current_task);
+			deschedule = true;
+		}
+		break;
+	case 3:
+		rc = hle_task_ready(k, mem) ? 2u : 0u;
+		if (static_cast<u32>(hle_select_workload(k, mem, true) >> 32) != ls_u8(k, 0x1dc))
+		{
+			rc |= 4u;
+		}
+		break;
+	case 6:
+	{
+		const u8 flag_wait = rd8(mem, k.taskset_ea + 0x72);
+		if (flag_wait < 128)
+		{
+			wr8(mem, k.taskset_ea + 0x72, 0x80);
+			rc = 1;
+		}
+		else
+		{
+			wr8(mem, k.taskset_ea + 0x72, 0x81);
+			save_task_context(k);
+			bitset_clear(running, k.hle_current_task);
+			bitset_set(waiting, k.hle_current_task);
+			deschedule = true;
+		}
+		break;
+	}
+	default:
+		rc = 0x80010025u;
+		break;
+	}
+	bitset_write(mem, k.taskset_ea + 0x00, running);
+	bitset_write(mem, k.taskset_ea + 0x10, ready);
+	bitset_write(mem, k.taskset_ea + 0x20, pending);
+	bitset_write(mem, k.taskset_ea + 0x40, signalled);
+	bitset_write(mem, k.taskset_ea + 0x50, waiting);
+	if (deschedule)
+	{
+		update_ready_count(k, mem);
+		hle_dispatch_task(k, mem);
+	}
+	else
+	{
+		k.state->r[3].set_u32(3, rc);
+		hle_set_pc(k, return_pc);
+	}
+}
+
+void hle_workload_exit(KernelSpu& k, memory::MemorySpace& mem)
+{
+	k.state->r[3].clear();
+	const u64 selected = hle_select_workload(k, mem, false);
+	hle_dispatch_workload(k, mem, selected);
+}
+
+void hle_pm_entry(KernelSpu& k, memory::MemorySpace& mem)
+{
+	if (ls_u8(k, 0x1dc) == kHleSysWid)
+	{
+		hle_system_service(k, mem);
+	}
+	else
+	{
+		hle_taskset_entry(k, mem);
+	}
+}
+
+void hle_kernel_entry(KernelSpu& k, memory::MemorySpace& mem)
+{
+	std::memset(k.state->ls.data.data() + 0x100, 0, 0x190);
+	ls_set_u64(k, 0x1c0, static_cast<u64>(k.spurs_ea));
+	ls_set_u32(k, 0x1c8, k.spu_num);
+	ls_set_u32(k, 0x1cc, 31);
+	ls_set_u32(k, 0x1d8, 0x20);
+	ls_set_u32(k, 0x1dc, kHleSysWid);
+	ls_set_u32(k, 0x1e0, kHleSpursExit);
+	ls_set_u32(k, 0x1e4, kHleSpursSelect);
+	ls_set_u32(k, 0x1f0, 0xf0020000u);
+	ls_set_u32(k, 0x200, 0x20000u);
+	ls_set_u32(k, 0x280, 0x423a3a02u);
+	ls_set_u32(k, 0x284, 0x43f43a82u);
+	ls_set_u32(k, 0x288, 0x43f26502u);
+	ls_set_u32(k, 0x28c, 0x420eb382u);
+	hle_dispatch_workload(k, mem, static_cast<u64>(kHleSysWid) << 32);
+}
+
+}
+
+
+bool PpuKernel::start_spurs_hle(memory::MemorySpace& mem, u32 spurs_ea, u32 spu_num)
+{
+	const u64 launch_key = (static_cast<u64>(spurs_ea) << 32) | (0x80000000u | spu_num);
+	if (std::find(launched_spu_elfs_.begin(), launched_spu_elfs_.end(), launch_key) !=
+	    launched_spu_elfs_.end())
+	{
+		return true;
+	}
+	u32 slot = kRawSpuSlotCount;
+	for (u32 candidate = 0; candidate < kRawSpuSlotCount; ++candidate)
+	{
+		bool used = false;
+		for (const KernelSpu& spu : spus_)
+		{
+			if (spu.alive && !spu.isolated && spu.id == candidate)
+			{
+				used = true;
+				break;
+			}
+		}
+		if (!used)
+		{
+			slot = candidate;
+			break;
+		}
+	}
+	if (slot == kRawSpuSlotCount)
+	{
+		return false;
+	}
+	KernelSpu spu;
+	spu.id = slot;
+	spu.alive = true;
+	spu.spurs_hle = true;
+	spu.spurs_ea = spurs_ea;
+	spu.spu_num = spu_num;
+	spu.state = std::make_unique<spu::SpuState>();
+	spu.state->attach_memory(&mem);
+	spu.state->reset_dec(guest_time_ns_);
+	spu.regs = std::make_unique<spu::SpuControlRegisters>(*spu.state, slot);
+	spu.mmio_mem = &mem;
+	mem.attach_mmio(slot, spu.regs.get());
+	mem.attach_local_store(slot, spu.state->ls.data.data());
+	spu.state->pc = kHleSpursEntry;
+	spu.state->npc = kHleSpursEntry;
+	spu.state->r[3].set_u32(3, spu_num);
+	spu.state->r[4].set_u64(1, spurs_ea);
+	if (!spu::spu_try_start(*spu.state))
+	{
+		release_spu(spu);
+		return false;
+	}
+	spus_.push_back(std::move(spu));
+	launched_spu_elfs_.push_back(launch_key);
+	return true;
+}
+
+bool PpuKernel::handle_spurs_hle(KernelSpu& spu, u64& steps)
+{
+	if (!spu.spurs_hle || spu.state == nullptr || spu.mmio_mem == nullptr)
+	{
+		return false;
+	}
+	memory::MemorySpace& mem = *spu.mmio_mem;
+	const u32 pc = spu.state->pc & ~3u;
+	switch (pc)
+	{
+	case kHleSpursEntry:
+		hle_kernel_entry(spu, mem);
+		steps = 1;
+		return true;
+	case kHleSpursExit:
+		hle_workload_exit(spu, mem);
+		steps = 1;
+		return true;
+	case kHleSpursSelect:
+	{
+		const bool is_poll = spu.state->r[3].u32(3) != 0;
+		const u64 selected = hle_select_workload(spu, mem, is_poll);
+		spu.state->r[3].set_u64(1, selected);
+		hle_set_pc(spu, pc + 4);
+		steps = 1;
+		return true;
+	}
+	case kHlePmEntry:
+		hle_pm_entry(spu, mem);
+		steps = 1;
+		return true;
+	case kHlePmSyscall:
+		hle_taskset_syscall(spu, mem);
+		steps = 1;
+		return true;
+	default:
+		return false;
+	}
 }
 
 bool PpuKernel::load_and_start_spu_elf(memory::MemorySpace& mem, u32 elf_ea, u32 arg_ea,

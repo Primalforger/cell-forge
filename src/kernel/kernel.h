@@ -1012,6 +1012,17 @@ struct KernelSpu
 	// to that slot, not by the free itself. Recorded per slot rather than once on
 	// the kernel because a handler only ever sees the current thread's MemorySpace.
 	memory::MemorySpace* mmio_mem = nullptr;
+
+	bool spurs_hle = false;
+	u32 spurs_ea = 0;
+	u32 taskset_ea = 0;
+	u32 spu_num = 0;
+	u32 hle_current_task = 0xff;
+	u32 hle_saved_task = 0xff;
+	u32 hle_return_pc = 0;
+	bool hle_task_active = false;
+	std::array<std::array<u8, 16>, 128> hle_saved_regs{};
+	std::array<u8, 0x3d000> hle_saved_ls{};
 };
 
 // One live user-memory allocation handed out by sys_memory_allocate (or
@@ -1402,6 +1413,8 @@ public:
 	const KernelSpu& spu_at(std::size_t i) const;
 	bool load_and_start_spu_elf(memory::MemorySpace& mem, u32 elf_ea, u32 arg_ea,
 	                            u32 spu_num);
+	bool start_spurs_hle(memory::MemorySpace& mem, u32 spurs_ea, u32 spu_num);
+	bool handle_spurs_hle(KernelSpu& spu, u64& steps);
 	bool spu_limits_set() const;   // sys_spu_initialize has run
 	u32 spu_max_raw() const;       // current max_raw limit from sys_spu_initialize
 	std::size_t mem_alloc_count() const; // live sys_memory_allocate blocks

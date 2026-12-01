@@ -15,7 +15,7 @@ enum class SpuOpcode : u16
 {
 	UNK,
 
-	STOP, LNOP, SYNC, DSYNC, MFSPR, RDCH, RCHCNT,
+	STOP, LNOP, SYNC, DSYNC, SYSCALL, MFSPR, RDCH, RCHCNT,
 	SF, OR, BG, SFH, NOR, ABSDB,
 	ROT, ROTM, ROTMA, SHL, ROTH, ROTHM, ROTMAH, SHLH,
 	ROTI, ROTMI, ROTMAI, SHLI, ROTHI, ROTHMI, ROTMAHI, SHLHI,
@@ -93,11 +93,12 @@ struct SpuRawOpcode
 };
 
 // Same entries, values and magns as RPCS3's SPUOpcodes.h instruction table.
-constexpr std::array<SpuRawOpcode, 199> kSpuRawOpcodes = {{
+constexpr std::array<SpuRawOpcode, 200> kSpuRawOpcodes = {{
 	// clang-format off
 	{ 0, 0x000, SpuOpcode::STOP },     { 0, 0x001, SpuOpcode::LNOP },
 	{ 0, 0x002, SpuOpcode::SYNC },     { 0, 0x003, SpuOpcode::DSYNC },
-	{ 0, 0x00c, SpuOpcode::MFSPR },    { 0, 0x00d, SpuOpcode::RDCH },
+	{ 0, 0x008, SpuOpcode::SYSCALL },  { 0, 0x00c, SpuOpcode::MFSPR },
+	{ 0, 0x00d, SpuOpcode::RDCH },
 	{ 0, 0x00f, SpuOpcode::RCHCNT },   { 0, 0x040, SpuOpcode::SF },
 	{ 0, 0x041, SpuOpcode::OR },       { 0, 0x042, SpuOpcode::BG },
 	{ 0, 0x048, SpuOpcode::SFH },      { 0, 0x049, SpuOpcode::NOR },
