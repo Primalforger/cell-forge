@@ -10945,31 +10945,23 @@ std::string PpuKernel::spu_state_dump(std::size_t instruction_count) const
 		out << "spu: no active thread\n";
 		return out.str();
 	}
-
-	const auto usable = [this](std::size_t index) {
-		return index < spus_.size() && spus_[index].alive && spus_[index].state != nullptr;
-	};
-	std::size_t index = active_spu_;
-	if (!usable(index))
+	bool any = false;
+	for (std::size_t index = 0; index < spus_.size(); ++index)
 	{
-		for (index = 0; index < spus_.size(); ++index)
+		const KernelSpu& spu = spus_[index];
+		if (!spu.alive || spu.state == nullptr)
 		{
-			if (usable(index))
-			{
-				break;
-			}
+			continue;
 		}
+		any = true;
+		out << "spu thread: id=" << std::dec << spu.id << " alive=" << (spu.alive ? 1 : 0)
+		    << " isolated=" << (spu.isolated ? 1 : 0) << '\n';
+		out << spu::spu_state_dump(*spu.state, instruction_count);
 	}
-	if (!usable(index))
+	if (!any)
 	{
 		out << "spu: no active thread\n";
-		return out.str();
 	}
-
-	const KernelSpu& spu = spus_[index];
-	out << "spu thread: id=" << std::dec << spu.id << " alive=" << (spu.alive ? 1 : 0)
-	    << " isolated=" << (spu.isolated ? 1 : 0) << '\n';
-	out << spu::spu_state_dump(*spu.state, instruction_count);
 	return out.str();
 }
 
