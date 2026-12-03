@@ -10812,6 +10812,13 @@ std::string PpuKernel::thread_dump() const
 		    << " pc=0x" << std::hex << std::setw(8) << std::setfill('0') << t.ctx.nia
 		    << " lr=0x" << std::setw(8) << t.ctx.lr
 		    << " r3=0x" << std::setw(8) << t.ctx.gpr[3]
+		    << " r4=0x" << std::setw(8) << t.ctx.gpr[4]
+
+		    << " r5=0x" << std::setw(8) << t.ctx.gpr[5]
+		    << " r7=0x" << std::setw(8) << t.ctx.gpr[7]
+		    << " r8=0x" << std::setw(8) << t.ctx.gpr[8]
+		    << " r30=0x" << std::setw(8) << t.ctx.gpr[30]
+		    << " r31=0x" << std::setw(8) << t.ctx.gpr[31]
 		    << " syscall=" << std::dec << t.ctx.syscall << '\n';
 	}
 	if (threads_.size() > ppu_count)
@@ -10846,6 +10853,13 @@ std::string PpuKernel::thread_dump() const
 	if (spus_.size() > spu_count)
 	{
 		out << "spu: " << (spus_.size() - spu_count) << " more slot(s) omitted\n";
+	}
+	out << "event_flags: total=" << std::dec << event_flags_.size() << '\n';
+	for (const auto& f : event_flags_)
+	{
+		out << "ef " << f.id << ": pat=0x" << std::hex << f.pattern << " pend=0x" << f.pending_bits << " pc=" << std::dec << f.pending_count << " waiters=" << f.waiters.size();
+		for (const auto& w : f.waiters) out << " t" << w.thread;
+		out << '\n';
 	}
 	return out.str();
 }
