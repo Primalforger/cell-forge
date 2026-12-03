@@ -297,12 +297,12 @@ void collect_events(SpuState& s, u32 mask_hint)
 		s.halted_by_halt = true;
 		return;
 	}
-	if ((mask_hint & spevent::LLR_LOST) && s.memory && s.memory->reservation_valid() &&
-	    !s.memory->reservation_matches())
+	if ((mask_hint & spevent::LLR_LOST) && s.memory && s.memory->reservation_valid(s.trace_slot) &&
+	    !s.memory->reservation_matches(s.trace_slot))
 	{
 		set_event(s, spevent::LLR_LOST);
 		// Collecting it drops the reservation (`raddr = 0`, SPUThread.cpp:5267).
-		s.memory->reservation_clear();
+		s.memory->reservation_clear(s.trace_slot);
 	}
 
 	if (mask_hint & spevent::DECREMENTER)
@@ -687,29 +687,29 @@ void spu_execute_mfc(SpuState& s, const MfcCommand& cmd, bool clear_mfc_param)
 		{
 			return;
 		}
-		s.memory->reserve(cmd.eal);
+		s.memory->reserve(cmd.eal, s.trace_slot);
 		publish_atomic_stat(s, mfcatomic::GETLLAR_SUCCESS);
 		break;
 	}
 	case MfcKind::AtomicPutLlc:
 	{
-		const bool ok = s.memory && s.memory->reservation_valid() &&
-			s.memory->reservation_ea() == (cmd.eal & ~0x7full) &&
-			s.memory->reservation_matches();
+		const bool ok = s.memory && s.memory->reservation_valid(s.trace_slot) &&
+			s.memory->reservation_ea(s.trace_slot) == (cmd.eal & ~0x7full) &&
+			s.memory->reservation_matches(s.trace_slot);
 		if (ok)
 		{
 			if (!spu_dma_transfer(s, false, cmd.lsa, cmd.eal, 16))
 			{
 				return;
 			}
-			s.memory->reservation_clear();
+			s.memory->reservation_clear(s.trace_slot);
 			publish_atomic_stat(s, mfcatomic::PUTLLC_SUCCESS);
 		}
 		else
 		{
 			if (s.memory)
 			{
-				s.memory->reservation_clear();
+				s.memory->reservation_clear(s.trace_slot);
 			}
 			publish_atomic_stat(s, mfcatomic::PUTLLC_FAILURE);
 			set_event(s, spevent::LLR_LOST);
@@ -722,7 +722,7 @@ void spu_execute_mfc(SpuState& s, const MfcCommand& cmd, bool clear_mfc_param)
 		{
 			return;
 		}
-		s.memory->reservation_clear();
+		s.memory->reservation_clear(s.trace_slot);
 		publish_atomic_stat(s, mfcatomic::PUTLLUC_SUCCESS);
 		break;
 	}
@@ -732,7 +732,7 @@ void spu_execute_mfc(SpuState& s, const MfcCommand& cmd, bool clear_mfc_param)
 		{
 			return;
 		}
-		s.memory->reservation_clear();
+		s.memory->reservation_clear(s.trace_slot);
 		break;
 	}
 	case MfcKind::Barrier:

@@ -2086,7 +2086,7 @@ TEST(SpuMfc, GetLlarThenPutLlc)
 	spu_write_channel(st, spuch::MFC_SIZE, 16);
 	spu_write_channel(st, spuch::MFC_CMD, mfccmd::GETLLAR);
 
-	EXPECT_TRUE(mem.reservation_valid());
+	EXPECT_TRUE(mem.reservation_valid(st.trace_slot));
 	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_ATOMIC_STAT), mfcatomic::GETLLAR_SUCCESS);
 	EXPECT_TRUE(ls_bytes_equal(st.ls, 0x3000, orig, 16));
 
@@ -2096,7 +2096,7 @@ TEST(SpuMfc, GetLlarThenPutLlc)
 
 	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTLLC);
 	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_ATOMIC_STAT), mfcatomic::PUTLLC_SUCCESS);
-	EXPECT_FALSE(mem.reservation_valid());
+	EXPECT_FALSE(mem.reservation_valid(st.trace_slot));
 	u8 got[16]{};
 	read_ram(mem, 0x00008000, got, 16);
 	EXPECT_EQ(std::memcmp(got, newv, 16), 0);
@@ -2114,11 +2114,11 @@ TEST(SpuMfc, PutLlcFailsWhenMemoryTouched)
 	spu_write_channel(st, spuch::MFC_LSA, 0x3000);
 	spu_write_channel(st, spuch::MFC_EAL, 0x00008000);
 	spu_write_channel(st, spuch::MFC_CMD, mfccmd::GETLLAR);
-	EXPECT_TRUE(mem.reservation_valid());
+	EXPECT_TRUE(mem.reservation_valid(st.trace_slot));
 
 	const u8 changed[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
 	write_ram(mem, 0x00008000, changed, 16);
-	EXPECT_FALSE(mem.reservation_matches());
+	EXPECT_FALSE(mem.reservation_matches(st.trace_slot));
 
 	spu_write_channel(st, spuch::MFC_CMD, mfccmd::PUTLLC);
 	EXPECT_EQ(spu_read_channel(st, spuch::MFC_RD_ATOMIC_STAT), mfcatomic::PUTLLC_FAILURE);
@@ -2141,7 +2141,7 @@ TEST(SpuMfc, ALostReservationIsReportedOnTheNextEventStatRead)
 	spu_write_channel(st, spuch::MFC_LSA, 0x3000);
 	spu_write_channel(st, spuch::MFC_EAL, 0x00008000);
 	spu_write_channel(st, spuch::MFC_CMD, mfccmd::GETLLAR);
-	ASSERT_TRUE(mem.reservation_valid());
+	ASSERT_TRUE(mem.reservation_valid(st.trace_slot));
 
 	// An external writer moves the reserved line. No PUTLLC happens, so nothing
 	// latches the event on the write path -- the reference derives it from the
@@ -2153,7 +2153,7 @@ TEST(SpuMfc, ALostReservationIsReportedOnTheNextEventStatRead)
 	const u32 v = spu_read_channel(st, spuch::EVENT_STAT);
 	EXPECT_NE(v & spevent::LLR_LOST, 0u);
 	// Collecting it drops the reservation (`raddr = 0`, SPUThread.cpp:5267).
-	EXPECT_FALSE(mem.reservation_valid());
+	EXPECT_FALSE(mem.reservation_valid(st.trace_slot));
 }
 
 TEST(SpuMfc, AnIntactReservationIsNotReportedOnTheEventStatRead)
@@ -2172,7 +2172,7 @@ TEST(SpuMfc, AnIntactReservationIsNotReportedOnTheEventStatRead)
 
 	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT) & spevent::LLR_LOST, 0u);
 	// An intact reservation is kept, not consumed.
-	EXPECT_TRUE(mem.reservation_valid());
+	EXPECT_TRUE(mem.reservation_valid(st.trace_slot));
 }
 
 TEST(SpuMfc, ALostReservationIsNotCollectedWhileTheMaskHidesIt)
@@ -2196,13 +2196,13 @@ TEST(SpuMfc, ALostReservationIsNotCollectedWhileTheMaskHidesIt)
 	// The collection is gated on the hint; with LR unmasked nothing is collected
 	// and the reservation is left alone (SPUThread.cpp:5262).
 	EXPECT_EQ(spu_read_channel(st, spuch::EVENT_STAT), 0u);
-	EXPECT_TRUE(mem.reservation_valid());
+	EXPECT_TRUE(mem.reservation_valid(st.trace_slot));
 
 	// Enabling the mask collects against the union of the new value and the old
 	// mask (`SPU_WrEventMask`, SPUThread.cpp:6381), so the lost line surfaces now.
 	spu_write_channel(st, spuch::EVENT_MASK_W, spevent::LLR_LOST);
 	EXPECT_NE(spu_read_channel(st, spuch::EVENT_STAT) & spevent::LLR_LOST, 0u);
-	EXPECT_FALSE(mem.reservation_valid());
+	EXPECT_FALSE(mem.reservation_valid(st.trace_slot));
 }
 
 // ---------------------------------------------------------------------------
@@ -2612,7 +2612,7 @@ TEST(SpuMfc, AtomicGetLlarEstablishesReservation)
 	EXPECT_TRUE(st.mfc_atomic_stat_valid);
 	EXPECT_EQ(st.mfc_atomic_stat, mfcatomic::GETLLAR_SUCCESS);
 	EXPECT_TRUE(ls_bytes_equal(st.ls, 0x100, buf, 16));
-	EXPECT_TRUE(mem.reservation_valid());
+	EXPECT_TRUE(mem.reservation_valid(st.trace_slot));
 }
 
 TEST(SpuMfc, AtomicPutLlcSucceedsWithMatchingReservation)
@@ -3267,13 +3267,13 @@ TEST(SpuMfc, EventStatCountCollectsHiddenLostReservation)
 	spu_write_channel(st, spuch::MFC_LSA, 0x3000);
 	spu_write_channel(st, spuch::MFC_EAL, 0x00008000);
 	spu_write_channel(st, spuch::MFC_CMD, mfccmd::GETLLAR);
-	ASSERT_TRUE(mem.reservation_valid());
+	ASSERT_TRUE(mem.reservation_valid(st.trace_slot));
 
 	const u8 changed[16] = {9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9};
 	write_ram(mem, 0x00008000, changed, sizeof(changed));
 
 	EXPECT_EQ(spu_channel_count(st, spuch::EVENT_STAT), 0u);
-	EXPECT_FALSE(mem.reservation_valid());
+	EXPECT_FALSE(mem.reservation_valid(st.trace_slot));
 	EXPECT_NE(st.event_status & spevent::LLR_LOST, 0u);
 
 	spu_write_channel(st, spuch::EVENT_MASK_W, spevent::LLR_LOST);

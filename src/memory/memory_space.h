@@ -200,8 +200,7 @@ public:
 	{
 		std::memset(ram_.get(), 0, kRamSize);
 		std::memset(local_.get(), 0, kLocalMemorySize);
-		rsv_valid = false;
-		rsv_ea = 0;
+		clear_reservations();
 	}
 
 	// ---- reservation (LLR) support ---------------------------------------
@@ -210,38 +209,46 @@ public:
 	// 128-byte cache line; PUTLLC only writes if the stored data still matches
 	// the memory image, otherwise the reservation is lost.
 
-	void reserve(u32 ea) noexcept
+	static constexpr u32 kPpuReservationId = 8;
+
+	void reserve(u32 ea) noexcept { reserve(ea, 0); }
+	void reserve(u32 ea, u32 id) noexcept
 	{
-		rsv_valid = true;
-		rsv_ea = ea & ~0x7full; // 128-byte line
-		if (rsv_ea < kRamSize)
+		Reservation& r = reservation(id);
+		r.valid = true;
+		r.ea = ea & ~0x7full;
+		if (r.ea < kRamSize)
 		{
-			std::memcpy(rsv_data.data(), raw() + rsv_ea, rsv_data.size());
+			std::memcpy(r.data.data(), raw() + r.ea, r.data.size());
 		}
 	}
 
-	bool reservation_matches() const noexcept
+	bool reservation_matches() const noexcept { return reservation_matches(0); }
+	bool reservation_matches(u32 id) const noexcept
 	{
-		if (!rsv_valid || rsv_ea >= kRamSize)
+		const Reservation& r = reservation(id);
+		if (!r.valid || r.ea >= kRamSize)
 		{
 			return false;
 		}
-		return std::memcmp(rsv_data.data(), raw() + rsv_ea, rsv_data.size()) == 0;
+		return std::memcmp(r.data.data(), raw() + r.ea, r.data.size()) == 0;
 	}
 
-	void reservation_clear() noexcept
-	{
-		rsv_valid = false;
-	}
+	void reservation_clear() noexcept { reservation_clear(0); }
+	void reservation_clear(u32 id) noexcept { reservation(id).valid = false; }
 
-	bool reservation_valid() const noexcept
-	{
-		return rsv_valid;
-	}
+	bool reservation_valid() const noexcept { return reservation_valid(0); }
+	bool reservation_valid(u32 id) const noexcept { return reservation(id).valid; }
 
-	u32 reservation_ea() const noexcept
+	u32 reservation_ea() const noexcept { return reservation_ea(0); }
+	u32 reservation_ea(u32 id) const noexcept { return reservation(id).ea; }
+
+	void clear_reservations() noexcept
 	{
-		return rsv_ea;
+		for (auto& r : reservations_)
+		{
+			r = {};
+		}
 	}
 
 	// ---- MMIO ---------------------------------------------------------------
@@ -445,9 +452,17 @@ private:
 
 	std::unique_ptr<u8[]> ram_;
 	std::unique_ptr<u8[]> local_;
-	bool rsv_valid = false;
-	u32 rsv_ea = 0;
-	std::array<u8, 128> rsv_data{};
+	struct Reservation
+	{
+		bool valid = false;
+		u32 ea = 0;
+		std::array<u8, 128> data{};
+	};
+
+	Reservation& reservation(u32 id) noexcept { return reservations_[static_cast<std::size_t>(id) % reservations_.size()]; }
+	const Reservation& reservation(u32 id) const noexcept { return reservations_[static_cast<std::size_t>(id) % reservations_.size()]; }
+
+	std::array<Reservation, 9> reservations_{};
 
 	// Indexed by slot; a null entry means the slot is empty, which is what makes
 	// `no_device` distinguishable from `unknown_register`.
