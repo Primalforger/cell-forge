@@ -11879,6 +11879,35 @@ void hle_taskset_syscall(KernelSpu& k, memory::MemorySpace& mem)
 
 void hle_workload_exit(KernelSpu& k, memory::MemorySpace& mem)
 {
+	if (k.taskset_ea != 0 && k.hle_task_active && k.hle_current_task < 128)
+	{
+		u32 running[4] = {};
+		u32 ready[4] = {};
+		u32 pending[4] = {};
+		u32 signalled[4] = {};
+		u32 waiting[4] = {};
+		u32 enabled[4] = {};
+		bitset_read(mem, k.taskset_ea + 0x00, running);
+		bitset_read(mem, k.taskset_ea + 0x10, ready);
+		bitset_read(mem, k.taskset_ea + 0x20, pending);
+		bitset_read(mem, k.taskset_ea + 0x40, signalled);
+		bitset_read(mem, k.taskset_ea + 0x50, waiting);
+		bitset_read(mem, k.taskset_ea + 0x30, enabled);
+		bitset_clear(running, k.hle_current_task);
+		bitset_clear(enabled, k.hle_current_task);
+		bitset_clear(signalled, k.hle_current_task);
+		bitset_clear(ready, k.hle_current_task);
+		bitset_clear(pending, k.hle_current_task);
+		bitset_clear(waiting, k.hle_current_task);
+		bitset_write(mem, k.taskset_ea + 0x00, running);
+		bitset_write(mem, k.taskset_ea + 0x10, ready);
+		bitset_write(mem, k.taskset_ea + 0x20, pending);
+		bitset_write(mem, k.taskset_ea + 0x30, enabled);
+		bitset_write(mem, k.taskset_ea + 0x40, signalled);
+		bitset_write(mem, k.taskset_ea + 0x50, waiting);
+		k.hle_saved_task = 0xff;
+		k.hle_task_active = false;
+	}
 	k.state->r[3].clear();
 	const u64 selected = hle_select_workload(k, mem, false);
 	hle_dispatch_workload(k, mem, selected);
