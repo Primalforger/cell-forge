@@ -275,6 +275,15 @@ std::string format_local_store(const SpuState& s)
 		}
 		out << '\n';
 	}
+	for (u32 base : {0x00000100u, 0x00000200u, 0x00000240u, 0x00000280u, 0x00002700u, 0x00002780u, 0x0000bec0u})
+	{
+		out << ' ' << hex_value(base, 8) << ':';
+		for (u32 offset = 0; offset < 64; offset += 4)
+		{
+			out << ' ' << hex_value(s.ls.read_word((base + offset) & 0x3fff0u), 8);
+		}
+		out << '\n';
+	}
 	return out.str();
 }
 
